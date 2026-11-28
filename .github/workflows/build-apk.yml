@@ -1,0 +1,284 @@
+name: FiiTools Android APK Builder
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_id:
+        description: "UUID record di tabel Supabase builds"
+        required: true
+        type: string
+      input_file_path:
+        description: "Path objek arsip .zip di bucket build-inputs"
+        required: true
+        type: string
+      build_type:
+        description: "Varian kompilasi Android (debug atau release)"
+        required: true
+        default: "debug"
+        type: choice
+        options:
+          - debug
+          - release
+      version_name:
+        description: "Nama versi aplikasi (misal 1.0.0)"
+        required: true
+        default: "1.0.0"
+        type: string
+      project_name:
+        description: "Nama proyek aplikasi"
+        required: false
+        default: "FiiToolsApp"
+        type: string
+      create_release:
+        description: "Opsional buat GitHub Release untuk hasil APK"
+        required: false
+        default: false
+        type: boolean
+
+  repository_dispatch:
+    types: [fiitools-build-apk]
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    env:
+      BUILD_ID: ${{ github.event.inputs.build_id || github.event.client_payload.build_id }}
+      INPUT_FILE_PATH: ${{ github.event.inputs.input_file_path || github.event.client_payload.input_file_path }}
+      BUILD_TYPE: ${{ github.event.inputs.build_type || github.event.client_payload.build_type || 'debug' }}
+      VERSION_NAME: ${{ github.event.inputs.version_name || github.event.client_payload.version_name || '1.0.0' }}
+      PROJECT_NAME: ${{ github.event.inputs.project_name || github.event.client_payload.project_name || 'FiiToolsApp' }}
+      CREATE_RELEASE: ${{ github.event.inputs.create_release || github.event.client_payload.create_release || 'false' }}
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      BUILD_WEBHOOK_SECRET: ${{ secrets.BUILD_WEBHOOK_SECRET }}
+      FIITOOLS_CALLBACK_URL: ${{ secrets.FIITOOLS_CALLBACK_URL }}
+
+    steps:
+      - name: Validasi parameter input & secrets
+        shell: bash
+        run: |
+          if [ -z "$BUILD_ID" ] || [ -z "$INPUT_FILE_PATH" ]; then
+            echo "Error: build_id dan input_file_path wajib diisi."
+            exit 1
+          fi
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_SERVICE_ROLE_KEY" ]; then
+            echo "Error: SUPABASE_URL dan SUPABASE_SERVICE_ROLE_KEY belum dikonfigurasi di GitHub Secrets."
+            exit 1
+          fi
+          if [[ "$BUILD_TYPE" != "debug" && "$BUILD_TYPE" != "release" ]]; then
+            echo "Error: build_type tidak valid: $BUILD_TYPE"
+            exit 1
+          fi
+
+      - name: Tandai status build menjadi building di Supabase
+        shell: bash
+        run: |
+          PAYLOAD=$(jq -n \
+            --arg status "building" \
+            --argjson run_id "${{ github.run_id }}" \
+            '{status: $status, github_run_id: $run_id}')
+
+          curl -fsSL -X PATCH \
+            "${SUPABASE_URL}/rest/v1/builds?id=eq.${BUILD_ID}" \
+            -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
+            -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
+            -H "Content-Type: application/json" \
+            -H "Prefer: return=minimal" \
+            -d "$PAYLOAD"
+
+      - name: Setup JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle Cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Unduh arsip proyek dari Supabase Storage & ekstrak aman (Anti Zip-Slip)
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/fiitools_work/src"
+          ZIP_DEST="$RUNNER_TEMP/fiitools_work/project.zip"
+
+          # Unduh dari private bucket `build-inputs`
+          curl -fsSL \
+            -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
+            -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
+            "${SUPABASE_URL}/storage/v1/object/build-inputs/${INPUT_FILE_PATH}" \
+            -o "$ZIP_DEST"
+
+          # Ekstrak dengan Python sambil memblokir path traversal (Zip Slip) dan symlink berbahaya
+          python3 - <<'PY'
+          import os, zipfile, sys
+
+          zip_path = os.path.join(os.environ["RUNNER_TEMP"], "fiitools_work", "project.zip")
+          dest_dir = os.path.realpath(os.path.join(os.environ["RUNNER_TEMP"], "fiitools_work", "src"))
+
+          with zipfile.ZipFile(zip_path, "r") as zf:
+              for info in zf.infolist():
+                  # Tolak symlink UNIX (mode 0120000)
+                  if (info.external_attr >> 16) & 0o170000 == 0o120000:
+                      print(f"Blocked symlink entry in zip: {info.filename}", file=sys.stderr)
+                      sys.exit(1)
+                  target = os.path.realpath(os.path.join(dest_dir, info.filename))
+                  if target != dest_dir and not target.startswith(dest_dir + os.sep):
+                      print(f"Blocked Zip Slip path traversal: {info.filename}", file=sys.stderr)
+                      sys.exit(1)
+              zf.extractall(dest_dir)
+          print("Arsip berhasil diekstrak dengan aman ke:", dest_dir)
+          PY
+
+      - name: Siapkan direktori Gradle, local.properties & izin gradlew
+        id: prepare
+        shell: bash
+        run: |
+          SRC_DIR="$RUNNER_TEMP/fiitools_work/src"
+          # Cari lokasi file gradlew (bisa di root zip atau satu folder di dalamnya)
+          GRADLEW_PATH=$(find "$SRC_DIR" -maxdepth 3 -name "gradlew" | head -n 1)
+          if [ -z "$GRADLEW_PATH" ]; then
+            echo "Error: File gradlew tidak ditemukan dalam arsip proyek Android." | tee "$RUNNER_TEMP/fiitools_work/gradle_error.log"
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$GRADLEW_PATH")
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+
+          chmod +x "$PROJECT_DIR/gradlew"
+          echo "sdk.dir=${ANDROID_HOME:-$ANDROID_SDK_ROOT}" > "$PROJECT_DIR/local.properties"
+
+      - name: Kompilasi Android APK (${{ env.BUILD_TYPE }})
+        id: compile
+        shell: bash
+        run: |
+          PROJECT_DIR="${{ steps.prepare.outputs.project_dir }}"
+          cd "$PROJECT_DIR"
+
+          if [ "$BUILD_TYPE" = "release" ]; then
+            TASK="assembleRelease"
+          else
+            TASK="assembleDebug"
+          fi
+
+          set -o pipefail
+          ./gradlew "$TASK" --no-daemon --stacktrace 2>&1 | tee "$RUNNER_TEMP/fiitools_work/gradle_build.log" || {
+            tail -n 120 "$RUNNER_TEMP/fiitools_work/gradle_build.log" > "$RUNNER_TEMP/fiitools_work/gradle_error.log"
+            exit 1
+          }
+
+          APK_FILE=$(find "$PROJECT_DIR" -type f -path "*/build/outputs/apk/${BUILD_TYPE}/*.apk" | head -n 1)
+          if [ -z "$APK_FILE" ]; then
+            APK_FILE=$(find "$PROJECT_DIR" -type f -name "*.apk" | head -n 1)
+          fi
+
+          if [ -z "$APK_FILE" ]; then
+            echo "Build selesai tetapi file .apk output tidak ditemukan." > "$RUNNER_TEMP/fiitools_work/gradle_error.log"
+            exit 1
+          fi
+
+          echo "apk_file=$APK_FILE" >> "$GITHUB_OUTPUT"
+          echo "APK ditemukan: $APK_FILE"
+
+      - name: Unggah APK hasil build ke Supabase Storage (apk-outputs)
+        id: upload_apk
+        if: success()
+        shell: bash
+        run: |
+          APK_FILE="${{ steps.compile.outputs.apk_file }}"
+          SAFE_PROJECT=$(echo "$PROJECT_NAME" | tr -cd '[:alnum:]._-' | head -c 40)
+          SAFE_VERSION=$(echo "$VERSION_NAME" | tr -cd '[:alnum:]._-' | head -c 20)
+          APK_FILENAME="${SAFE_PROJECT:-app}-${SAFE_VERSION:-1.0.0}-${BUILD_TYPE}.apk"
+          STORAGE_PATH="${BUILD_ID}/${APK_FILENAME}"
+
+          curl -fsSL -X POST \
+            "${SUPABASE_URL}/storage/v1/object/apk-outputs/${STORAGE_PATH}" \
+            -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
+            -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
+            -H "Content-Type: application/vnd.android.package-archive" \
+            -H "x-upsert: true" \
+            --data-binary "@${APK_FILE}"
+
+          PUBLIC_APK_URL="${SUPABASE_URL}/storage/v1/object/public/apk-outputs/${STORAGE_PATH}"
+          echo "apk_url=$PUBLIC_APK_URL" >> "$GITHUB_OUTPUT"
+          echo "apk_filename=$APK_FILENAME" >> "$GITHUB_OUTPUT"
+
+      - name: Opsional buat GitHub Release
+        if: success() && env.CREATE_RELEASE == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: "build-${{ env.VERSION_NAME }}-${{ github.run_number }}"
+          name: "${{ env.PROJECT_NAME }} v${{ env.VERSION_NAME }} (${{ env.BUILD_TYPE }})"
+          files: ${{ steps.compile.outputs.apk_file }}
+
+      - name: Finalisasi status sukses di Supabase & Callback fiitols.web.id
+        if: success()
+        shell: bash
+        run: |
+          APK_URL="${{ steps.upload_apk.outputs.apk_url }}"
+          PAYLOAD=$(jq -n \
+            --arg status "success" \
+            --arg apk_url "$APK_URL" \
+            --argjson run_id "${{ github.run_id }}" \
+            '{status: $status, output_apk_url: $apk_url, github_run_id: $run_id, error_log: null}')
+
+          curl -fsSL -X PATCH \
+            "${SUPABASE_URL}/rest/v1/builds?id=eq.${BUILD_ID}" \
+            -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
+            -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
+            -H "Content-Type: application/json" \
+            -H "Prefer: return=minimal" \
+            -d "$PAYLOAD"
+
+          # Opsional hapus arsip input sementara agar hemat storage
+          curl -sS -X DELETE \
+            -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
+            -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
+            "${SUPABASE_URL}/storage/v1/object/build-inputs/${INPUT_FILE_PATH}" || true
+
+          if [ -n "$FIITOOLS_CALLBACK_URL" ] && [ -n "$BUILD_WEBHOOK_SECRET" ]; then
+            curl -sS -X POST "$FIITOOLS_CALLBACK_URL" \
+              -H "Authorization: Bearer ${BUILD_WEBHOOK_SECRET}" \
+              -H "Content-Type: application/json" \
+              -d "$(jq -n --arg id "$BUILD_ID" --arg status "success" --arg apk_url "$APK_URL" --argjson run_id "${{ github.run_id }}" '{build_id: $id, status: $status, output_apk_url: $apk_url, github_run_id: $run_id}')" || true
+          fi
+
+      - name: Finalisasi status gagal & simpan error log ke Supabase
+        if: failure()
+        shell: bash
+        run: |
+          ERR_FILE="$RUNNER_TEMP/fiitools_work/gradle_error.log"
+          if [ -f "$ERR_FILE" ]; then
+            ERR_TEXT=$(cat "$ERR_FILE")
+          else
+            ERR_TEXT="Build gagal pada GitHub Actions Run #${{ github.run_id }}. Periksa log Gradle pada workflow run."
+          fi
+
+          PAYLOAD=$(jq -n \
+            --arg status "failed" \
+            --arg err "$ERR_TEXT" \
+            --argjson run_id "${{ github.run_id }}" \
+            '{status: $status, error_log: $err, github_run_id: $run_id}')
+
+          curl -fsSL -X PATCH \
+            "${SUPABASE_URL}/rest/v1/builds?id=eq.${BUILD_ID}" \
+            -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
+            -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
+            -H "Content-Type: application/json" \
+            -H "Prefer: return=minimal" \
+            -d "$PAYLOAD"
+
+          if [ -n "$FIITOOLS_CALLBACK_URL" ] && [ -n "$BUILD_WEBHOOK_SECRET" ]; then
+            curl -sS -X POST "$FIITOOLS_CALLBACK_URL" \
+              -H "Authorization: Bearer ${BUILD_WEBHOOK_SECRET}" \
+              -H "Content-Type: application/json" \
+              -d "$(jq -n --arg id "$BUILD_ID" --arg status "failed" --arg err "$ERR_TEXT" --argjson run_id "${{ github.run_id }}" '{build_id: $id, status: $status, error_log: $err, github_run_id: $run_id}')" || true
+          fi

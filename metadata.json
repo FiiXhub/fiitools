@@ -1,0 +1,6 @@
+{
+  "name": "FiiTools",
+  "description": "Full Bento Grid Android CI/CD build console and pipeline for fiitols.web.id powered by Vercel, Supabase, and GitHub Actions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

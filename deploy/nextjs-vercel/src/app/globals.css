@@ -1,0 +1,29 @@
+@import "tailwindcss";
+
+:root {
+  --bento-bg: #f4f5f7;
+  --bento-surface: #ffffff;
+  --bento-ink: #111216;
+  --bento-muted: #5a606e;
+  --bento-border: #e2e4ea;
+  --bento-accent: #b91c1c;
+}
+
+body {
+  background-color: var(--bento-bg);
+  color: var(--bento-ink);
+  font-family: "DM Sans", system-ui, sans-serif;
+  background-image:
+    linear-gradient(to right, rgba(17, 18, 22, 0.04) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(17, 18, 22, 0.04) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+.font-display {
+  font-family: "Plus Jakarta Sans", system-ui, sans-serif;
+}
+
+.font-mono-tabular {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
