@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from "react";
 import {
+  Bell,
+  BellOff,
   Check,
   CheckCircle2,
   Clock,
@@ -8,6 +10,7 @@ import {
   Loader2,
   RefreshCw,
   Search,
+  X,
   XCircle,
 } from "lucide-react";
 import type { BuildRecord, BuildStatus } from "../types/build";
@@ -18,6 +21,9 @@ interface BuildHistoryBentoProps {
   error: string | null;
   selectedId: string | null;
   realtimeActive: boolean;
+  notificationsEnabled: boolean;
+  notificationPermission: NotificationPermission | "unsupported";
+  onToggleNotifications: () => void;
   onSelect: (id: string) => void;
   onRefresh: () => void;
   onFocusUpload: () => void;
@@ -47,6 +53,9 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
   error,
   selectedId,
   realtimeActive,
+  notificationsEnabled,
+  notificationPermission,
+  onToggleNotifications,
   onSelect,
   onRefresh,
   onFocusUpload,
@@ -63,6 +72,7 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
         !q ||
         b.project_name.toLowerCase().includes(q) ||
         b.version_name.toLowerCase().includes(q) ||
+        b.status.toLowerCase().includes(q) ||
         b.id.toLowerCase().includes(q);
       return matchStatus && matchQuery;
     });
@@ -74,12 +84,23 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
     setTimeout(() => setCopiedId(null), 1500);
   };
 
+  const hasActiveFilter = statusFilter !== "all" || searchQuery.trim().length > 0;
+
+  const notificationLabel =
+    notificationPermission === "unsupported"
+      ? "Notifikasi N/A"
+      : notificationPermission === "denied"
+      ? "Notifikasi Diblokir"
+      : notificationsEnabled && notificationPermission === "granted"
+      ? "Notifikasi Aktif"
+      : "Aktifkan Notifikasi";
+
   return (
     <section
       aria-labelledby="history-bento-heading"
       className="bento-card flex flex-col p-6 lg:col-span-7"
     >
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 id="history-bento-heading" className="font-display text-lg font-bold text-[#111216]">
             Riwayat Build & Unduhan APK
@@ -87,25 +108,36 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
           <p className="mt-0.5 text-xs text-[#5a606e]">
             {realtimeActive
               ? "Sinkronisasi Supabase Realtime aktif · Pembaruan otomatis"
-              : "Penyimpanan persisten aktif · Siap dihubungkan ke Supabase Realtime"}
+              : "Penyimpanan persisten aktif · Pembaruan status terpantau"}
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <div className="relative">
-            <Search
-              className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#5a606e]"
-              aria-hidden="true"
-            />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Cari proyek atau ID..."
-              aria-label="Cari riwayat build"
-              className="w-44 rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] py-2 pl-8 pr-3 text-xs text-[#111216] placeholder:text-[#8b92a1] focus:border-[#b91c1c] focus:bg-white focus:outline-none sm:w-52"
-            />
-          </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onToggleNotifications}
+            disabled={
+              notificationPermission === "unsupported" || notificationPermission === "denied"
+            }
+            aria-pressed={notificationsEnabled && notificationPermission === "granted"}
+            title={
+              notificationPermission === "denied"
+                ? "Izin notifikasi diblokir di pengaturan browser Anda"
+                : "Aktifkan notifikasi browser saat build selesai atau gagal"
+            }
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-[#b91c1c] disabled:cursor-not-allowed disabled:opacity-60 ${
+              notificationsEnabled && notificationPermission === "granted"
+                ? "border-[#b91c1c] bg-red-50/70 text-[#b91c1c]"
+                : "border-[#e2e4ea] bg-white text-[#111216] hover:bg-[#f8f9fb]"
+            }`}
+          >
+            {notificationsEnabled && notificationPermission === "granted" ? (
+              <Bell className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <BellOff className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span>{notificationLabel}</span>
+          </button>
 
           <button
             type="button"
@@ -118,39 +150,63 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
         </div>
       </div>
 
-      {/* Segmented status filter bar */}
-      <div
-        role="tablist"
-        aria-label="Filter status build"
-        className="mt-4 flex flex-wrap items-center gap-1 rounded-xl bg-[#f4f5f7] p-1"
-      >
-        {(
-          [
-            { id: "all", label: "Semua" },
-            { id: "queued", label: "Queued" },
-            { id: "building", label: "Building" },
-            { id: "success", label: "Success" },
-            { id: "failed", label: "Failed" },
-          ] as const
-        ).map((tab) => {
-          const active = statusFilter === tab.id;
-          return (
+      {/* Search input + Status dropdown filter bar */}
+      <div className="mt-4 flex flex-wrap items-center gap-2.5">
+        <div className="relative min-w-[200px] flex-1">
+          <Search
+            className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#5a606e]"
+            aria-hidden="true"
+          />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Cari nama proyek, versi, status, atau ID..."
+            aria-label="Cari riwayat build berdasarkan nama proyek, versi, atau status"
+            className="w-full rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] py-2 pl-8 pr-8 text-xs text-[#111216] placeholder:text-[#8b92a1] focus:border-[#b91c1c] focus:bg-white focus:outline-none"
+          />
+          {searchQuery && (
             <button
-              key={tab.id}
-              role="tab"
-              aria-selected={active}
               type="button"
-              onClick={() => setStatusFilter(tab.id)}
-              className={`rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-[#b91c1c] ${
-                active
-                  ? "bg-white text-[#111216] shadow-xs"
-                  : "text-[#5a606e] hover:text-[#111216]"
-              }`}
+              onClick={() => setSearchQuery("")}
+              aria-label="Hapus kata kunci pencarian"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#5a606e] hover:text-[#111216]"
             >
-              {tab.label}
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
-          );
-        })}
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <label htmlFor="build-status-filter" className="sr-only">
+            Filter berdasarkan status build
+          </label>
+          <select
+            id="build-status-filter"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as "all" | BuildStatus)}
+            className="rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] px-3 py-2 text-xs font-semibold text-[#111216] focus:border-[#b91c1c] focus:bg-white focus:outline-none"
+          >
+            <option value="all">Semua Status</option>
+            <option value="queued">Queued</option>
+            <option value="building">Building</option>
+            <option value="success">Success</option>
+            <option value="failed">Failed</option>
+          </select>
+
+          {hasActiveFilter && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery("");
+                setStatusFilter("all");
+              }}
+              className="bento-btn-secondary px-3 py-2 text-xs font-semibold whitespace-nowrap shrink-0"
+            >
+              Reset
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Build rows list */}
@@ -188,7 +244,7 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
             <p className="mt-1 max-w-sm text-xs leading-relaxed text-[#5a606e]">
               {builds.length === 0
                 ? "Unggah arsip .zip proyek Android pada panel sebelah kiri untuk memulai build pertama."
-                : "Ubah kata kunci pencarian atau pilih tab status lain untuk melihat riwayat."}
+                : "Ubah kata kunci pencarian atau pilih status lain dari dropdown filter."}
             </p>
             {builds.length === 0 && (
               <button

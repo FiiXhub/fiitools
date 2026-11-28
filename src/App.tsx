@@ -6,7 +6,16 @@ import { BuildHistoryBento } from "./components/BuildHistoryBento";
 import { LogInspectorBento } from "./components/LogInspectorBento";
 import { BlueprintsView } from "./components/BlueprintsView";
 import { DomainSetupView } from "./components/DomainSetupView";
-import type { BuildRecord, ConfigStatus } from "./types/build";
+import type { BuildRecord, BuildStatus, ConfigStatus } from "./types/build";
+
+const NOTIFICATION_PREF_KEY = "fiitools_notifications_enabled";
+
+function getInitialPermission(): NotificationPermission | "unsupported" {
+  if (typeof window === "undefined" || typeof Notification === "undefined") {
+    return "unsupported";
+  }
+  return Notification.permission;
+}
 
 export default function App() {
   const [activeView, setActiveView] = useState<ActiveView>("console");
@@ -15,8 +24,115 @@ export default function App() {
   const [buildsError, setBuildsError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [configStatus, setConfigStatus] = useState<ConfigStatus | null>(null);
+  const [notificationPermission, setNotificationPermission] = useState<
+    NotificationPermission | "unsupported"
+  >(getInitialPermission);
+  const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return window.localStorage.getItem(NOTIFICATION_PREF_KEY) === "true";
+    } catch {
+      return false;
+    }
+  });
 
   const projectInputRef = useRef<HTMLInputElement | null>(null);
+  const prevStatusMapRef = useRef<Map<string, BuildStatus>>(new Map());
+  const hasSeededStatusMapRef = useRef(false);
+
+  const notifyStatusTransition = useCallback(
+    (build: BuildRecord, prevStatus: BuildStatus | undefined) => {
+      if (
+        prevStatus !== "building" ||
+        (build.status !== "success" && build.status !== "failed")
+      ) {
+        return;
+      }
+      if (
+        !notificationsEnabled ||
+        typeof Notification === "undefined" ||
+        Notification.permission !== "granted"
+      ) {
+        return;
+      }
+
+      const isSuccess = build.status === "success";
+      const title = isSuccess
+        ? "FiiTools · Build APK Selesai"
+        : "FiiTools · Build APK Gagal";
+      const body = isSuccess
+        ? `${build.project_name} (v${build.version_name} · ${build.build_type}) berhasil dikompilasi dan siap diunduh.`
+        : `${build.project_name} (v${build.version_name} · ${build.build_type}) gagal dikompilasi. Klik untuk periksa log.`;
+
+      const notification = new Notification(title, {
+        body,
+        icon: "/assets/aistudio/20261024_132559_326aee7b.png",
+        tag: `fiitools-build-${build.id}-${build.status}`,
+      });
+      notification.onclick = () => {
+        window.focus();
+        setSelectedId(build.id);
+        setActiveView("console");
+        notification.close();
+      };
+    },
+    [notificationsEnabled]
+  );
+
+  // Track status transitions across all update sources (Realtime, polling, refresh)
+  useEffect(() => {
+    const prevMap = prevStatusMapRef.current;
+    if (!hasSeededStatusMapRef.current) {
+      if (!loadingBuilds) {
+        for (const b of builds) {
+          prevMap.set(b.id, b.status);
+        }
+        hasSeededStatusMapRef.current = true;
+      }
+      return;
+    }
+
+    for (const b of builds) {
+      const prevStatus = prevMap.get(b.id);
+      if (prevStatus && prevStatus !== b.status) {
+        notifyStatusTransition(b, prevStatus);
+      }
+      prevMap.set(b.id, b.status);
+    }
+  }, [builds, loadingBuilds, notifyStatusTransition]);
+
+  const handleToggleNotifications = async () => {
+    if (typeof Notification === "undefined") {
+      setNotificationPermission("unsupported");
+      return;
+    }
+
+    if (Notification.permission === "default") {
+      const result = await Notification.requestPermission();
+      setNotificationPermission(result);
+      const granted = result === "granted";
+      setNotificationsEnabled(granted);
+      try {
+        window.localStorage.setItem(NOTIFICATION_PREF_KEY, String(granted));
+      } catch {
+        // Ignore storage errors
+      }
+      return;
+    }
+
+    setNotificationPermission(Notification.permission);
+    if (Notification.permission === "granted") {
+      setNotificationsEnabled((prev) => {
+        const next = !prev;
+        try {
+          window.localStorage.setItem(NOTIFICATION_PREF_KEY, String(next));
+        } catch {
+          // Ignore storage errors
+        }
+        return next;
+      });
+    }
+  };
 
   const loadBuilds = useCallback(async () => {
     try {
@@ -43,6 +159,20 @@ export default function App() {
       .then((data: ConfigStatus) => setConfigStatus(data))
       .catch(() => setConfigStatus(null));
   }, [loadBuilds]);
+
+  // Fallback polling while builds are queued/building and Realtime is not active
+  useEffect(() => {
+    const hasActiveBuild = builds.some(
+      (b) => b.status === "queued" || b.status === "building"
+    );
+    if (!hasActiveBuild || configStatus?.supabaseRealtimeConfigured) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      loadBuilds();
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [builds, configStatus?.supabaseRealtimeConfigured, loadBuilds]);
 
   // Subscribe to Supabase Realtime when public config is available
   useEffect(() => {
@@ -244,6 +374,9 @@ export default function App() {
                 error={buildsError}
                 selectedId={selectedBuild?.id || null}
                 realtimeActive={Boolean(configStatus?.supabaseRealtimeConfigured)}
+                notificationsEnabled={notificationsEnabled}
+                notificationPermission={notificationPermission}
+                onToggleNotifications={handleToggleNotifications}
                 onSelect={setSelectedId}
                 onRefresh={loadBuilds}
                 onFocusUpload={handleStartBuild}

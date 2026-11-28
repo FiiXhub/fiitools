@@ -301,6 +301,13 @@ const BLUEPRINT_ALLOWLIST: Array<{
     ),
   },
   {
+    id: "vercel-services",
+    title: "Konfigurasi Multi-Service Vercel",
+    filePath: "vercel.json",
+    category: "Deployment",
+    diskPath: path.resolve(__dirname, "vercel.json"),
+  },
+  {
     id: "deployment-guide",
     title: "Panduan Vercel, Secrets & Domain fiitols.web.id",
     filePath: "DEPLOYMENT.md",
@@ -379,8 +386,43 @@ async function startServer() {
 
   app.use(express.json({ limit: "2mb" }));
 
+  // Helper for Vercel Services runtime binding (`api` -> `nextjs-vercel`)
+  async function forwardToBoundNextjsService(
+    req: Request,
+    res: Response,
+    targetPath: string
+  ): Promise<boolean> {
+    const boundBaseUrl = process.env.NEXTJS_VERCEL_URL;
+    if (!boundBaseUrl) return false;
+
+    const targetUrl = new URL(targetPath, boundBaseUrl);
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    const authHeader = req.headers.authorization;
+    if (typeof authHeader === "string" && authHeader.length > 0) {
+      headers.Authorization = authHeader;
+    }
+
+    const upstreamRes = await fetch(targetUrl, {
+      method: req.method,
+      headers,
+      body:
+        req.method === "GET" || req.method === "HEAD"
+          ? undefined
+          : JSON.stringify(req.body ?? {}),
+    });
+
+    const contentType = upstreamRes.headers.get("content-type") || "application/json";
+    const text = await upstreamRes.text();
+    res.status(upstreamRes.status).setHeader("Content-Type", contentType).send(text);
+    return true;
+  }
+
   // Public runtime capability status (booleans only, never exposes secrets)
-  app.get("/api/config-status", (_req: Request, res: Response) => {
+  app.get("/api/config-status", async (req: Request, res: Response) => {
+    if (await forwardToBoundNextjsService(req, res, "/api/config-status")) return;
+
     const sb = getSupabaseEnv();
     const gh = getGithubEnv();
     res.json({
@@ -393,8 +435,10 @@ async function startServer() {
     });
   });
 
-  // List builds (Supabase if configured, otherwise local persistent store)
-  app.get("/api/builds", async (_req: Request, res: Response) => {
+  // List builds (delegates to nextjs-vercel binding if present, else Supabase or local store)
+  app.get("/api/builds", async (req: Request, res: Response) => {
+    if (await forwardToBoundNextjsService(req, res, "/api/builds")) return;
+
     const supabase = getServiceSupabase();
     if (supabase) {
       const { data, error } = await supabase
@@ -419,6 +463,8 @@ async function startServer() {
 
   // Step 1: Generate Signed Upload URL
   app.post("/api/builds/upload-url", async (req: Request, res: Response) => {
+    if (await forwardToBoundNextjsService(req, res, "/api/builds/upload-url")) return;
+
     const fileName = typeof req.body?.fileName === "string" ? req.body.fileName.trim() : "";
     const fileSize = typeof req.body?.fileSize === "number" ? req.body.fileSize : 0;
 
@@ -472,6 +518,7 @@ async function startServer() {
 
   // Step 2: Insert build row & trigger GitHub Actions
   app.post("/api/builds/trigger", async (req: Request, res: Response) => {
+    if (await forwardToBoundNextjsService(req, res, "/api/builds/trigger")) return;
     const projectName =
       typeof req.body?.project_name === "string" ? req.body.project_name.trim() : "";
     const versionName =
@@ -629,6 +676,8 @@ async function startServer() {
 
   // Authenticated webhook callback from GitHub Actions runner
   app.post("/api/builds/callback", async (req: Request, res: Response) => {
+    if (await forwardToBoundNextjsService(req, res, "/api/builds/callback")) return;
+
     const secret = process.env.BUILD_WEBHOOK_SECRET;
     if (!secret) {
       res.status(500).json({ error: "BUILD_WEBHOOK_SECRET belum dikonfigurasi." });

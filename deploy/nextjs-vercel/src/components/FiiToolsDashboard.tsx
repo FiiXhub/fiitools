@@ -1,7 +1,9 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Bell,
+  BellOff,
   CheckCircle2,
   Clock,
   Copy,
@@ -14,6 +16,8 @@ import {
   XCircle,
 } from "lucide-react";
 import { BuildRecord, BuildStatus, BuildType, getPublicSupabaseClient } from "@/lib/supabase";
+
+const NOTIFICATION_PREF_KEY = "fiitools_notifications_enabled";
 
 const MAX_BYTES = 250 * 1024 * 1024;
 
@@ -53,6 +57,110 @@ export default function FiiToolsDashboard() {
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [notificationPermission, setNotificationPermission] = useState<
+    NotificationPermission | "unsupported"
+  >("default");
+  const [notificationsEnabled, setNotificationsEnabled] = useState(false);
+
+  const prevStatusMapRef = useRef<Map<string, BuildStatus>>(new Map());
+  const seededRef = useRef(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof Notification === "undefined") {
+      setNotificationPermission("unsupported");
+      return;
+    }
+    setNotificationPermission(Notification.permission);
+    try {
+      setNotificationsEnabled(window.localStorage.getItem(NOTIFICATION_PREF_KEY) === "true");
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const notifyTransition = useCallback(
+    (build: BuildRecord, prevStatus: BuildStatus | undefined) => {
+      if (
+        prevStatus !== "building" ||
+        (build.status !== "success" && build.status !== "failed")
+      ) {
+        return;
+      }
+      if (
+        !notificationsEnabled ||
+        typeof Notification === "undefined" ||
+        Notification.permission !== "granted"
+      ) {
+        return;
+      }
+      const ok = build.status === "success";
+      const n = new Notification(
+        ok ? "FiiTools · Build APK Selesai" : "FiiTools · Build APK Gagal",
+        {
+          body: ok
+            ? `${build.project_name} (v${build.version_name} · ${build.build_type}) siap diunduh.`
+            : `${build.project_name} (v${build.version_name} · ${build.build_type}) gagal dikompilasi.`,
+          icon: "/fiitools-logo.png",
+          tag: `fiitools-build-${build.id}-${build.status}`,
+        }
+      );
+      n.onclick = () => {
+        window.focus();
+        setSelectedId(build.id);
+        n.close();
+      };
+    },
+    [notificationsEnabled]
+  );
+
+  useEffect(() => {
+    const map = prevStatusMapRef.current;
+    if (!seededRef.current) {
+      if (!loading) {
+        builds.forEach((b) => map.set(b.id, b.status));
+        seededRef.current = true;
+      }
+      return;
+    }
+    for (const b of builds) {
+      const prev = map.get(b.id);
+      if (prev && prev !== b.status) {
+        notifyTransition(b, prev);
+      }
+      map.set(b.id, b.status);
+    }
+  }, [builds, loading, notifyTransition]);
+
+  const handleToggleNotifications = async () => {
+    if (typeof Notification === "undefined") {
+      setNotificationPermission("unsupported");
+      return;
+    }
+    if (Notification.permission === "default") {
+      const perm = await Notification.requestPermission();
+      setNotificationPermission(perm);
+      const granted = perm === "granted";
+      setNotificationsEnabled(granted);
+      try {
+        window.localStorage.setItem(NOTIFICATION_PREF_KEY, String(granted));
+      } catch {
+        // Ignore
+      }
+      return;
+    }
+    setNotificationPermission(Notification.permission);
+    if (Notification.permission === "granted") {
+      setNotificationsEnabled((prev) => {
+        const next = !prev;
+        try {
+          window.localStorage.setItem(NOTIFICATION_PREF_KEY, String(next));
+        } catch {
+          // Ignore
+        }
+        return next;
+      });
+    }
+  };
 
   useEffect(() => {
     const supabase = getPublicSupabaseClient();
@@ -168,6 +276,7 @@ export default function FiiToolsDashboard() {
         !q ||
         b.project_name.toLowerCase().includes(q) ||
         b.id.toLowerCase().includes(q) ||
+        b.status.toLowerCase().includes(q) ||
         b.version_name.toLowerCase().includes(q);
       return matchStatus && matchSearch;
     });
@@ -394,33 +503,54 @@ export default function FiiToolsDashboard() {
                   Terhubung langsung ke Supabase Realtime untuk status otomatis.
                 </p>
               </div>
-              <div className="relative">
+              <button
+                type="button"
+                onClick={handleToggleNotifications}
+                disabled={
+                  notificationPermission === "unsupported" || notificationPermission === "denied"
+                }
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold whitespace-nowrap ${
+                  notificationsEnabled && notificationPermission === "granted"
+                    ? "border-[#b91c1c] bg-red-50/70 text-[#b91c1c]"
+                    : "border-[#e2e4ea] bg-white text-[#111216] hover:bg-[#f4f5f7]"
+                }`}
+              >
+                {notificationsEnabled && notificationPermission === "granted" ? (
+                  <Bell className="h-3.5 w-3.5" />
+                ) : (
+                  <BellOff className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {notificationsEnabled && notificationPermission === "granted"
+                    ? "Notifikasi Aktif"
+                    : "Aktifkan Notifikasi"}
+                </span>
+              </button>
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center gap-2.5">
+              <div className="relative min-w-[200px] flex-1">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#5a606e]" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Cari proyek atau ID..."
-                  className="rounded-xl border border-[#e2e4ea] bg-[#f9fafb] py-1.5 pl-8 pr-3 text-xs text-[#111216] focus:border-[#b91c1c] focus:outline-none"
+                  placeholder="Cari nama proyek, versi, status, atau ID..."
+                  className="w-full rounded-xl border border-[#e2e4ea] bg-[#f9fafb] py-2 pl-8 pr-3 text-xs text-[#111216] focus:border-[#b91c1c] focus:outline-none"
                 />
               </div>
-            </div>
-
-            <div className="mt-4 flex flex-wrap gap-1 rounded-xl bg-[#f4f5f7] p-1">
-              {(["all", "queued", "building", "success", "failed"] as const).map((tab) => (
-                <button
-                  key={tab}
-                  type="button"
-                  onClick={() => setStatusFilter(tab)}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-medium capitalize transition-colors ${
-                    statusFilter === tab
-                      ? "bg-white text-[#111216] shadow-xs"
-                      : "text-[#5a606e] hover:text-[#111216]"
-                  }`}
-                >
-                  {tab === "all" ? "Semua" : tab}
-                </button>
-              ))}
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as "all" | BuildStatus)}
+                aria-label="Filter status build"
+                className="rounded-xl border border-[#e2e4ea] bg-[#f9fafb] px-3 py-2 text-xs font-semibold text-[#111216] focus:border-[#b91c1c] focus:outline-none"
+              >
+                <option value="all">Semua Status</option>
+                <option value="queued">Queued</option>
+                <option value="building">Building</option>
+                <option value="success">Success</option>
+                <option value="failed">Failed</option>
+              </select>
             </div>
 
             <div className="mt-4 divide-y divide-[#e2e4ea]">
