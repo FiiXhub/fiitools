@@ -7,18 +7,6 @@
       "buildCommand": "npm run build",
       "outputDirectory": "dist"
     },
-    "api": {
-      "root": ".",
-      "entrypoint": "server.ts",
-      "bindings": [
-        {
-          "type": "service",
-          "service": "nextjs-vercel",
-          "format": "url",
-          "env": "NEXTJS_VERCEL_URL"
-        }
-      ]
-    },
     "nextjs-vercel": {
       "root": "deploy/nextjs-vercel",
       "framework": "nextjs"
@@ -28,7 +16,7 @@
     {
       "source": "/api/(.*)",
       "destination": {
-        "service": "api"
+        "service": "nextjs-vercel"
       }
     },
     {
