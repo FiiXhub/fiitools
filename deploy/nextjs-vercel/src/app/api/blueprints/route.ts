@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import fs from "node:fs";
 import path from "node:path";
 
+export const dynamic = "force-dynamic";
+
 function readIfExists(targetPath: string, fallback: string): string {
   try {
     if (fs.existsSync(targetPath)) {
