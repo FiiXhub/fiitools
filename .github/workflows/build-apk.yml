@@ -303,9 +303,35 @@ jobs:
                       if fn in ("build.gradle", "build.gradle.kts"):
                           gradle_files.append((full, txt))
 
+          def extract_enclosing_block(text, pos):
+              depth = 0
+              start_idx = 0
+              for i in range(pos, -1, -1):
+                  ch = text[i]
+                  if ch == "}":
+                      depth += 1
+                  elif ch == "{":
+                      if depth == 0:
+                          start_idx = i
+                          break
+                      depth -= 1
+
+              depth = 0
+              end_idx = len(text)
+              for j in range(start_idx, len(text)):
+                  ch = text[j]
+                  if ch == "{":
+                      depth += 1
+                  elif ch == "}":
+                      depth -= 1
+                      if depth == 0:
+                          end_idx = j + 1
+                          break
+              return text[start_idx:end_idx]
+
           def extract_field(text, keys, default_val):
               for key in keys:
-                  m = re.search(rf'\b{key}\s*(?:=|\s)\s*["\']([^"\']+)["\']', text)
+                  m = re.search(rf'(?:^|\s){key}\s*(?:=|\s)\s*["\']([^"\']+)["\']', text)
                   if m:
                       return m.group(1)
               return default_val
@@ -327,6 +353,22 @@ jobs:
                   ],
                   check=True,
               )
+              if key_alias != "androiddebugkey":
+                  subprocess.run(
+                      [
+                          "keytool", "-genkeypair", "-noprompt",
+                          "-keystore", target_path,
+                          "-storetype", "PKCS12",
+                          "-storepass", store_pass,
+                          "-alias", "androiddebugkey",
+                          "-keypass", store_pass,
+                          "-keyalg", "RSA",
+                          "-keysize", "2048",
+                          "-validity", "10000",
+                          "-dname", "CN=Android Debug,O=Android,C=US",
+                      ],
+                      check=False,
+                  )
               print(f"Membuat debug.keystore otomatis di: {target_path} (alias: {key_alias})")
 
           generated = set()
@@ -347,12 +389,10 @@ jobs:
                   if target != project_dir and not target.startswith(project_dir + os.sep):
                       continue
 
-                  window_start = max(0, m.start() - 400)
-                  window_end = min(len(content), m.end() + 600)
-                  snippet = content[window_start:window_end]
-                  store_pass = extract_field(snippet, ["storePassword"], "android")
-                  key_alias = extract_field(snippet, ["keyAlias"], "androiddebugkey")
-                  key_pass = extract_field(snippet, ["keyPassword"], store_pass)
+                  block = extract_enclosing_block(content, m.start())
+                  store_pass = extract_field(block, ["storePassword"], "android")
+                  key_alias = extract_field(block, ["keyAlias"], "androiddebugkey")
+                  key_pass = extract_field(block, ["keyPassword"], store_pass)
                   fallback_creds = (store_pass, key_alias, key_pass)
 
                   if not os.path.exists(target) and target not in generated:
