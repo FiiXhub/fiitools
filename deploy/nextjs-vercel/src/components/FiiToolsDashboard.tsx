@@ -18,31 +18,12 @@ import {
 import { BuildRecord, BuildStatus, BuildType, getPublicSupabaseClient } from "@/lib/supabase";
 import {
   formatUploadErrorMessage,
-  optimizeAndroidZipIfNeeded,
+  uploadProjectArchive,
 } from "@/lib/zipOptimizer";
 
 const NOTIFICATION_PREF_KEY = "fiitools_notifications_enabled";
 
 const MAX_BYTES = 250 * 1024 * 1024;
-
-function uploadWithProgress(signedUrl: string, file: File, onProgress: (pct: number) => void) {
-  return new Promise<void>((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open("PUT", signedUrl, true);
-    xhr.setRequestHeader("Content-Type", file.type || "application/zip");
-    xhr.upload.onprogress = (ev) => {
-      if (ev.lengthComputable) {
-        onProgress(Math.round((ev.loaded / ev.total) * 100));
-      }
-    };
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) resolve();
-      else reject(new Error(`Upload gagal (${xhr.status})`));
-    };
-    xhr.onerror = () => reject(new Error("Koneksi upload ke Supabase Storage terputus."));
-    xhr.send(file);
-  });
-}
 
 export default function FiiToolsDashboard() {
   const [builds, setBuilds] = useState<BuildRecord[]>([]);
@@ -232,26 +213,11 @@ export default function FiiToolsDashboard() {
       setSubmitting(true);
       setUploadProgress(0);
 
-      let fileToUpload = selectedFile;
-      if (selectedFile.size > 45 * 1024 * 1024) {
-        const opt = await optimizeAndroidZipIfNeeded(selectedFile);
-        fileToUpload = opt.file;
-      }
-
-      // 1. Minta Signed Upload URL dari API Route Vercel
-      const signRes = await fetch("/api/builds/upload-url", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          fileName: fileToUpload.name,
-          fileSize: fileToUpload.size,
-        }),
-      });
-      const signData = await signRes.json();
-      if (!signRes.ok) throw new Error(signData.error || "Gagal meminta Signed URL.");
-
-      // 2. Upload langsung dari browser ke Supabase Storage `build-inputs`
-      await uploadWithProgress(signData.signedUrl, fileToUpload, setUploadProgress);
+      const inputFilePath = await uploadProjectArchive(
+        selectedFile,
+        setUploadProgress,
+        () => {}
+      );
 
       // 3. Catat ke Supabase DB & Trigger GitHub Actions
       const trigRes = await fetch("/api/builds/trigger", {
@@ -261,7 +227,7 @@ export default function FiiToolsDashboard() {
           project_name: projectName,
           version_name: versionName,
           build_type: buildType,
-          input_file_path: signData.path,
+          input_file_path: inputFilePath,
           create_release: createRelease,
         }),
       });

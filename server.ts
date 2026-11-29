@@ -130,8 +130,17 @@ function safeCompareSecret(received: string, expected: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
+function isAllowedUploadSuffix(name: string): boolean {
+  const lower = name.toLowerCase();
+  return (
+    lower.endsWith(".zip") ||
+    lower.endsWith(".part.bin") ||
+    lower.endsWith(".manifest.json")
+  );
+}
+
 function resolveConfinedUploadPath(objectPath: string): string | null {
-  if (!SAFE_UPLOAD_PATH_REGEX.test(objectPath) || !objectPath.endsWith(".zip")) {
+  if (!SAFE_UPLOAD_PATH_REGEX.test(objectPath) || !isAllowedUploadSuffix(objectPath)) {
     return null;
   }
   const fileName = objectPath.slice("uploads/".length);
@@ -373,14 +382,18 @@ async function startServer() {
       }
 
       fs.writeFileSync(confinedPath, req.body);
-      const inspection = inspectZipArchive(confinedPath);
-      if (!inspection.valid) {
-        fs.unlinkSync(confinedPath);
-        res.status(400).json({ error: inspection.summary });
+      if (objectPath.toLowerCase().endsWith(".zip")) {
+        const inspection = inspectZipArchive(confinedPath);
+        if (!inspection.valid) {
+          fs.unlinkSync(confinedPath);
+          res.status(400).json({ error: inspection.summary });
+          return;
+        }
+        res.status(200).json({ ok: true, path: objectPath, inspection });
         return;
       }
 
-      res.status(200).json({ ok: true, path: objectPath, inspection });
+      res.status(200).json({ ok: true, path: objectPath });
     }
   );
 
@@ -468,13 +481,17 @@ async function startServer() {
     const fileName = typeof req.body?.fileName === "string" ? req.body.fileName.trim() : "";
     const fileSize = typeof req.body?.fileSize === "number" ? req.body.fileSize : 0;
 
-    if (!fileName || !fileName.toLowerCase().endsWith(".zip")) {
+    if (!fileName || !isAllowedUploadSuffix(fileName)) {
       res.status(400).json({ error: "Hanya file arsip .zip proyek Android yang diperbolehkan." });
       return;
     }
 
-    if (fileSize <= 0 || fileSize > MAX_ZIP_BYTES) {
-      res.status(400).json({ error: "Ukuran file harus lebih dari 0 byte dan maksimal 250 MB." });
+    const maxBytes = fileName.toLowerCase().endsWith(".manifest.json")
+      ? 1024 * 1024
+      : MAX_ZIP_BYTES;
+
+    if (fileSize <= 0 || fileSize > maxBytes) {
+      res.status(400).json({ error: "Ukuran file melebihi batas yang diizinkan." });
       return;
     }
 
@@ -483,6 +500,29 @@ async function startServer() {
 
     const supabase = getServiceSupabase();
     if (supabase) {
+      const lowerName = fileName.toLowerCase();
+      if (lowerName.endsWith(".zip") || lowerName.endsWith(".part-000.part.bin")) {
+        try {
+          const { data: items } = await supabase.storage
+            .from("build-inputs")
+            .list("uploads", { limit: 100 });
+          if (items && items.length > 0) {
+            const cutoffMs = Date.now() - 2 * 60 * 60 * 1000;
+            const stalePaths = items
+              .filter((item) => {
+                const ts = item.created_at || item.updated_at;
+                return item.name && ts && new Date(ts).getTime() < cutoffMs;
+              })
+              .map((item) => `uploads/${item.name}`);
+            if (stalePaths.length > 0) {
+              await supabase.storage.from("build-inputs").remove(stalePaths);
+            }
+          }
+        } catch {
+          // Best-effort cleanup
+        }
+      }
+
       const { data, error } = await supabase.storage
         .from("build-inputs")
         .createSignedUploadUrl(objectPath);
@@ -555,7 +595,7 @@ async function startServer() {
     if (
       !SAFE_UPLOAD_PATH_REGEX.test(inputFilePath) ||
       inputFilePath.includes("..") ||
-      !inputFilePath.endsWith(".zip")
+      (!inputFilePath.endsWith(".zip") && !inputFilePath.endsWith(".manifest.json"))
     ) {
       res.status(400).json({ error: "input_file_path tidak valid." });
       return;
@@ -647,7 +687,44 @@ async function startServer() {
       return;
     }
 
-    const inspection = inspectZipArchive(confinedPath);
+    let zipToInspect = confinedPath;
+    let assembledTempPath: string | null = null;
+
+    if (inputFilePath.endsWith(".manifest.json")) {
+      try {
+        const manifestRaw = JSON.parse(fs.readFileSync(confinedPath, "utf8")) as {
+          parts?: string[];
+        };
+        const parts = Array.isArray(manifestRaw.parts) ? manifestRaw.parts : [];
+        if (parts.length === 0) {
+          res.status(400).json({ error: "Manifest chunk upload kosong." });
+          return;
+        }
+        assembledTempPath = path.resolve(
+          LOCAL_UPLOADS_DIR,
+          `assembled-${crypto.randomUUID()}.zip`
+        );
+        const buffers: Buffer[] = [];
+        for (const partPath of parts) {
+          const partResolved = resolveConfinedUploadPath(partPath);
+          if (!partResolved || !fs.existsSync(partResolved)) {
+            res.status(400).json({ error: `Bagian arsip hilang: ${partPath}` });
+            return;
+          }
+          buffers.push(fs.readFileSync(partResolved));
+        }
+        fs.writeFileSync(assembledTempPath, Buffer.concat(buffers));
+        zipToInspect = assembledTempPath;
+      } catch {
+        res.status(400).json({ error: "Manifest chunk upload tidak valid." });
+        return;
+      }
+    }
+
+    const inspection = inspectZipArchive(zipToInspect);
+    if (assembledTempPath && fs.existsSync(assembledTempPath)) {
+      fs.unlinkSync(assembledTempPath);
+    }
     const now = new Date().toISOString();
     const record: BuildRecord = {
       id: crypto.randomUUID(),

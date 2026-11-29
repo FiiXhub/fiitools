@@ -3,7 +3,7 @@ import { AlertCircle, FileArchive, Loader2, Upload } from "lucide-react";
 import type { BuildRecord, BuildType } from "../types/build";
 import {
   formatUploadErrorMessage,
-  optimizeAndroidZipIfNeeded,
+  uploadProjectArchive,
 } from "../lib/zipOptimizer";
 
 const MAX_BYTES = 250 * 1024 * 1024;
@@ -11,37 +11,6 @@ const MAX_BYTES = 250 * 1024 * 1024;
 interface BuildUploadBentoProps {
   onBuildCreated: (build: BuildRecord) => void;
   inputRef?: React.RefObject<HTMLInputElement | null>;
-}
-
-function uploadArchiveWithProgress(
-  signedUrl: string,
-  file: File,
-  onProgress: (percent: number) => void
-): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open("PUT", signedUrl, true);
-    xhr.setRequestHeader("Content-Type", file.type || "application/zip");
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable) {
-        onProgress(Math.round((event.loaded / event.total) * 100));
-      }
-    };
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        resolve();
-        return;
-      }
-      try {
-        const parsed = JSON.parse(xhr.responseText);
-        reject(new Error(parsed.error || `Upload gagal (${xhr.status})`));
-      } catch {
-        reject(new Error(`Upload gagal (${xhr.status})`));
-      }
-    };
-    xhr.onerror = () => reject(new Error("Koneksi unggah arsip terputus."));
-    xhr.send(file);
-  });
 }
 
 export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
@@ -88,36 +57,12 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
       setUploadProgress(0);
       setUploadStage("Menyiapkan arsip proyek...");
 
-      let fileToUpload = selectedFile;
-      if (selectedFile.size > 45 * 1024 * 1024) {
-        setUploadStage("Memangkas cache build/ & .gradle/ sebelum unggah...");
-        const opt = await optimizeAndroidZipIfNeeded(selectedFile);
-        fileToUpload = opt.file;
-        if (opt.wasOptimized) {
-          const beforeMb = (opt.originalBytes / (1024 * 1024)).toFixed(1);
-          const afterMb = (opt.finalBytes / (1024 * 1024)).toFixed(1);
-          setUploadStage(`Arsip dirampingkan (${beforeMb} MB → ${afterMb} MB). Mengunggah...`);
-        } else {
-          setUploadStage("Mengunggah arsip ke Signed URL");
-        }
-      } else {
-        setUploadStage("Mengunggah arsip ke Signed URL");
-      }
+      const inputFilePath = await uploadProjectArchive(
+        selectedFile,
+        setUploadProgress,
+        setUploadStage
+      );
 
-      const signRes = await fetch("/api/builds/upload-url", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          fileName: fileToUpload.name,
-          fileSize: fileToUpload.size,
-        }),
-      });
-      const signData = await signRes.json();
-      if (!signRes.ok) {
-        throw new Error(signData.error || "Gagal membuat Signed Upload URL.");
-      }
-
-      await uploadArchiveWithProgress(signData.signedUrl, fileToUpload, setUploadProgress);
       setUploadStage("Memicu GitHub Actions runner...");
 
       const triggerRes = await fetch("/api/builds/trigger", {
@@ -127,7 +72,7 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
           project_name: projectName,
           version_name: versionName,
           build_type: buildType,
-          input_file_path: signData.path,
+          input_file_path: inputFilePath,
           create_release: createRelease,
         }),
       });

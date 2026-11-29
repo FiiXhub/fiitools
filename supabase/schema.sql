@@ -112,3 +112,20 @@ create policy "Public read apk-outputs"
 -- Izinkan upload hanya via Signed Upload URL ke `build-inputs`
 -- (Signed Upload URL memvalidasi token HMAC server-side tanpa membuka policy INSERT bebas)
 -- Service Role Key digunakan oleh GitHub Actions runner untuk download `build-inputs` & upload `apk-outputs`.
+
+-- 8. Fungsi pemeliharaan opsional agar baris database `builds` tetap ramping
+create or replace function public.prune_old_builds(keep_days integer default 30)
+returns integer
+language plpgsql
+security definer
+as $$
+declare
+  deleted_count integer;
+begin
+  delete from public.builds
+  where created_at < now() - make_interval(days => greatest(keep_days, 1))
+    and status in ('success', 'failed');
+  get diagnostics deleted_count = row_count;
+  return deleted_count;
+end;
+$$;

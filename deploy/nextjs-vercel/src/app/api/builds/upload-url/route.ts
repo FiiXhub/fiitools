@@ -2,7 +2,17 @@ import { NextRequest, NextResponse } from "next/server";
 import crypto from "node:crypto";
 import { getServiceSupabaseClient } from "@/lib/supabase";
 
-const MAX_ZIP_BYTES = 250 * 1024 * 1024; // 250 MB
+const MAX_OBJECT_BYTES = 250 * 1024 * 1024; // 250 MB
+const MAX_MANIFEST_BYTES = 1024 * 1024; // 1 MB
+
+function isAllowedUploadFileName(fileName: string): boolean {
+  const lower = fileName.toLowerCase();
+  return (
+    lower.endsWith(".zip") ||
+    lower.endsWith(".part.bin") ||
+    lower.endsWith(".manifest.json")
+  );
+}
 
 export async function POST(req: NextRequest) {
   try {
@@ -10,26 +20,54 @@ export async function POST(req: NextRequest) {
     const fileName = typeof body?.fileName === "string" ? body.fileName.trim() : "";
     const fileSize = typeof body?.fileSize === "number" ? body.fileSize : 0;
 
-    if (!fileName || !fileName.toLowerCase().endsWith(".zip")) {
+    if (!fileName || !isAllowedUploadFileName(fileName)) {
       return NextResponse.json(
         { error: "Hanya file arsip .zip proyek Android yang diperbolehkan." },
         { status: 400 }
       );
     }
 
-    if (fileSize <= 0 || fileSize > MAX_ZIP_BYTES) {
+    const maxBytes = fileName.toLowerCase().endsWith(".manifest.json")
+      ? MAX_MANIFEST_BYTES
+      : MAX_OBJECT_BYTES;
+
+    if (fileSize <= 0 || fileSize > maxBytes) {
       return NextResponse.json(
-        { error: "Ukuran file harus lebih dari 0 byte dan maksimal 250 MB." },
+        { error: "Ukuran file melebihi batas yang diizinkan." },
         { status: 400 }
       );
     }
 
     const sanitizedName = fileName
       .replace(/[^a-zA-Z0-9._-]/g, "_")
-      .slice(0, 64);
+      .slice(0, 80);
 
     const objectPath = `uploads/${Date.now()}-${crypto.randomUUID()}-${sanitizedName}`;
     const supabase = getServiceSupabaseClient();
+
+    // Bersihkan sisa unggahan yatim (> 2 jam) secara best-effort agar bucket build-inputs tidak penuh
+    const lowerName = fileName.toLowerCase();
+    if (lowerName.endsWith(".zip") || lowerName.endsWith(".part-000.part.bin")) {
+      try {
+        const { data: items } = await supabase.storage
+          .from("build-inputs")
+          .list("uploads", { limit: 100 });
+        if (items && items.length > 0) {
+          const cutoffMs = Date.now() - 2 * 60 * 60 * 1000;
+          const stalePaths = items
+            .filter((item) => {
+              const ts = item.created_at || item.updated_at;
+              return item.name && ts && new Date(ts).getTime() < cutoffMs;
+            })
+            .map((item) => `uploads/${item.name}`);
+          if (stalePaths.length > 0) {
+            await supabase.storage.from("build-inputs").remove(stalePaths);
+          }
+        }
+      } catch {
+        // Jangan gagalkan upload baru jika pembersihan background gagal
+      }
+    }
 
     const { data, error } = await supabase.storage
       .from("build-inputs")

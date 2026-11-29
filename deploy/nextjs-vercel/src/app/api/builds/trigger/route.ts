@@ -34,7 +34,11 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (!inputFilePath.startsWith("uploads/") || inputFilePath.includes("..") || !inputFilePath.endsWith(".zip")) {
+    if (
+      !inputFilePath.startsWith("uploads/") ||
+      inputFilePath.includes("..") ||
+      (!inputFilePath.endsWith(".zip") && !inputFilePath.endsWith(".manifest.json"))
+    ) {
       return NextResponse.json(
         { error: "input_file_path tidak valid." },
         { status: 400 }

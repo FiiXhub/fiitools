@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       input_file_path:
-        description: "Path objek arsip .zip di bucket build-inputs"
+        description: "Path objek arsip .zip atau .manifest.json di bucket build-inputs"
         required: true
         type: string
       build_type:
@@ -63,29 +63,33 @@ jobs:
       - name: Validasi parameter input & secrets
         shell: bash
         run: |
+          mkdir -p "$RUNNER_TEMP/fiitools_work/src"
+          ERR_FILE="$RUNNER_TEMP/fiitools_work/gradle_error.log"
+
           if [ -z "$BUILD_ID" ] || [ -z "$INPUT_FILE_PATH" ]; then
-            echo "Error: build_id dan input_file_path wajib diisi."
+            echo "Error: build_id dan input_file_path wajib diisi." | tee "$ERR_FILE"
             exit 1
           fi
           if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_SERVICE_ROLE_KEY" ]; then
-            echo "Error: SUPABASE_URL dan SUPABASE_SERVICE_ROLE_KEY belum dikonfigurasi di GitHub Secrets."
+            echo "Error: SUPABASE_URL dan SUPABASE_SERVICE_ROLE_KEY belum dikonfigurasi di GitHub Secrets." | tee "$ERR_FILE"
             exit 1
           fi
           if [[ "$BUILD_TYPE" != "debug" && "$BUILD_TYPE" != "release" ]]; then
-            echo "Error: build_type tidak valid: $BUILD_TYPE"
+            echo "Error: build_type tidak valid: $BUILD_TYPE" | tee "$ERR_FILE"
             exit 1
           fi
 
       - name: Tandai status build menjadi building di Supabase
         shell: bash
         run: |
+          BASE_URL="${SUPABASE_URL%/}"
           PAYLOAD=$(jq -n \
             --arg status "building" \
             --argjson run_id "${{ github.run_id }}" \
             '{status: $status, github_run_id: $run_id}')
 
           curl -fsSL -X PATCH \
-            "${SUPABASE_URL}/rest/v1/builds?id=eq.${BUILD_ID}" \
+            "${BASE_URL}/rest/v1/builds?id=eq.${BUILD_ID}" \
             -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
             -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
             -H "Content-Type: application/json" \
@@ -98,8 +102,17 @@ jobs:
           distribution: "temurin"
           java-version: "21"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Siapkan & terima lisensi Android SDK
+        shell: bash
+        run: |
+          ANDROID_SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$ANDROID_SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_DIR" >> "$GITHUB_ENV"
+          SDKMANAGER=$(command -v sdkmanager || find "$ANDROID_SDK_DIR/cmdline-tools" -name "sdkmanager" 2>/dev/null | head -n 1 || true)
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          fi
+          echo "Android SDK siap di: $ANDROID_SDK_DIR"
 
       - name: Setup Gradle Cache
         uses: gradle/actions/setup-gradle@v4
@@ -107,18 +120,44 @@ jobs:
       - name: Unduh arsip proyek dari Supabase Storage & ekstrak aman (Anti Zip-Slip)
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/fiitools_work/src"
+          set -o pipefail
+          BASE_URL="${SUPABASE_URL%/}"
+          ERR_FILE="$RUNNER_TEMP/fiitools_work/gradle_error.log"
           ZIP_DEST="$RUNNER_TEMP/fiitools_work/project.zip"
+          MANIFEST_DEST="$RUNNER_TEMP/fiitools_work/manifest.json"
 
-          # Unduh dari private bucket `build-inputs`
-          curl -fsSL \
-            -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
-            -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
-            "${SUPABASE_URL}/storage/v1/object/build-inputs/${INPUT_FILE_PATH}" \
-            -o "$ZIP_DEST"
+          {
+            if [[ "$INPUT_FILE_PATH" == *.manifest.json ]]; then
+              echo "Mengunduh manifest chunked upload: $INPUT_FILE_PATH"
+              curl -fsSL \
+                -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
+                -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
+                "${BASE_URL}/storage/v1/object/build-inputs/${INPUT_FILE_PATH}" \
+                -o "$MANIFEST_DEST"
 
-          # Ekstrak dengan Python sambil memblokir path traversal (Zip Slip) dan symlink berbahaya
-          python3 - <<'PY'
+              : > "$ZIP_DEST"
+              while IFS= read -r PART_PATH; do
+                if [[ -z "$PART_PATH" ]] || [[ "$PART_PATH" != uploads/* ]] || [[ "$PART_PATH" == *".."* ]]; then
+                  echo "Error: path part dalam manifest tidak valid: $PART_PATH"
+                  exit 1
+                fi
+                echo "Mengunduh bagian: $PART_PATH"
+                curl -fsSL \
+                  -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
+                  -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
+                  "${BASE_URL}/storage/v1/object/build-inputs/${PART_PATH}" \
+                  >> "$ZIP_DEST"
+              done < <(jq -r '.parts[]' "$MANIFEST_DEST")
+            else
+              echo "Mengunduh arsip tunggal: $INPUT_FILE_PATH"
+              curl -fsSL \
+                -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
+                -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
+                "${BASE_URL}/storage/v1/object/build-inputs/${INPUT_FILE_PATH}" \
+                -o "$ZIP_DEST"
+            fi
+
+            python3 - <<'PY'
           import os, zipfile, sys
 
           zip_path = os.path.join(os.environ["RUNNER_TEMP"], "fiitools_work", "project.zip")
@@ -126,33 +165,55 @@ jobs:
 
           with zipfile.ZipFile(zip_path, "r") as zf:
               for info in zf.infolist():
-                  # Tolak symlink UNIX (mode 0120000)
                   if (info.external_attr >> 16) & 0o170000 == 0o120000:
                       print(f"Blocked symlink entry in zip: {info.filename}", file=sys.stderr)
                       sys.exit(1)
-                  target = os.path.realpath(os.path.join(dest_dir, info.filename))
+                  clean_name = info.filename.replace("\\", "/")
+                  if clean_name.startswith("/") or ".." in clean_name.split("/"):
+                      print(f"Blocked Zip Slip path traversal: {info.filename}", file=sys.stderr)
+                      sys.exit(1)
+                  target = os.path.realpath(os.path.join(dest_dir, clean_name))
                   if target != dest_dir and not target.startswith(dest_dir + os.sep):
                       print(f"Blocked Zip Slip path traversal: {info.filename}", file=sys.stderr)
                       sys.exit(1)
-              zf.extractall(dest_dir)
+                  is_dir_entry = (
+                      clean_name in ("", ".")
+                      or clean_name.endswith("/")
+                      or ((info.external_attr >> 16) & 0o170000 == 0o040000)
+                  )
+                  if is_dir_entry:
+                      os.makedirs(target, exist_ok=True)
+                  else:
+                      os.makedirs(os.path.dirname(target), exist_ok=True)
+                      with zf.open(info, "r") as src_f, open(target, "wb") as dst_f:
+                          dst_f.write(src_f.read())
           print("Arsip berhasil diekstrak dengan aman ke:", dest_dir)
           PY
+          } 2>&1 | tee "$RUNNER_TEMP/fiitools_work/download_extract.log" || {
+            tail -n 80 "$RUNNER_TEMP/fiitools_work/download_extract.log" > "$ERR_FILE"
+            exit 1
+          }
 
       - name: Siapkan direktori Gradle, local.properties & izin gradlew
         id: prepare
         shell: bash
         run: |
           SRC_DIR="$RUNNER_TEMP/fiitools_work/src"
-          # Cari lokasi file gradlew (bisa di root zip atau satu folder di dalamnya)
-          GRADLEW_PATH=$(find "$SRC_DIR" -maxdepth 3 -name "gradlew" | head -n 1)
+          ERR_FILE="$RUNNER_TEMP/fiitools_work/gradle_error.log"
+
+          GRADLEW_PATH=$(find "$SRC_DIR" -maxdepth 4 -name "gradlew" | head -n 1)
           if [ -z "$GRADLEW_PATH" ]; then
-            echo "Error: File gradlew tidak ditemukan dalam arsip proyek Android." | tee "$RUNNER_TEMP/fiitools_work/gradle_error.log"
+            echo "Error: File gradlew tidak ditemukan dalam arsip proyek Android." | tee "$ERR_FILE"
+            echo "Daftar direktori teratas:" >> "$ERR_FILE"
+            find "$SRC_DIR" -maxdepth 3 >> "$ERR_FILE"
             exit 1
           fi
 
           PROJECT_DIR=$(dirname "$GRADLEW_PATH")
           echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
 
+          # Normalisasi line ending Windows (CRLF -> LF) agar gradlew bisa dieksekusi di Linux
+          sed -i 's/\r$//' "$PROJECT_DIR/gradlew"
           chmod +x "$PROJECT_DIR/gradlew"
           echo "sdk.dir=${ANDROID_HOME:-$ANDROID_SDK_ROOT}" > "$PROJECT_DIR/local.properties"
 
@@ -161,6 +222,7 @@ jobs:
         shell: bash
         run: |
           PROJECT_DIR="${{ steps.prepare.outputs.project_dir }}"
+          ERR_FILE="$RUNNER_TEMP/fiitools_work/gradle_error.log"
           cd "$PROJECT_DIR"
 
           if [ "$BUILD_TYPE" = "release" ]; then
@@ -171,7 +233,7 @@ jobs:
 
           set -o pipefail
           ./gradlew "$TASK" --no-daemon --stacktrace 2>&1 | tee "$RUNNER_TEMP/fiitools_work/gradle_build.log" || {
-            tail -n 120 "$RUNNER_TEMP/fiitools_work/gradle_build.log" > "$RUNNER_TEMP/fiitools_work/gradle_error.log"
+            tail -n 120 "$RUNNER_TEMP/fiitools_work/gradle_build.log" > "$ERR_FILE"
             exit 1
           }
 
@@ -181,7 +243,7 @@ jobs:
           fi
 
           if [ -z "$APK_FILE" ]; then
-            echo "Build selesai tetapi file .apk output tidak ditemukan." > "$RUNNER_TEMP/fiitools_work/gradle_error.log"
+            echo "Build selesai tetapi file .apk output tidak ditemukan." > "$ERR_FILE"
             exit 1
           fi
 
@@ -193,6 +255,7 @@ jobs:
         if: success()
         shell: bash
         run: |
+          BASE_URL="${SUPABASE_URL%/}"
           APK_FILE="${{ steps.compile.outputs.apk_file }}"
           SAFE_PROJECT=$(echo "$PROJECT_NAME" | tr -cd '[:alnum:]._-' | head -c 40)
           SAFE_VERSION=$(echo "$VERSION_NAME" | tr -cd '[:alnum:]._-' | head -c 20)
@@ -200,14 +263,14 @@ jobs:
           STORAGE_PATH="${BUILD_ID}/${APK_FILENAME}"
 
           curl -fsSL -X POST \
-            "${SUPABASE_URL}/storage/v1/object/apk-outputs/${STORAGE_PATH}" \
+            "${BASE_URL}/storage/v1/object/apk-outputs/${STORAGE_PATH}" \
             -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
             -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
             -H "Content-Type: application/vnd.android.package-archive" \
             -H "x-upsert: true" \
             --data-binary "@${APK_FILE}"
 
-          PUBLIC_APK_URL="${SUPABASE_URL}/storage/v1/object/public/apk-outputs/${STORAGE_PATH}"
+          PUBLIC_APK_URL="${BASE_URL}/storage/v1/object/public/apk-outputs/${STORAGE_PATH}"
           echo "apk_url=$PUBLIC_APK_URL" >> "$GITHUB_OUTPUT"
           echo "apk_filename=$APK_FILENAME" >> "$GITHUB_OUTPUT"
 
@@ -223,6 +286,7 @@ jobs:
         if: success()
         shell: bash
         run: |
+          BASE_URL="${SUPABASE_URL%/}"
           APK_URL="${{ steps.upload_apk.outputs.apk_url }}"
           PAYLOAD=$(jq -n \
             --arg status "success" \
@@ -231,18 +295,12 @@ jobs:
             '{status: $status, output_apk_url: $apk_url, github_run_id: $run_id, error_log: null}')
 
           curl -fsSL -X PATCH \
-            "${SUPABASE_URL}/rest/v1/builds?id=eq.${BUILD_ID}" \
+            "${BASE_URL}/rest/v1/builds?id=eq.${BUILD_ID}" \
             -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
             -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
             -H "Content-Type: application/json" \
             -H "Prefer: return=minimal" \
             -d "$PAYLOAD"
-
-          # Opsional hapus arsip input sementara agar hemat storage
-          curl -sS -X DELETE \
-            -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
-            -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
-            "${SUPABASE_URL}/storage/v1/object/build-inputs/${INPUT_FILE_PATH}" || true
 
           if [ -n "$FIITOOLS_CALLBACK_URL" ] && [ -n "$BUILD_WEBHOOK_SECRET" ]; then
             curl -sS -X POST "$FIITOOLS_CALLBACK_URL" \
@@ -255,11 +313,13 @@ jobs:
         if: failure()
         shell: bash
         run: |
+          BASE_URL="${SUPABASE_URL%/}"
+          RUN_URL="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           ERR_FILE="$RUNNER_TEMP/fiitools_work/gradle_error.log"
-          if [ -f "$ERR_FILE" ]; then
-            ERR_TEXT=$(cat "$ERR_FILE")
+          if [ -f "$ERR_FILE" ] && [ -s "$ERR_FILE" ]; then
+            ERR_TEXT="$(cat "$ERR_FILE")"$'\n\n'"Detail workflow run: ${RUN_URL}"
           else
-            ERR_TEXT="Build gagal pada GitHub Actions Run #${{ github.run_id }}. Periksa log Gradle pada workflow run."
+            ERR_TEXT="Build gagal pada GitHub Actions Run #${{ github.run_id }} sebelum tahap kompilasi Gradle."$'\n'"Buka detail log workflow: ${RUN_URL}"
           fi
 
           PAYLOAD=$(jq -n \
@@ -269,7 +329,7 @@ jobs:
             '{status: $status, error_log: $err, github_run_id: $run_id}')
 
           curl -fsSL -X PATCH \
-            "${SUPABASE_URL}/rest/v1/builds?id=eq.${BUILD_ID}" \
+            "${BASE_URL}/rest/v1/builds?id=eq.${BUILD_ID}" \
             -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
             -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
             -H "Content-Type: application/json" \
@@ -282,3 +342,93 @@ jobs:
               -H "Content-Type: application/json" \
               -d "$(jq -n --arg id "$BUILD_ID" --arg status "failed" --arg err "$ERR_TEXT" --argjson run_id "${{ github.run_id }}" '{build_id: $id, status: $status, error_log: $err, github_run_id: $run_id}')" || true
           fi
+
+      - name: Bersihkan arsip input sementara & retensi penyimpanan Supabase
+        if: always()
+        shell: bash
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_SERVICE_ROLE_KEY" ]; then
+            exit 0
+          fi
+          BASE_URL="${SUPABASE_URL%/}"
+
+          # 1. Selalu hapus arsip input run ini (baik sukses maupun gagal) agar bucket build-inputs tidak menumpuk
+          MANIFEST_DEST="$RUNNER_TEMP/fiitools_work/manifest.json"
+          if [ -f "$MANIFEST_DEST" ]; then
+            while IFS= read -r PART_PATH; do
+              if [[ -n "$PART_PATH" ]] && [[ "$PART_PATH" == uploads/* ]] && [[ "$PART_PATH" != *".."* ]]; then
+                curl -sS -X DELETE \
+                  -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
+                  -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
+                  "${BASE_URL}/storage/v1/object/build-inputs/${PART_PATH}" >/dev/null || true
+              fi
+            done < <(jq -r '.parts[]?' "$MANIFEST_DEST" 2>/dev/null || true)
+          fi
+
+          if [ -n "$INPUT_FILE_PATH" ] && [[ "$INPUT_FILE_PATH" == uploads/* ]] && [[ "$INPUT_FILE_PATH" != *".."* ]]; then
+            curl -sS -X DELETE \
+              -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
+              -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
+              "${BASE_URL}/storage/v1/object/build-inputs/${INPUT_FILE_PATH}" >/dev/null || true
+          fi
+
+          # 2. Hapus sisa unggahan yatim di build-inputs (> 2 jam) & retensi maksimal 10 APK terbaru di apk-outputs
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.parse
+          from datetime import datetime, timezone, timedelta
+
+          base_url = os.environ["SUPABASE_URL"].rstrip("/")
+          service_key = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
+          headers = {
+              "apikey": service_key,
+              "Authorization": f"Bearer {service_key}",
+              "Content-Type": "application/json",
+          }
+
+          def req(method, path, body=None):
+              data = json.dumps(body).encode("utf-8") if body is not None else None
+              r = urllib.request.Request(f"{base_url}{path}", data=data, headers=headers, method=method)
+              with urllib.request.urlopen(r, timeout=20) as resp:
+                  raw = resp.read().decode("utf-8", "replace")
+                  return json.loads(raw) if raw else None
+
+          # Bersihkan objek build-inputs/uploads yang lebih tua dari 2 jam
+          try:
+              items = req("POST", "/storage/v1/object/list/build-inputs", {"prefix": "uploads", "limit": 100}) or []
+              cutoff = datetime.now(timezone.utc) - timedelta(hours=2)
+              stale = []
+              for item in items:
+                  name = item.get("name")
+                  ts_str = item.get("created_at") or item.get("updated_at")
+                  if not name or not ts_str:
+                      continue
+                  ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+                  if ts < cutoff:
+                      stale.append(f"uploads/{name}")
+              if stale:
+                  req("DELETE", "/storage/v1/object/build-inputs", {"prefixes": stale})
+                  print(f"Dibersihkan {len(stale)} file yatim dari build-inputs.")
+          except Exception as e:
+              print("Info pembersihan build-inputs:", e)
+
+          # Simpan hanya 10 APK terbaru di apk-outputs agar kuota Supabase Storage tidak cepat penuh
+          try:
+              old_builds = req(
+                  "GET",
+                  "/rest/v1/builds?select=id,output_apk_url&status=eq.success&output_apk_url=not.is.null&order=created_at.desc&offset=10&limit=50"
+              ) or []
+              marker = "/storage/v1/object/public/apk-outputs/"
+              for row in old_builds:
+                  url = row.get("output_apk_url") or ""
+                  if marker in url:
+                      obj_path = urllib.parse.unquote(url.split(marker, 1)[1])
+                      try:
+                          req("DELETE", "/storage/v1/object/apk-outputs", {"prefixes": [obj_path]})
+                      except Exception:
+                          pass
+                  req("PATCH", f"/rest/v1/builds?id=eq.{row['id']}", {"output_apk_url": None})
+              if old_builds:
+                  print(f"Retensi otomatis: {len(old_builds)} APK lama dipangkas dari apk-outputs.")
+          except Exception as e:
+              print("Info retensi apk-outputs:", e)
+          PY
