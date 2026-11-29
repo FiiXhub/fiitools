@@ -97,7 +97,7 @@ jobs:
             -d "$PAYLOAD"
 
       - name: Setup JDK 21 (Temurin)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: "temurin"
           java-version: "21"
@@ -115,7 +115,7 @@ jobs:
           echo "Android SDK siap di: $ANDROID_SDK_DIR"
 
       - name: Setup Gradle Cache
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Unduh arsip proyek dari Supabase Storage & ekstrak aman (Anti Zip-Slip)
         shell: bash

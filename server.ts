@@ -851,9 +851,31 @@ async function startServer() {
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: "spa",
     });
+
+    // Prevent @vite/client from opening a doomed WebSocket on port 24678 behind reverse proxies
+    app.get("/@vite/client", async (req: Request, res: Response, next) => {
+      try {
+        const result = await vite.transformRequest(req.originalUrl);
+        if (result?.code) {
+          const patched = result.code.replace(
+            "transport.connect(createHMRHandler(handleMessage));",
+            "/* HMR WebSocket disabled */"
+          );
+          res
+            .status(200)
+            .setHeader("Content-Type", "application/javascript; charset=utf-8")
+            .send(patched);
+          return;
+        }
+      } catch {
+        // Fallback to Vite middleware if transform fails
+      }
+      next();
+    });
+
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, "dist");
