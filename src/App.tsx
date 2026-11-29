@@ -161,19 +161,22 @@ export default function App() {
 
   const refreshCurrentUser = useCallback(
     async (tokenOverride?: string | null) => {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 6000);
       try {
         const tok = tokenOverride !== undefined ? tokenOverride : saasSessionToken;
         const headers: Record<string, string> = tok
           ? { Authorization: `Bearer ${tok}` }
           : {};
-        const res = await fetch("/api/auth/me", { headers });
+        const res = await fetch("/api/auth/me", { headers, signal: controller.signal });
+        clearTimeout(timeoutId);
         const data = (await res.json()) as {
           authenticated?: boolean;
           user?: SaasUser | null;
         };
         setCurrentUser(data.authenticated && data.user ? data.user : null);
       } catch {
-        // ignore network hiccup
+        setCurrentUser(null);
       } finally {
         setAuthLoading(false);
       }
