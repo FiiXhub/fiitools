@@ -357,7 +357,7 @@ const BLUEPRINT_ALLOWLIST: Array<{
   },
 ];
 
-async function startServer() {
+export async function createApp() {
   ensureLocalDirs();
   const app = express();
   app.set("trust proxy", true);
@@ -1139,12 +1139,21 @@ async function startServer() {
     });
   }
 
+  return app;
+}
+
+export const appPromise = createApp();
+
+async function startServer() {
+  const app = await appPromise;
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`FiiTools server aktif di http://localhost:${PORT}`);
   });
 }
 
-startServer().catch((err) => {
-  console.error("Gagal menjalankan server FiiTools:", err);
-  process.exit(1);
-});
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  startServer().catch((err) => {
+    console.error("Gagal menjalankan server FiiTools:", err);
+    process.exit(1);
+  });
+}
