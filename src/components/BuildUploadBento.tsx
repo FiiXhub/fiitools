@@ -200,7 +200,7 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
             <span className="font-mono-tabular mt-1 text-xs text-[#5a606e]">
               {selectedFile
                 ? `${(selectedFile.size / (1024 * 1024)).toFixed(2)} MB · Siap diunggah`
-                : "Berisi proyek Android (gradlew + build.gradle)"}
+                : "Berisi proyek Android (gradlew / build.gradle)"}
             </span>
             <input
               id="archive-upload-input"

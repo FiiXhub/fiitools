@@ -734,12 +734,12 @@ async function startServer() {
       input_file_path: inputFilePath,
       output_apk_url: null,
       github_run_id: null,
-      status: inspection.valid && inspection.hasGradleWrapper ? "queued" : "failed",
+      status: inspection.valid && (inspection.hasGradleWrapper || inspection.hasBuildGradle) ? "queued" : "failed",
       error_log: [
         inspection.summary,
-        inspection.hasGradleWrapper
+        inspection.hasGradleWrapper || inspection.hasBuildGradle
           ? "Mode Pratinjau Lokal: arsip siap dikirim ke runner GitHub Actions. Setel SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, dan GITHUB_TOKEN di Secrets untuk menjalankan kompilasi Gradle JDK 21 jarak jauh."
-          : "Arsip tidak memiliki skrip gradlew di dalam paket .zip, sehingga kompilasi Android Gradle tidak dapat dijalankan.",
+          : "Arsip tidak memiliki skrip gradlew maupun build.gradle(.kts) di dalam paket .zip, sehingga kompilasi Android Gradle tidak dapat dijalankan.",
       ].join("\n"),
       created_at: now,
       updated_at: now,

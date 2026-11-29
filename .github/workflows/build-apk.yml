@@ -194,34 +194,70 @@ jobs:
             exit 1
           }
 
-      - name: Siapkan direktori Gradle, local.properties & izin gradlew
+      - name: Siapkan direktori Gradle, local.properties & runner Gradle
         id: prepare
         shell: bash
         run: |
           SRC_DIR="$RUNNER_TEMP/fiitools_work/src"
           ERR_FILE="$RUNNER_TEMP/fiitools_work/gradle_error.log"
 
-          GRADLEW_PATH=$(find "$SRC_DIR" -maxdepth 4 -name "gradlew" | head -n 1)
-          if [ -z "$GRADLEW_PATH" ]; then
-            echo "Error: File gradlew tidak ditemukan dalam arsip proyek Android." | tee "$ERR_FILE"
-            echo "Daftar direktori teratas:" >> "$ERR_FILE"
-            find "$SRC_DIR" -maxdepth 3 >> "$ERR_FILE"
-            exit 1
+          GRADLEW_PATH=$(find "$SRC_DIR" -maxdepth 4 -name "gradlew" | head -n 1 || true)
+          if [ -n "$GRADLEW_PATH" ]; then
+            PROJECT_DIR=$(dirname "$GRADLEW_PATH")
+            sed -i 's/\r$//' "$PROJECT_DIR/gradlew"
+            chmod +x "$PROJECT_DIR/gradlew"
+            GRADLE_CMD="./gradlew"
+          else
+            # Proyek diekspor tanpa gradlew — cari root Gradle dari settings.gradle(.kts) atau build.gradle(.kts)
+            SETTINGS_PATH=$(find "$SRC_DIR" -maxdepth 4 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) | awk '{ print gsub("/","/"), $0 }' | sort -n | head -n 1 | cut -d' ' -f2- || true)
+            if [ -n "$SETTINGS_PATH" ]; then
+              PROJECT_DIR=$(dirname "$SETTINGS_PATH")
+            else
+              BUILD_GRADLE_PATH=$(find "$SRC_DIR" -maxdepth 4 \( -name "build.gradle.kts" -o -name "build.gradle" \) | awk '{ print gsub("/","/"), $0 }' | sort -n | head -n 1 | cut -d' ' -f2- || true)
+              if [ -n "$BUILD_GRADLE_PATH" ]; then
+                PROJECT_DIR=$(dirname "$BUILD_GRADLE_PATH")
+              fi
+            fi
+
+            if [ -z "${PROJECT_DIR:-}" ]; then
+              echo "Error: File gradlew maupun build.gradle(.kts) tidak ditemukan dalam arsip proyek Android." | tee "$ERR_FILE"
+              echo "Daftar direktori teratas:" >> "$ERR_FILE"
+              find "$SRC_DIR" -maxdepth 3 >> "$ERR_FILE"
+              exit 1
+            fi
+
+            if command -v gradle >/dev/null 2>&1; then
+              echo "gradlew tidak ditemukan dalam arsip; menggunakan Gradle bawaan runner: $(gradle --version | head -n 3 | tr '\n' ' ')"
+              if [ -f "$PROJECT_DIR/gradle/wrapper/gradle-wrapper.properties" ]; then
+                (cd "$PROJECT_DIR" && gradle wrapper --no-daemon >/dev/null 2>&1 || true)
+              fi
+              if [ -f "$PROJECT_DIR/gradlew" ]; then
+                chmod +x "$PROJECT_DIR/gradlew"
+                GRADLE_CMD="./gradlew"
+              else
+                GRADLE_CMD="gradle"
+              fi
+            else
+              echo "gradlew & gradle tidak tersedia di runner; mengunduh Gradle 8.11.1..."
+              GRADLE_DIST_DIR="$RUNNER_TEMP/gradle-dist"
+              mkdir -p "$GRADLE_DIST_DIR"
+              curl -fsSL "https://services.gradle.org/distributions/gradle-8.11.1-bin.zip" -o "$GRADLE_DIST_DIR/gradle.zip"
+              unzip -q -o "$GRADLE_DIST_DIR/gradle.zip" -d "$GRADLE_DIST_DIR"
+              GRADLE_CMD="$GRADLE_DIST_DIR/gradle-8.11.1/bin/gradle"
+            fi
           fi
 
-          PROJECT_DIR=$(dirname "$GRADLEW_PATH")
           echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-
-          # Normalisasi line ending Windows (CRLF -> LF) agar gradlew bisa dieksekusi di Linux
-          sed -i 's/\r$//' "$PROJECT_DIR/gradlew"
-          chmod +x "$PROJECT_DIR/gradlew"
+          echo "gradle_cmd=$GRADLE_CMD" >> "$GITHUB_OUTPUT"
           echo "sdk.dir=${ANDROID_HOME:-$ANDROID_SDK_ROOT}" > "$PROJECT_DIR/local.properties"
+          echo "Direktori proyek: $PROJECT_DIR (perintah: $GRADLE_CMD)"
 
       - name: Kompilasi Android APK (${{ env.BUILD_TYPE }})
         id: compile
         shell: bash
         run: |
           PROJECT_DIR="${{ steps.prepare.outputs.project_dir }}"
+          GRADLE_CMD="${{ steps.prepare.outputs.gradle_cmd }}"
           ERR_FILE="$RUNNER_TEMP/fiitools_work/gradle_error.log"
           cd "$PROJECT_DIR"
 
@@ -232,7 +268,7 @@ jobs:
           fi
 
           set -o pipefail
-          ./gradlew "$TASK" --no-daemon --stacktrace 2>&1 | tee "$RUNNER_TEMP/fiitools_work/gradle_build.log" || {
+          "$GRADLE_CMD" "$TASK" --no-daemon --stacktrace 2>&1 | tee "$RUNNER_TEMP/fiitools_work/gradle_build.log" || {
             tail -n 120 "$RUNNER_TEMP/fiitools_work/gradle_build.log" > "$ERR_FILE"
             exit 1
           }

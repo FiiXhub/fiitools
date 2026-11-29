@@ -418,7 +418,7 @@ export default function FiiToolsDashboard() {
                 <span className="mt-1 text-xs text-[#5a606e]">
                   {selectedFile
                     ? `${(selectedFile.size / (1024 * 1024)).toFixed(2)} MB`
-                    : "Harus memuat gradlew dan struktur app/"}
+                    : "Harus memuat build.gradle(.kts) atau gradlew"}
                 </span>
                 <input
                   type="file"
