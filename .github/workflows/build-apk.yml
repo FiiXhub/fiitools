@@ -58,13 +58,14 @@ jobs:
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       BUILD_WEBHOOK_SECRET: ${{ secrets.BUILD_WEBHOOK_SECRET }}
       FIITOOLS_CALLBACK_URL: ${{ secrets.FIITOOLS_CALLBACK_URL }}
-      GRADLE_USER_HOME: ${{ runner.temp }}/gradle-user-home
 
     steps:
       - name: Validasi parameter input & secrets
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/fiitools_work/src" "$GRADLE_USER_HOME"
+          GRADLE_USER_HOME_DIR="$RUNNER_TEMP/gradle-user-home"
+          mkdir -p "$RUNNER_TEMP/fiitools_work/src" "$GRADLE_USER_HOME_DIR"
+          echo "GRADLE_USER_HOME=$GRADLE_USER_HOME_DIR" >> "$GITHUB_ENV"
           ERR_FILE="$RUNNER_TEMP/fiitools_work/gradle_error.log"
 
           if [ -z "$BUILD_ID" ] || [ -z "$INPUT_FILE_PATH" ]; then
