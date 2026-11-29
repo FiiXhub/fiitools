@@ -3,6 +3,7 @@ import AdbWebCredentialStore from "@yume-chan/adb-credential-web";
 import {
   AdbDaemonWebUsbDevice,
   AdbDaemonWebUsbDeviceManager,
+  type AdbDaemonWebUsbConnection,
 } from "@yume-chan/adb-daemon-webusb";
 import { PackageManager, type PackageManagerInstallOptions } from "@yume-chan/android-bin";
 import { ReadableStream } from "@yume-chan/stream-extra";
@@ -17,6 +18,23 @@ export type UsbInstallStage =
   | "success"
   | "error";
 
+export type UsbErrorKind =
+  | "busy"
+  | "cancelled"
+  | "unauthorized"
+  | "security"
+  | "install_failed"
+  | "network"
+  | "unsupported"
+  | "unknown";
+
+export interface UsbInstallErrorDetail {
+  kind: UsbErrorKind;
+  title: string;
+  message: string;
+  steps: string[];
+}
+
 export interface InstallApkViaUsbOptions {
   apkUrl: string;
   allowTest?: boolean;
@@ -28,6 +46,7 @@ export interface InstallApkViaUsbOptions {
 }
 
 const CHUNK_SIZE = 64 * 1024;
+const AUTH_TIMEOUT_MS = 45_000;
 
 export function isWebUsbSupported(): boolean {
   if (typeof window === "undefined" || typeof navigator === "undefined") {
@@ -53,46 +72,179 @@ function validateApkUrl(rawUrl: string): string {
   return parsed.toString();
 }
 
-export function formatUsbInstallError(err: unknown): string {
+export function classifyUsbInstallError(err: unknown): UsbInstallErrorDetail {
   if (err instanceof AdbDaemonWebUsbDevice.DeviceBusyError) {
-    return "Perangkat USB sedang dikunci proses ADB lain di komputer Anda. Jalankan `adb kill-server` di terminal lalu coba hubungkan ulang.";
+    return {
+      kind: "busy",
+      title: "Port USB HP sedang dikunci aplikasi lain di komputer",
+      message:
+        "Meskipun USB Debugging di HP sudah aktif, sistem komputer (Windows/macOS/Linux) melarang Chrome memakai kabel USB karena sedang dipakai oleh proses ADB atau aplikasi HP lain.",
+      steps: [
+        "Tutup Android Studio, scrcpy, Samsung Smart Switch / DeX, atau tab browser lain yang terhubung ke HP (Android Studio akan menyalakan ulang adb.exe otomatis bila masih terbuka).",
+        "Buka Terminal / Command Prompt lalu jalankan: adb kill-server",
+        "Cabut kabel USB dari HP, tunggu 2 detik, lalu colok kembali (pilih mode File Transfer / MTP).",
+        "Klik tombol 'Coba Hubungkan Ulang' di bawah.",
+      ],
+    };
   }
 
   if (err instanceof Error) {
     const msg = err.message || "";
 
-    if (err.name === "NotFoundError" || msg.includes("No device selected")) {
-      return "Pemilihan perangkat USB dibatalkan. Klik tombol di bawah untuk memilih HP Anda.";
-    }
-    if (err.name === "SecurityError") {
-      return "Akses WebUSB ditolak browser. Pastikan halaman dibuka lewat HTTPS dan tidak diblokir izin situs.";
-    }
-    if (err.name === "NetworkError" || msg.includes("Unable to claim interface")) {
-      return "Gagal mengklaim antarmuka USB ADB. Pastikan `adb kill-server` sudah dijalankan di komputer dan kabel USB terpasang stabil.";
-    }
-    if (msg.includes("INSTALL_FAILED_USER_RESTRICTED")) {
-      return "Pemasangan ditolak oleh sistem HP (INSTALL_FAILED_USER_RESTRICTED). Untuk Xiaomi/HyperOS/OPPO/vivo, aktifkan opsi 'Install via USB' dan 'USB Debugging (Security settings)' di Opsi Pengembang.";
-    }
-    if (msg.includes("INSTALL_FAILED_UPDATE_INCOMPATIBLE")) {
-      return "Signature APK berbeda dengan aplikasi yang sudah terpasang (INSTALL_FAILED_UPDATE_INCOMPATIBLE). Hapus aplikasi lama di HP terlebih dahulu lalu pasang ulang.";
-    }
-    if (msg.includes("INSTALL_FAILED_VERSION_DOWNGRADE")) {
-      return "Versi APK lebih rendah dari aplikasi yang sudah terpasang. Aktifkan opsi 'Izinkan downgrade versi (-d)' lalu coba lagi.";
-    }
-    if (msg.includes("INSTALL_FAILED_INSUFFICIENT_STORAGE")) {
-      return "Penyimpanan internal HP penuh (INSTALL_FAILED_INSUFFICIENT_STORAGE). Kosongkan ruang penyimpanan terlebih dahulu.";
-    }
-    if (msg.includes("INSTALL_FAILED_TEST_ONLY")) {
-      return "APK bertanda test-only. Aktifkan opsi 'Izinkan build test/debug (-t)' lalu coba lagi.";
-    }
-    if (msg.toLowerCase().includes("unauthorized") || msg.toLowerCase().includes("rejected")) {
-      return "Otorisasi USB Debugging ditolak atau habis waktu. Centang 'Always allow from this computer' lalu tekan Allow pada layar HP.";
+    if (err.name === "NotFoundError" || msg.includes("Pemilihan perangkat USB dibatalkan")) {
+      return {
+        kind: "cancelled",
+        title: "Pemilihan perangkat dibatalkan",
+        message: "Tidak ada perangkat Android yang dipilih pada jendela browser.",
+        steps: [
+          "Klik 'Hubungkan HP & Pasang APK' lalu pilih nama HP Anda (mis. SAMSUNG_Android) dan tekan Connect.",
+          "Bila nama HP tidak muncul di daftar, pastikan kabel mendukung transfer data dan USB Debugging aktif.",
+        ],
+      };
     }
 
-    return msg || "Terjadi kesalahan saat memasang APK melalui USB.";
+    if (err.name === "SecurityError") {
+      return {
+        kind: "security",
+        title: "Akses WebUSB diblokir browser",
+        message: "Browser membatasi akses perangkat USB pada konteks halaman saat ini.",
+        steps: [
+          "Pastikan situs dibuka langsung lewat HTTPS (https://fiitools.web.id) di tab utama Chrome/Edge.",
+          "Periksa ikon gembok/izin di address bar dan pastikan izin USB Devices tidak diblokir.",
+        ],
+      };
+    }
+
+    if (err.name === "NetworkError" || msg.includes("Unable to claim interface")) {
+      return {
+        kind: "busy",
+        title: "Antarmuka USB gagal diklaim browser",
+        message:
+          "Koneksi USB terputus mendadak atau sedang dipegang oleh driver/proses ADB lain di komputer.",
+        steps: [
+          "Tutup Android Studio / Samsung Smart Switch dan jalankan `adb kill-server` di terminal.",
+          "Cabut dan colok ulang kabel USB ke port langsung di komputer (hindari USB hub longgar).",
+        ],
+      };
+    }
+
+    if (msg.includes("INSTALL_FAILED_USER_RESTRICTED")) {
+      return {
+        kind: "install_failed",
+        title: "Pemasangan dibatasi pengaturan keamanan HP",
+        message:
+          "Sistem HP menolak instalasi APK lewat USB (INSTALL_FAILED_USER_RESTRICTED).",
+        steps: [
+          "Buka Opsi Pengembang di HP, lalu aktifkan opsi 'Install via USB' atau 'USB Debugging (Security settings)' (khusus Xiaomi/HyperOS/OPPO/vivo/Realme).",
+          "Pastikan layar HP dalam keadaan terbuka (tidak terkunci) saat pemasangan berlangsung.",
+        ],
+      };
+    }
+
+    if (msg.includes("INSTALL_FAILED_UPDATE_INCOMPATIBLE")) {
+      return {
+        kind: "install_failed",
+        title: "Signature APK bentrok dengan aplikasi lama",
+        message:
+          "Aplikasi dengan Package ID yang sama sudah terpasang di HP menggunakan signing key berbeda.",
+        steps: [
+          "Hapus (uninstall) versi lama aplikasi tersebut dari HP Anda terlebih dahulu.",
+          "Klik 'Coba Hubungkan Ulang' untuk memasang versi baru.",
+        ],
+      };
+    }
+
+    if (msg.includes("INSTALL_FAILED_VERSION_DOWNGRADE")) {
+      return {
+        kind: "install_failed",
+        title: "Versi APK lebih lama dari yang terpasang",
+        message: "Versi aplikasi di HP lebih tinggi daripada APK ini.",
+        steps: [
+          "Centang opsi 'Izinkan downgrade versi aplikasi (-d)' di atas, atau uninstall aplikasi lama di HP.",
+          "Klik 'Coba Hubungkan Ulang'.",
+        ],
+      };
+    }
+
+    if (msg.includes("INSTALL_FAILED_INSUFFICIENT_STORAGE")) {
+      return {
+        kind: "install_failed",
+        title: "Penyimpanan internal HP penuh",
+        message: "Ruang penyimpanan di HP tidak mencukupi untuk memasang APK ini.",
+        steps: ["Kosongkan minimal 200 MB ruang penyimpanan di HP lalu coba lagi."],
+      };
+    }
+
+    if (msg.includes("INSTALL_FAILED_TEST_ONLY")) {
+      return {
+        kind: "install_failed",
+        title: "APK bertanda test-only",
+        message: "APK hasil kompilasi debug membutuhkan flag `-t` agar bisa dipasang.",
+        steps: [
+          "Centang opsi 'Izinkan build debug / test-only (-t)' di atas lalu coba lagi.",
+        ],
+      };
+    }
+
+    if (
+      msg.toLowerCase().includes("unauthorized") ||
+      msg.toLowerCase().includes("rejected") ||
+      msg.includes("TIMEOUT_AUTH")
+    ) {
+      return {
+        kind: "unauthorized",
+        title: "Otorisasi RSA USB Debugging belum disetujui",
+        message:
+          "Browser menggunakan kunci RSA sendiri yang terpisah dari Android Studio/ADB komputer, sehingga HP meminta konfirmasi Allow baru.",
+        steps: [
+          "Buka kunci layar HP Anda dan perhatikan popup 'Allow USB debugging?'.",
+          "Centang 'Always allow from this computer' lalu tekan Allow.",
+          "Jika popup tidak muncul: masuk ke Opsi Pengembang > klik 'Revoke USB debugging authorizations', cabut-colok kabel USB, lalu coba lagi.",
+        ],
+      };
+    }
+
+    if (msg.includes("tidak mendukung WebUSB")) {
+      return {
+        kind: "unsupported",
+        title: "Browser tidak mendukung WebUSB",
+        message: msg,
+        steps: [
+          "Buka halaman ini menggunakan Google Chrome, Microsoft Edge, atau Brave versi terbaru.",
+        ],
+      };
+    }
+
+    if (msg.includes("Gagal mengunduh berkas APK")) {
+      return {
+        kind: "network",
+        title: "Gagal mengunduh file APK",
+        message: msg,
+        steps: ["Periksa koneksi internet Anda atau unduh file .apk secara manual."],
+      };
+    }
+
+    return {
+      kind: "unknown",
+      title: "Gagal memasang APK via USB",
+      message: msg || "Terjadi kesalahan saat berkomunikasi dengan perangkat Android.",
+      steps: [
+        "Pastikan kabel USB terpasang stabil dan layar HP dalam keadaan menyala.",
+        "Jalankan `adb kill-server` di komputer bila proses ADB lokal masih berjalan.",
+      ],
+    };
   }
 
-  return "Terjadi kesalahan tidak dikenal saat memasang APK melalui USB.";
+  return {
+    kind: "unknown",
+    title: "Gagal memasang APK via USB",
+    message: "Terjadi kesalahan tidak dikenal saat memasang APK melalui USB.",
+    steps: ["Cabut dan pasang ulang kabel USB lalu coba kembali."],
+  };
+}
+
+export function formatUsbInstallError(err: unknown): string {
+  return classifyUsbInstallError(err).message;
 }
 
 async function fetchApkBlobWithProgress(
@@ -141,6 +293,33 @@ async function fetchApkBlobWithProgress(
   return blob;
 }
 
+function authenticateWithTimeout(
+  serial: string,
+  connection: AdbDaemonWebUsbConnection,
+  credentialStore: AdbWebCredentialStore
+): Promise<AdbDaemonTransport> {
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error("TIMEOUT_AUTH"));
+    }, AUTH_TIMEOUT_MS);
+
+    AdbDaemonTransport.authenticate({
+      serial,
+      connection,
+      credentialStore,
+    }).then(
+      (transport) => {
+        window.clearTimeout(timer);
+        resolve(transport);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 export async function installApkViaUsb({
   apkUrl,
   allowTest = false,
@@ -168,18 +347,25 @@ export async function installApkViaUsb({
   const deviceLabel = device.name || `Android (${device.serial})`;
   onDeviceName?.(deviceLabel);
 
+  if (device.raw.opened) {
+    await device.raw.close().catch(() => {});
+    await new Promise((r) => window.setTimeout(r, 150));
+  }
+
   onStage?.("connecting");
-  const connection = await device.connect();
+  let connection: AdbDaemonWebUsbConnection;
+  try {
+    connection = await device.connect();
+  } catch (connectErr) {
+    await device.raw.close().catch(() => {});
+    throw connectErr;
+  }
 
   let adb: Adb | null = null;
   try {
     onStage?.("authorizing");
     const credentialStore = new AdbWebCredentialStore("FiiTools");
-    const transport = await AdbDaemonTransport.authenticate({
-      serial: device.serial,
-      connection,
-      credentialStore,
-    });
+    const transport = await authenticateWithTimeout(device.serial, connection, credentialStore);
     adb = new Adb(transport);
 
     onStage?.("downloading");
@@ -231,6 +417,7 @@ export async function installApkViaUsb({
     } else {
       await connection.writable.close().catch(() => {});
       await connection.readable.cancel().catch(() => {});
+      await device.raw.close().catch(() => {});
     }
   }
 }

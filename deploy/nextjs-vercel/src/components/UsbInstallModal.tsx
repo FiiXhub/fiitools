@@ -3,18 +3,22 @@
 import React, { useEffect, useState } from "react";
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  Copy,
   Download,
   Loader2,
   Smartphone,
+  Terminal,
   Usb,
   X,
 } from "lucide-react";
 import type { BuildRecord } from "@/lib/supabase";
 import {
-  formatUsbInstallError,
+  classifyUsbInstallError,
   installApkViaUsb,
   isWebUsbSupported,
+  type UsbInstallErrorDetail,
   type UsbInstallStage,
 } from "@/lib/usbInstaller";
 
@@ -25,14 +29,38 @@ interface UsbInstallModalProps {
 
 const STAGE_LABELS: Record<UsbInstallStage, string> = {
   idle: "Siap menghubungkan perangkat Android via USB.",
-  selecting: "Pilih perangkat Android pada jendela WebUSB browser...",
-  connecting: "Membuka koneksi antarmuka USB ADB...",
-  authorizing: "Menunggu konfirmasi 'Allow USB debugging' di layar HP Anda...",
+  selecting: "Pilih perangkat Android pada jendela browser...",
+  connecting: "Mengambil alih antarmuka USB ADB...",
+  authorizing: "Menunggu Anda menekan 'Allow' pada layar HP (maks. 45 detik)...",
   downloading: "Mengunduh arsip .apk dari penyimpanan cloud...",
   installing: "Mengirim & memasang APK ke perangkat Android...",
   success: "Aplikasi berhasil dipasang ke perangkat Android Anda.",
   error: "Pemasangan APK melalui USB gagal.",
 };
+
+const PIPELINE_STEPS = [
+  { id: 1, label: "Pilih HP" },
+  { id: 2, label: "Otorisasi USB" },
+  { id: 3, label: "Unduh APK" },
+  { id: 4, label: "Pasang" },
+] as const;
+
+function getCurrentStepIndex(stage: UsbInstallStage): number {
+  switch (stage) {
+    case "selecting":
+    case "connecting":
+      return 1;
+    case "authorizing":
+      return 2;
+    case "downloading":
+      return 3;
+    case "installing":
+    case "success":
+      return 4;
+    default:
+      return 0;
+  }
+}
 
 function formatMegabytes(bytes: number): string {
   if (!bytes || bytes <= 0) return "0.0 MB";
@@ -46,7 +74,8 @@ export const UsbInstallModal: React.FC<UsbInstallModalProps> = ({ build, onClose
   const [transferredBytes, setTransferredBytes] = useState(0);
   const [totalBytes, setTotalBytes] = useState(0);
   const [deviceName, setDeviceName] = useState<string | null>(null);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorDetail, setErrorDetail] = useState<UsbInstallErrorDetail | null>(null);
+  const [copiedCmd, setCopiedCmd] = useState<"kill" | "install" | null>(null);
 
   const [allowTest, setAllowTest] = useState(false);
   const [requestDowngrade, setRequestDowngrade] = useState(false);
@@ -70,7 +99,8 @@ export const UsbInstallModal: React.FC<UsbInstallModalProps> = ({ build, onClose
     setTransferredBytes(0);
     setTotalBytes(0);
     setDeviceName(null);
-    setErrorMessage(null);
+    setErrorDetail(null);
+    setCopiedCmd(null);
     setAllowTest(build.build_type === "debug");
     setRequestDowngrade(false);
     setGrantRuntimePermissions(false);
@@ -92,10 +122,20 @@ export const UsbInstallModal: React.FC<UsbInstallModalProps> = ({ build, onClose
   }
 
   const apkUrl = build.output_apk_url;
+  const apkFileName =
+    apkUrl.split("/").pop()?.split("?")[0] ||
+    `${build.project_name}-${build.version_name}-${build.build_type}.apk`;
+  const activeStep = getCurrentStepIndex(stage);
+
+  const handleCopyCommand = (key: "kill" | "install", text: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedCmd(key);
+    setTimeout(() => setCopiedCmd(null), 1500);
+  };
 
   const handleStartInstall = async () => {
     if (isBusy) return;
-    setErrorMessage(null);
+    setErrorDetail(null);
     setProgress(0);
     setTransferredBytes(0);
     setTotalBytes(0);
@@ -116,7 +156,7 @@ export const UsbInstallModal: React.FC<UsbInstallModalProps> = ({ build, onClose
       });
     } catch (err) {
       setStage("error");
-      setErrorMessage(formatUsbInstallError(err));
+      setErrorDetail(classifyUsbInstallError(err));
     }
   };
 
@@ -131,7 +171,7 @@ export const UsbInstallModal: React.FC<UsbInstallModalProps> = ({ build, onClose
       }}
     >
       <div
-        className="w-full max-w-lg rounded-3xl border border-[#e2e4ea] bg-white p-6 shadow-xl"
+        className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-3xl border border-[#e2e4ea] bg-white p-6 shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-4 border-b border-[#e2e4ea] pb-4">
@@ -198,22 +238,79 @@ export const UsbInstallModal: React.FC<UsbInstallModalProps> = ({ build, onClose
           </div>
         ) : (
           <div className="mt-5 space-y-5">
-            <div className="space-y-2 text-xs leading-relaxed text-[#5a606e]">
-              <p className="font-semibold text-[#111216]">Persiapan sebelum menghubungkan HP:</p>
-              <ol className="list-decimal space-y-1 pl-4">
+            <div className="grid grid-cols-4 gap-2 border-b border-[#e2e4ea] pb-4">
+              {PIPELINE_STEPS.map((step) => {
+                const isDone = stage === "success" || (activeStep > step.id && stage !== "error");
+                const isCurrent = activeStep === step.id && isBusy;
+                return (
+                  <div key={step.id} className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`font-mono-tabular flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[11px] font-bold ${
+                          isDone
+                            ? "bg-[#16a34a] text-white"
+                            : isCurrent
+                            ? "bg-[#b91c1c] text-white"
+                            : "border border-[#e2e4ea] bg-[#f8f9fb] text-[#5a606e]"
+                        }`}
+                      >
+                        {isDone ? "✓" : step.id}
+                      </span>
+                      <span
+                        className={`truncate text-[11px] font-semibold ${
+                          isDone || isCurrent ? "text-[#111216]" : "text-[#5a606e]"
+                        }`}
+                      >
+                        {step.label}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="space-y-2.5 text-xs leading-relaxed text-[#5a606e]">
+              <p className="font-semibold text-[#111216]">Alur Wajib Agar Port USB Tidak Terkunci:</p>
+              <ol className="list-decimal space-y-1.5 pl-4">
                 <li>
-                  Aktifkan <strong className="text-[#111216]">USB Debugging</strong> pada menu Opsi
-                  Pengembang di HP Android Anda.
+                  <strong className="text-[#111216]">Di HP Android:</strong> aktifkan{" "}
+                  <strong className="text-[#111216]">USB Debugging</strong>, hubungkan kabel data,
+                  dan pilih mode <strong className="text-[#111216]">File Transfer (MTP)</strong>.
                 </li>
                 <li>
-                  Sambungkan kabel data USB ke komputer lalu tekan{" "}
-                  <strong className="text-[#111216]">Allow</strong> bila muncul dialog otorisasi RSA
-                  di layar HP.
+                  <strong className="text-[#111216]">Di Komputer (Wajib):</strong> tutup{" "}
+                  <strong className="text-[#111216]">
+                    Android Studio, scrcpy, Samsung Smart Switch / DeX
+                  </strong>
+                  , lalu hentikan proses ADB komputer agar Chrome tidak bentrok:
+                  <div className="mt-1.5 flex items-center justify-between gap-2 rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] px-3 py-1.5">
+                    <code className="font-mono-tabular text-[11px] text-[#111216]">
+                      adb kill-server
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyCommand("kill", "adb kill-server")}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#b91c1c] hover:underline whitespace-nowrap"
+                    >
+                      {copiedCmd === "kill" ? (
+                        <>
+                          <Check className="h-3 w-3 text-[#16a34a]" aria-hidden="true" />
+                          <span>Tersalin</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3" aria-hidden="true" />
+                          <span>Salin Perintah</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
                 </li>
                 <li>
-                  Pastikan tidak ada proses ADB lokal yang mengunci port USB (jalankan{" "}
-                  <code className="font-mono-tabular text-[#111216]">adb kill-server</code> bila
-                  perangkat gagal terhubung).
+                  <strong className="text-[#111216]">Otorisasi Browser:</strong> saat klik tombol di
+                  bawah, pilih perangkat Anda dan tekan{" "}
+                  <strong className="text-[#111216]">Allow</strong> jika layar HP meminta izin kunci
+                  RSA baru untuk browser.
                 </li>
               </ol>
             </div>
@@ -289,7 +386,9 @@ export const UsbInstallModal: React.FC<UsbInstallModalProps> = ({ build, onClose
                           width:
                             stage === "downloading" || stage === "installing"
                               ? `${Math.max(4, progress)}%`
-                              : "20%",
+                              : stage === "authorizing"
+                              ? "35%"
+                              : "18%",
                         }}
                       />
                     </div>
@@ -312,16 +411,70 @@ export const UsbInstallModal: React.FC<UsbInstallModalProps> = ({ build, onClose
                   </div>
                 )}
 
-                {stage === "error" && errorMessage && (
-                  <div className="flex items-start gap-2.5 rounded-2xl border border-red-200 bg-red-50 p-3.5 text-xs leading-relaxed text-red-800">
-                    <AlertTriangle
-                      className="mt-0.5 h-4 w-4 shrink-0 text-[#dc2626]"
-                      aria-hidden="true"
-                    />
-                    <div>
-                      <p className="font-semibold text-[#dc2626]">Gagal memasang via USB</p>
-                      <p className="mt-0.5">{errorMessage}</p>
+                {stage === "error" && errorDetail && (
+                  <div className="space-y-3">
+                    <div className="rounded-2xl border border-red-200 bg-red-50 p-3.5 text-xs leading-relaxed text-red-900">
+                      <div className="flex items-start gap-2.5">
+                        <AlertTriangle
+                          className="mt-0.5 h-4 w-4 shrink-0 text-[#dc2626]"
+                          aria-hidden="true"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="font-semibold text-[#dc2626]">{errorDetail.title}</p>
+                          <p className="mt-1 text-red-800">{errorDetail.message}</p>
+                          <ol className="mt-2 list-decimal space-y-1 pl-4 text-red-900">
+                            {errorDetail.steps.map((stepText, idx) => (
+                              <li key={idx}>{stepText}</li>
+                            ))}
+                          </ol>
+                        </div>
+                      </div>
                     </div>
+
+                    {errorDetail.kind === "busy" && (
+                      <div className="rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] p-3.5 text-xs">
+                        <div className="flex items-center gap-2 font-semibold text-[#111216]">
+                          <Terminal className="h-3.5 w-3.5 text-[#5a606e]" aria-hidden="true" />
+                          <span>Alternatif Cepat: Jika ADB Lokal Sudah Terhubung</span>
+                        </div>
+                        <p className="mt-1 text-[#5a606e]">
+                          Bila driver Windows/Samsung atau Android Studio tetap menahan port USB,
+                          unduh file `.apk` lalu pasang lewat terminal komputer Anda:
+                        </p>
+                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                          <a
+                            href={apkUrl}
+                            download
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#111216] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#b91c1c]"
+                          >
+                            <Download className="h-3 w-3" aria-hidden="true" />
+                            <span>Unduh .apk</span>
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleCopyCommand(
+                                "install",
+                                `adb install -r ${allowTest ? "-t " : ""}${requestDowngrade ? "-d " : ""}${grantRuntimePermissions ? "-g " : ""}"${apkFileName}"`
+                              )
+                            }
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-[#e2e4ea] bg-white px-3 py-1.5 text-[11px] font-semibold text-[#111216] hover:bg-[#f4f5f7]"
+                          >
+                            {copiedCmd === "install" ? (
+                              <>
+                                <Check className="h-3 w-3 text-[#16a34a]" aria-hidden="true" />
+                                <span>Perintah Tersalin</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3 w-3" aria-hidden="true" />
+                                <span>Salin `adb install`</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
