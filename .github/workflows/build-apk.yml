@@ -279,6 +279,80 @@ jobs:
           echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
           echo "gradle_cmd=$GRADLE_CMD" >> "$GITHUB_OUTPUT"
           echo "sdk.dir=${ANDROID_HOME:-$ANDROID_SDK_ROOT}" > "$PROJECT_DIR/local.properties"
+
+          if [ "$BUILD_TYPE" = "debug" ]; then
+            PROJECT_DIR="$PROJECT_DIR" python3 - <<'PY'
+          import os, re, subprocess
+
+          project_dir = os.path.realpath(os.environ["PROJECT_DIR"])
+          gradle_files = []
+          for root, dirs, files in os.walk(project_dir):
+              rel_depth = os.path.relpath(root, project_dir).count(os.sep)
+              if rel_depth > 2:
+                  dirs[:] = []
+                  continue
+              for fn in files:
+                  if fn in ("build.gradle", "build.gradle.kts"):
+                      gradle_files.append(os.path.join(root, fn))
+
+          def extract_field(text, keys, default_val):
+              for key in keys:
+                  m = re.search(rf'\b{key}\s*(?:=|\s)\s*["\']([^"\']+)["\']', text)
+                  if m:
+                      return m.group(1)
+              return default_val
+
+          generated = set()
+          for gf in gradle_files:
+              try:
+                  content = open(gf, "r", encoding="utf-8", errors="ignore").read()
+              except OSError:
+                  continue
+
+              if "debug.keystore" not in content:
+                  continue
+
+              gf_dir = os.path.dirname(gf)
+              for m in re.finditer(r'(?:(rootProject\.)?file\s*\(\s*)?["\']([^"\']*debug\.keystore)["\']', content):
+                  prefix = content[max(0, m.start() - 40):m.start()]
+                  is_root_ref = bool(m.group(1)) or ("rootProject" in prefix) or ("rootDir" in prefix)
+                  raw_path = m.group(2).replace("\\", "/")
+                  raw_path = re.sub(r'^\$\{?(?:rootDir|rootProject\.projectDir)\}?\s*/+', '', raw_path)
+                  base_dir = project_dir if is_root_ref else gf_dir
+                  target = os.path.realpath(os.path.join(base_dir, raw_path))
+                  if target != project_dir and not target.startswith(project_dir + os.sep):
+                      continue
+                  if os.path.exists(target) or target in generated:
+                      continue
+
+                  window_start = max(0, m.start() - 350)
+                  window_end = min(len(content), m.end() + 500)
+                  snippet = content[window_start:window_end]
+                  store_pass = extract_field(snippet, ["storePassword"], "android")
+                  key_alias = extract_field(snippet, ["keyAlias"], "androiddebugkey")
+                  key_pass = extract_field(snippet, ["keyPassword"], store_pass)
+
+                  os.makedirs(os.path.dirname(target), exist_ok=True)
+                  subprocess.run(
+                      [
+                          "keytool", "-genkeypair", "-noprompt",
+                          "-keystore", target,
+                          "-storetype", "PKCS12",
+                          "-storepass", store_pass,
+                          "-alias", key_alias,
+                          "-keypass", key_pass,
+                          "-keyalg", "RSA",
+                          "-keysize", "2048",
+                          "-validity", "10000",
+                          "-dname", "CN=Android Debug,O=Android,C=US",
+                      ],
+                      check=True,
+                  )
+                  generated.add(target)
+                  print(f"Membuat debug.keystore otomatis di: {target} (alias: {key_alias})")
+          PY
+          fi
+
           echo "Direktori proyek: $PROJECT_DIR (perintah: $GRADLE_CMD, GRADLE_USER_HOME: $GRADLE_USER_HOME)"
 
       - name: Build with Gradle
