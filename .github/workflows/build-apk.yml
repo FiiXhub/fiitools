@@ -226,24 +226,35 @@ jobs:
               exit 1
             fi
 
+            if [ -f "$PROJECT_DIR/gradle/wrapper/gradle-wrapper.properties" ]; then
+              WRAPPER_URL=$(grep -E '^distributionUrl=' "$PROJECT_DIR/gradle/wrapper/gradle-wrapper.properties" | head -n 1 | cut -d'=' -f2- | sed 's/\\:/:/g; s/\r$//' || true)
+              echo "Menggunakan versi Gradle dari gradle-wrapper.properties: ${WRAPPER_URL:-8.11.1}"
+            fi
+
+            GRADLE_VER="8.11.1"
+            if [ -n "${WRAPPER_URL:-}" ]; then
+              PARSED_VER=$(echo "$WRAPPER_URL" | sed -nE 's/.*gradle-([0-9]+\.[0-9]+(\.[0-9]+)?)-(bin|all)\.zip.*/\1/p')
+              if [ -n "$PARSED_VER" ]; then
+                GRADLE_VER="$PARSED_VER"
+              fi
+            fi
+
+            # Hindari Gradle 9+ bawaan runner karena banyak proyek AGP 8.x masih menargetkan Gradle 8.x
+            SYS_GRADLE_MAJOR=""
             if command -v gradle >/dev/null 2>&1; then
-              echo "gradlew tidak ditemukan dalam arsip; menggunakan Gradle bawaan runner: $(gradle --version | head -n 3 | tr '\n' ' ')"
-              if [ -f "$PROJECT_DIR/gradle/wrapper/gradle-wrapper.properties" ]; then
-                (cd "$PROJECT_DIR" && gradle wrapper --no-daemon >/dev/null 2>&1 || true)
-              fi
-              if [ -f "$PROJECT_DIR/gradlew" ]; then
-                chmod +x "$PROJECT_DIR/gradlew"
-                GRADLE_CMD="./gradlew"
-              else
-                GRADLE_CMD="gradle"
-              fi
+              SYS_GRADLE_MAJOR=$(gradle --version 2>/dev/null | sed -nE 's/^Gradle ([0-9]+)\..*/\1/p' | head -n 1 || true)
+            fi
+
+            if [ "$SYS_GRADLE_MAJOR" = "8" ] && [ "$GRADLE_VER" = "8.11.1" ]; then
+              echo "Menggunakan Gradle 8 bawaan runner."
+              GRADLE_CMD="gradle"
             else
-              echo "gradlew & gradle tidak tersedia di runner; mengunduh Gradle 8.11.1..."
+              echo "gradlew tidak ditemukan dalam arsip; menyiapkan Gradle ${GRADLE_VER} (kompatibel AGP 8.x)..."
               GRADLE_DIST_DIR="$RUNNER_TEMP/gradle-dist"
               mkdir -p "$GRADLE_DIST_DIR"
-              curl -fsSL "https://services.gradle.org/distributions/gradle-8.11.1-bin.zip" -o "$GRADLE_DIST_DIR/gradle.zip"
+              curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VER}-bin.zip" -o "$GRADLE_DIST_DIR/gradle.zip"
               unzip -q -o "$GRADLE_DIST_DIR/gradle.zip" -d "$GRADLE_DIST_DIR"
-              GRADLE_CMD="$GRADLE_DIST_DIR/gradle-8.11.1/bin/gradle"
+              GRADLE_CMD="$GRADLE_DIST_DIR/gradle-${GRADLE_VER}/bin/gradle"
             fi
           fi
 
@@ -259,6 +270,7 @@ jobs:
           PROJECT_DIR="${{ steps.prepare.outputs.project_dir }}"
           GRADLE_CMD="${{ steps.prepare.outputs.gradle_cmd }}"
           ERR_FILE="$RUNNER_TEMP/fiitools_work/gradle_error.log"
+          BUILD_LOG="$RUNNER_TEMP/fiitools_work/gradle_build.log"
           cd "$PROJECT_DIR"
 
           if [ "$BUILD_TYPE" = "release" ]; then
@@ -268,8 +280,14 @@ jobs:
           fi
 
           set -o pipefail
-          "$GRADLE_CMD" "$TASK" --no-daemon --stacktrace 2>&1 | tee "$RUNNER_TEMP/fiitools_work/gradle_build.log" || {
-            tail -n 120 "$RUNNER_TEMP/fiitools_work/gradle_build.log" > "$ERR_FILE"
+          "$GRADLE_CMD" "$TASK" --no-daemon --console=plain 2>&1 | tee "$BUILD_LOG" || {
+            {
+              echo "=== RINGKASAN ERROR KOMPILASI GRADLE / KOTLIN ==="
+              grep -nE "^(e: |ERROR:|FAILURE:|\\* What went wrong:|> Task .* FAILED|> |Execution failed|A failure occurred|Caused by:)" "$BUILD_LOG" | head -n 60 || true
+              echo ""
+              echo "=== 80 BARIS LOG TERAKHIR ==="
+              tail -n 80 "$BUILD_LOG"
+            } > "$ERR_FILE"
             exit 1
           }
 

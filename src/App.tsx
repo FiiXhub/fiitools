@@ -160,19 +160,19 @@ export default function App() {
       .catch(() => setConfigStatus(null));
   }, [loadBuilds]);
 
-  // Fallback polling while builds are queued/building and Realtime is not active
+  // Safety-net polling while builds are queued/building so UI never stays stale if Realtime drops
   useEffect(() => {
     const hasActiveBuild = builds.some(
       (b) => b.status === "queued" || b.status === "building"
     );
-    if (!hasActiveBuild || configStatus?.supabaseRealtimeConfigured) {
+    if (!hasActiveBuild) {
       return;
     }
     const timer = window.setInterval(() => {
       loadBuilds();
     }, 15000);
     return () => window.clearInterval(timer);
-  }, [builds, configStatus?.supabaseRealtimeConfigured, loadBuilds]);
+  }, [builds, loadBuilds]);
 
   // Subscribe to Supabase Realtime when public config is available
   useEffect(() => {

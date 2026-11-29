@@ -192,6 +192,28 @@ export default function FiiToolsDashboard() {
     };
   }, []);
 
+  // Safety-net polling saat ada build berstatus queued/building agar UI tidak tertinggal bila Realtime terputus
+  useEffect(() => {
+    const hasActiveBuild = builds.some(
+      (b) => b.status === "queued" || b.status === "building"
+    );
+    if (!hasActiveBuild) return;
+
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await fetch("/api/builds", { cache: "no-store" });
+        const data = await res.json();
+        if (res.ok && Array.isArray(data.builds)) {
+          setBuilds(data.builds as BuildRecord[]);
+        }
+      } catch {
+        // Ignore transient network errors
+      }
+    }, 15000);
+
+    return () => window.clearInterval(timer);
+  }, [builds]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
