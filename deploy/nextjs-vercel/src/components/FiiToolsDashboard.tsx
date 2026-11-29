@@ -17,6 +17,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { UsbInstallModal } from "@/components/UsbInstallModal";
+import { WebToApkPanel } from "@/components/WebToApkPanel";
 import { BuildRecord, BuildStatus, BuildType, getPublicSupabaseClient } from "@/lib/supabase";
 import {
   formatUploadErrorMessage,
@@ -28,6 +29,7 @@ const NOTIFICATION_PREF_KEY = "fiitools_notifications_enabled";
 const MAX_BYTES = 250 * 1024 * 1024;
 
 export default function FiiToolsDashboard() {
+  const [activeTab, setActiveTab] = useState<"console" | "web2apk">("console");
   const [builds, setBuilds] = useState<BuildRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -308,7 +310,14 @@ export default function FiiToolsDashboard() {
     <div className="min-h-screen px-4 py-6 sm:px-6 lg:px-8">
       <div className="mx-auto max-w-[1360px] space-y-4">
         <header className="flex items-center justify-between gap-8 rounded-3xl border border-[#e2e4ea] bg-white px-6 py-4">
-          <a href="/" className="flex items-center gap-3 whitespace-nowrap shrink-0">
+          <a
+            href="/"
+            onClick={(e) => {
+              e.preventDefault();
+              setActiveTab("console");
+            }}
+            className="flex items-center gap-3 whitespace-nowrap shrink-0"
+          >
             <img
               src="/fiitools-logo.png"
               alt="Logo FiiTools"
@@ -320,25 +329,83 @@ export default function FiiToolsDashboard() {
           </a>
 
           <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-[#5a606e]">
-            <a href="#upload" className="whitespace-nowrap shrink-0 hover:text-[#111216]">
-              Build Baru
-            </a>
-            <a href="#history" className="whitespace-nowrap shrink-0 hover:text-[#111216]">
+            <button
+              type="button"
+              onClick={() => setActiveTab("console")}
+              className={`whitespace-nowrap shrink-0 transition-colors ${
+                activeTab === "console"
+                  ? "text-[#111216] underline decoration-[#b91c1c] decoration-2 underline-offset-8"
+                  : "hover:text-[#111216]"
+              }`}
+            >
+              Build Console
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("web2apk")}
+              className={`whitespace-nowrap shrink-0 transition-colors ${
+                activeTab === "web2apk"
+                  ? "text-[#111216] underline decoration-[#b91c1c] decoration-2 underline-offset-8"
+                  : "hover:text-[#111216]"
+              }`}
+            >
+              Web ke APK
+            </button>
+            <a
+              href="#history"
+              onClick={() => setActiveTab("console")}
+              className="whitespace-nowrap shrink-0 hover:text-[#111216]"
+            >
               Riwayat APK
             </a>
-            <a href="#inspector" className="whitespace-nowrap shrink-0 hover:text-[#111216]">
+            <a
+              href="#inspector"
+              onClick={() => setActiveTab("console")}
+              className="whitespace-nowrap shrink-0 hover:text-[#111216]"
+            >
               Inspeksi Log
             </a>
           </nav>
 
           <a
             href="#upload"
+            onClick={() => setActiveTab("console")}
             className="inline-flex items-center gap-2 rounded-xl bg-[#b91c1c] px-4 py-2 text-xs font-semibold text-white transition-transform active:scale-[0.98] whitespace-nowrap shrink-0 hover:bg-[#991b1b] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b91c1c]"
           >
             Unggah Proyek
           </a>
         </header>
 
+        <div className="flex md:hidden items-center gap-1 rounded-2xl border border-[#e2e4ea] bg-white p-1">
+          <button
+            type="button"
+            onClick={() => setActiveTab("console")}
+            className={`flex-1 rounded-xl py-2 text-xs font-semibold ${
+              activeTab === "console" ? "bg-[#111216] text-white" : "text-[#5a606e]"
+            }`}
+          >
+            Build Console
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("web2apk")}
+            className={`flex-1 rounded-xl py-2 text-xs font-semibold ${
+              activeTab === "web2apk" ? "bg-[#111216] text-white" : "text-[#5a606e]"
+            }`}
+          >
+            Web ke APK
+          </button>
+        </div>
+
+        {activeTab === "web2apk" ? (
+          <WebToApkPanel
+            onBuildCreated={(build) => {
+              setBuilds((prev) => [build, ...prev.filter((b) => b.id !== build.id)]);
+              setSelectedId(build.id);
+              setActiveTab("console");
+            }}
+          />
+        ) : (
         <main className="grid grid-cols-1 gap-4 lg:grid-cols-12">
           <section className="rounded-3xl border border-[#e2e4ea] bg-white p-6 lg:col-span-8">
             <p className="text-xs font-medium text-[#5a606e]">
@@ -667,6 +734,7 @@ export default function FiiToolsDashboard() {
             )}
           </section>
         </main>
+        )}
       </div>
 
       <UsbInstallModal

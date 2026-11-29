@@ -1,0 +1,1485 @@
+import JSZip from "jszip";
+import type { BuildType } from "../types/build";
+
+export type WebSourceMode = "html" | "zip";
+export type ScreenOrientation = "sensor" | "portrait" | "landscape";
+
+export interface WebViewFeaturesConfig {
+  fullscreen: boolean;
+  pullToRefresh: boolean;
+  backNavigation: boolean;
+  fileUpload: boolean;
+  openExternalLinksExternally: boolean;
+}
+
+export interface AndroidPermissionsConfig {
+  camera: boolean;
+  location: boolean;
+  microphone: boolean;
+  storage: boolean;
+}
+
+export interface WebToApkConfig {
+  sourceMode: WebSourceMode;
+  htmlCode: string;
+  websiteZipFile: File | null;
+  entryFile: string;
+  appName: string;
+  packageId: string;
+  versionName: string;
+  versionCode: number;
+  buildType: BuildType;
+  createRelease: boolean;
+  iconFile: File | null;
+  orientation: ScreenOrientation;
+  features: WebViewFeaturesConfig;
+  permissions: AndroidPermissionsConfig;
+}
+
+export interface ZipAnalysisResult {
+  valid: boolean;
+  error: string | null;
+  warnings: string[];
+  entryFile: string | null;
+  htmlCandidates: string[];
+  strippedRootFolder: string | null;
+  totalFiles: number;
+  totalUncompressedBytes: number;
+  breakdown: {
+    html: number;
+    css: number;
+    js: number;
+    media: number;
+    other: number;
+  };
+  samplePaths: string[];
+}
+
+const JAVA_KOTLIN_KEYWORDS = new Set([
+  "abstract", "as", "assert", "boolean", "break", "byte", "case", "catch", "char",
+  "class", "const", "continue", "default", "do", "double", "else", "enum", "extends",
+  "false", "final", "finally", "float", "for", "fun", "goto", "if", "implements",
+  "import", "in", "instanceof", "int", "interface", "is", "long", "native", "new",
+  "null", "object", "package", "private", "protected", "public", "return", "short",
+  "static", "strictfp", "super", "switch", "synchronized", "this", "throw", "throws",
+  "transient", "true", "try", "typealias", "typeof", "val", "var", "void",
+  "volatile", "when", "while",
+]);
+
+const SYSTEM_JUNK_BASENAMES = new Set([
+  ".ds_store",
+  "thumbs.db",
+  "desktop.ini",
+  "__macosx",
+]);
+
+export const DEFAULT_HTML_TEMPLATE = `<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Aplikasi Web Saya</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f4f5f7;
+      --card: #ffffff;
+      --ink: #111216;
+      --muted: #5a606e;
+      --accent: #b91c1c;
+      --border: #e2e4ea;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .card {
+      width: 100%;
+      max-width: 420px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 24px;
+      box-shadow: 0 8px 24px rgba(17, 18, 22, 0.06);
+    }
+    .tag {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--accent);
+      margin-bottom: 10px;
+    }
+    h1 { font-size: 22px; line-height: 1.25; margin-bottom: 10px; }
+    p { font-size: 14px; line-height: 1.6; color: var(--muted); margin-bottom: 18px; }
+    .btn {
+      width: 100%;
+      border: 0;
+      border-radius: 12px;
+      background: var(--accent);
+      color: #fff;
+      font-size: 14px;
+      font-weight: 600;
+      padding: 13px 16px;
+      cursor: pointer;
+    }
+    .counter {
+      margin-top: 14px;
+      text-align: center;
+      font-size: 13px;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <span class="tag">FiiTools WebView Ready</span>
+    <h1>Halo dari Aplikasi Android Anda!</h1>
+    <p>Halaman HTML ini berjalan secara offline di dalam aplikasi Android dengan dukungan penuh JavaScript, Pull-to-Refresh, dan tombol Back.</p>
+    <button class="btn" id="tapBtn">Uji Interaksi Tombol</button>
+    <div class="counter" id="counter">Belum diklik</div>
+  </main>
+  <script>
+    let count = 0;
+    const btn = document.getElementById("tapBtn");
+    const out = document.getElementById("counter");
+    btn.addEventListener("click", () => {
+      count += 1;
+      out.textContent = "Tombol ditekan " + count + " kali";
+    });
+  </script>
+</body>
+</html>
+`;
+
+export function suggestPackageId(appName: string): string {
+  const cleaned = appName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "")
+    .slice(0, 24);
+  let slug = cleaned || "webapp";
+  if (/^[0-9]/.test(slug) || JAVA_KOTLIN_KEYWORDS.has(slug)) {
+    slug = `app${slug}`;
+  }
+  return `id.web.fiitools.${slug}`;
+}
+
+export function validatePackageId(packageId: string): string | null {
+  const trimmed = packageId.trim();
+  if (!trimmed) {
+    return "Package ID wajib diisi (contoh: com.perusahaan.aplikasi).";
+  }
+  if (trimmed.length > 100) {
+    return "Package ID maksimal 100 karakter.";
+  }
+  const segments = trimmed.split(".");
+  if (segments.length < 2) {
+    return "Package ID minimal terdiri dari 2 segmen yang dipisahkan titik (contoh: com.namaapp.android).";
+  }
+  for (const seg of segments) {
+    if (!/^[a-z][a-z0-9_]*$/.test(seg)) {
+      return `Segmen "${seg}" tidak valid. Gunakan huruf kecil, angka, atau underscore dan harus diawali huruf kecil.`;
+    }
+    if (JAVA_KOTLIN_KEYWORDS.has(seg)) {
+      return `Segmen "${seg}" merupakan kata kunci terlarang Java/Kotlin. Ganti dengan kata lain (misal: ${seg}app).`;
+    }
+  }
+  return null;
+}
+
+export function validateAppName(appName: string): string | null {
+  const trimmed = appName.trim();
+  if (trimmed.length < 2 || trimmed.length > 50) {
+    return "Nama Aplikasi harus 2 hingga 50 karakter.";
+  }
+  return null;
+}
+
+export function validateVersionName(versionName: string): string | null {
+  const trimmed = versionName.trim();
+  if (!/^[a-zA-Z0-9._\-]{1,32}$/.test(trimmed)) {
+    return "Version Name tidak valid (gunakan format seperti 1.0.0 atau 2.1.0-beta).";
+  }
+  return null;
+}
+
+export function sanitizeCiProjectName(appName: string): string {
+  const cleaned = appName
+    .trim()
+    .replace(/[^a-zA-Z0-9._\-\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 64);
+  if (cleaned.length >= 2) {
+    return cleaned;
+  }
+  return "FiiToolsWebApp";
+}
+
+function escapeAndroidXmlText(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, '\\"')
+    .replace(/'/g, "\\'")
+    .replace(/\r?\n/g, " ");
+}
+
+function escapeKotlinString(value: string): string {
+  return value
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/\$/g, "\\$")
+    .replace(/\r?\n/g, " ");
+}
+
+function isIgnoredSystemZipEntry(normalizedPath: string): boolean {
+  const parts = normalizedPath.split("/").filter(Boolean);
+  if (parts.length === 0) return true;
+  if (parts[0].toLowerCase() === "__macosx") return true;
+  const last = parts[parts.length - 1].toLowerCase();
+  if (SYSTEM_JUNK_BASENAMES.has(last)) return true;
+  return false;
+}
+
+function normalizeAndValidateZipEntry(rawName: string): {
+  ok: boolean;
+  normalized: string;
+  reason?: string;
+} {
+  if (rawName.includes("\\")) {
+    return {
+      ok: false,
+      normalized: rawName,
+      reason: `Path mengandung backslash tidak aman: ${rawName}`,
+    };
+  }
+  const normalized = rawName.replace(/^\/+/, "");
+  const parts = normalized.split("/");
+  if (parts.some((p) => p === "..") || rawName.startsWith("/")) {
+    return {
+      ok: false,
+      normalized,
+      reason: `Potensi Zip-Slip path traversal terdeteksi pada: ${rawName}`,
+    };
+  }
+  return { ok: true, normalized };
+}
+
+export async function analyzeWebsiteZip(file: File): Promise<ZipAnalysisResult> {
+  try {
+    const zip = await JSZip.loadAsync(file);
+    const entries = Object.values(zip.files);
+
+    const fileItems: Array<{ normalized: string; size: number }> = [];
+    const warnings: string[] = [];
+
+    for (const entry of entries) {
+      if (entry.dir) continue;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const rawEntryName = ((entry as any).unsafeOriginalName as string | undefined) || entry.name;
+      const checked = normalizeAndValidateZipEntry(rawEntryName);
+      if (!checked.ok) {
+        return {
+          valid: false,
+          error: checked.reason || "Struktur path arsip .zip tidak aman.",
+          warnings: [],
+          entryFile: null,
+          htmlCandidates: [],
+          strippedRootFolder: null,
+          totalFiles: 0,
+          totalUncompressedBytes: 0,
+          breakdown: { html: 0, css: 0, js: 0, media: 0, other: 0 },
+          samplePaths: [],
+        };
+      }
+      if (isIgnoredSystemZipEntry(checked.normalized)) {
+        continue;
+      }
+
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const internalData = (entry as any)._data;
+      const uncompressedSize =
+        typeof internalData?.uncompressedSize === "number" ? internalData.uncompressedSize : 0;
+
+      fileItems.push({
+        normalized: checked.normalized,
+        size: uncompressedSize,
+      });
+    }
+
+    if (fileItems.length === 0) {
+      return {
+        valid: false,
+        error: "Arsip .zip kosong atau tidak memuat file website yang valid.",
+        warnings: [],
+        entryFile: null,
+        htmlCandidates: [],
+        strippedRootFolder: null,
+        totalFiles: 0,
+        totalUncompressedBytes: 0,
+        breakdown: { html: 0, css: 0, js: 0, media: 0, other: 0 },
+        samplePaths: [],
+      };
+    }
+
+    // Auto-detect single wrapping root directory (e.g. dist/index.html, site/index.html)
+    let strippedRootFolder: string | null = null;
+    const firstSegments = new Set<string>();
+    let allInSubdir = true;
+
+    for (const item of fileItems) {
+      const idx = item.normalized.indexOf("/");
+      if (idx <= 0) {
+        allInSubdir = false;
+        break;
+      }
+      firstSegments.add(item.normalized.slice(0, idx));
+    }
+
+    if (allInSubdir && firstSegments.size === 1) {
+      strippedRootFolder = Array.from(firstSegments)[0];
+    }
+
+    const strippedItems = fileItems.map((item) => ({
+      path: strippedRootFolder
+        ? item.normalized.slice(strippedRootFolder.length + 1)
+        : item.normalized,
+      size: item.size,
+    }));
+
+    const breakdown = { html: 0, css: 0, js: 0, media: 0, other: 0 };
+    let totalUncompressedBytes = 0;
+    const htmlCandidates: string[] = [];
+
+    for (const item of strippedItems) {
+      totalUncompressedBytes += item.size;
+      const lower = item.path.toLowerCase();
+      if (lower.endsWith(".html") || lower.endsWith(".htm")) {
+        breakdown.html += 1;
+        htmlCandidates.push(item.path);
+      } else if (lower.endsWith(".css")) {
+        breakdown.css += 1;
+      } else if (lower.endsWith(".js") || lower.endsWith(".mjs")) {
+        breakdown.js += 1;
+      } else if (/\.(png|jpe?g|webp|gif|svg|ico|woff2?|ttf|otf|mp3|mp4|webm|ogg)$/.test(lower)) {
+        breakdown.media += 1;
+      } else {
+        breakdown.other += 1;
+      }
+    }
+
+    // Prioritize exact root index.html (case-insensitive check for warning)
+    let entryFile: string | null = null;
+    const exactIndex = strippedItems.find((i) => i.path === "index.html");
+    if (exactIndex) {
+      entryFile = "index.html";
+    } else {
+      const ciIndex = strippedItems.find((i) => i.path.toLowerCase() === "index.html");
+      if (ciIndex) {
+        entryFile = ciIndex.path;
+        warnings.push(
+          `Ditemukan "${ciIndex.path}" dengan huruf kapital. Disarankan menggunakan "index.html" huruf kecil agar tautan relatif konsisten.`
+        );
+      } else {
+        const rootHtmls = htmlCandidates.filter((p) => !p.includes("/"));
+        if (rootHtmls.length > 0) {
+          entryFile = rootHtmls[0];
+          warnings.push(
+            `"index.html" tidak ditemukan di root arsip. Entry point otomatis diarahkan ke "${entryFile}".`
+          );
+        } else if (htmlCandidates.length > 0) {
+          entryFile = htmlCandidates[0];
+          warnings.push(
+            `"index.html" tidak ditemukan di root arsip. Entry point menggunakan "${entryFile}".`
+          );
+        }
+      }
+    }
+
+    if (!entryFile) {
+      return {
+        valid: false,
+        error:
+          "Tidak ada file .html (seperti index.html) di dalam arsip .zip. Pastikan Anda mengompres isi folder website yang memiliki index.html.",
+        warnings,
+        entryFile: null,
+        htmlCandidates,
+        strippedRootFolder,
+        totalFiles: strippedItems.length,
+        totalUncompressedBytes,
+        breakdown,
+        samplePaths: strippedItems.slice(0, 30).map((i) => i.path),
+      };
+    }
+
+    if (strippedItems.some((i) => i.path.toLowerCase() === "build.gradle" || i.path.toLowerCase() === "build.gradle.kts")) {
+      warnings.push(
+        "Arsip ini tampak seperti proyek Gradle Android, bukan bundel website statis. Untuk proyek Gradle native, gunakan tab Build Console."
+      );
+    }
+
+    return {
+      valid: true,
+      error: null,
+      warnings,
+      entryFile,
+      htmlCandidates,
+      strippedRootFolder,
+      totalFiles: strippedItems.length,
+      totalUncompressedBytes,
+      breakdown,
+      samplePaths: strippedItems.slice(0, 30).map((i) => i.path),
+    };
+  } catch (err) {
+    return {
+      valid: false,
+      error:
+        err instanceof Error
+          ? `Gagal membaca file .zip: ${err.message}`
+          : "File .zip korup atau tidak valid.",
+      warnings: [],
+      entryFile: null,
+      htmlCandidates: [],
+      strippedRootFolder: null,
+      totalFiles: 0,
+      totalUncompressedBytes: 0,
+      breakdown: { html: 0, css: 0, js: 0, media: 0, other: 0 },
+      samplePaths: [],
+    };
+  }
+}
+
+async function loadImageFromFile(file: File): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error("Berkas gambar ikon tidak dapat dirender."));
+      img.src = String(reader.result);
+    };
+    reader.onerror = () => reject(new Error("Gagal membaca berkas ikon."));
+    reader.readAsDataURL(file);
+  });
+}
+
+function canvasToPngBytes(canvas: HTMLCanvasElement): Promise<Uint8Array> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        reject(new Error("Gagal mengonversi ikon menjadi PNG."));
+        return;
+      }
+      blob.arrayBuffer().then((buf) => resolve(new Uint8Array(buf)), reject);
+    }, "image/png");
+  });
+}
+
+function drawRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+export async function renderDefaultIconPreviewDataUrl(appName: string): Promise<string> {
+  const canvas = document.createElement("canvas");
+  canvas.width = 192;
+  canvas.height = 192;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return "";
+
+  const words = appName.trim().split(/\s+/).filter(Boolean);
+  const initials =
+    words.length >= 2
+      ? `${words[0][0]}${words[1][0]}`.toUpperCase()
+      : (words[0]?.slice(0, 2) || "FT").toUpperCase();
+
+  ctx.clearRect(0, 0, 192, 192);
+  drawRoundedRectPath(ctx, 8, 8, 176, 176, 40);
+  const grad = ctx.createLinearGradient(0, 0, 192, 192);
+  grad.addColorStop(0, "#111216");
+  grad.addColorStop(1, "#b91c1c");
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "700 68px system-ui, -apple-system, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(initials, 96, 100);
+
+  return canvas.toDataURL("image/png");
+}
+
+async function generateMipmapIcons(
+  iconFile: File | null,
+  appName: string
+): Promise<Array<{ density: string; square: Uint8Array; round: Uint8Array }>> {
+  const densities = [
+    { density: "mdpi", size: 48 },
+    { density: "hdpi", size: 72 },
+    { density: "xhdpi", size: 96 },
+    { density: "xxhdpi", size: 144 },
+    { density: "xxxhdpi", size: 192 },
+  ];
+
+  let img: HTMLImageElement | null = null;
+  if (iconFile) {
+    img = await loadImageFromFile(iconFile);
+  }
+
+  const words = appName.trim().split(/\s+/).filter(Boolean);
+  const initials =
+    words.length >= 2
+      ? `${words[0][0]}${words[1][0]}`.toUpperCase()
+      : (words[0]?.slice(0, 2) || "FT").toUpperCase();
+
+  const results: Array<{ density: string; square: Uint8Array; round: Uint8Array }> = [];
+
+  for (const d of densities) {
+    const s = d.size;
+
+    const renderVariant = async (isRound: boolean) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = s;
+      canvas.height = s;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        throw new Error("Canvas 2D context tidak tersedia untuk memproses ikon.");
+      }
+
+      ctx.clearRect(0, 0, s, s);
+      ctx.save();
+      if (isRound) {
+        ctx.beginPath();
+        ctx.arc(s / 2, s / 2, s * 0.46, 0, Math.PI * 2);
+        ctx.closePath();
+        ctx.clip();
+      } else {
+        const pad = s * 0.04;
+        drawRoundedRectPath(ctx, pad, pad, s - pad * 2, s - pad * 2, s * 0.22);
+        ctx.clip();
+      }
+
+      if (img) {
+        // Cover fit inside clipped launcher shape
+        const scale = Math.max(s / img.width, s / img.height);
+        const drawW = img.width * scale;
+        const drawH = img.height * scale;
+        const dx = (s - drawW) / 2;
+        const dy = (s - drawH) / 2;
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, s, s);
+        ctx.drawImage(img, dx, dy, drawW, drawH);
+      } else {
+        const grad = ctx.createLinearGradient(0, 0, s, s);
+        grad.addColorStop(0, "#111216");
+        grad.addColorStop(1, "#b91c1c");
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, s, s);
+
+        ctx.fillStyle = "#ffffff";
+        ctx.font = `700 ${Math.round(s * 0.36)}px system-ui, -apple-system, sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(initials, s / 2, s * 0.52);
+      }
+      ctx.restore();
+
+      return canvasToPngBytes(canvas);
+    };
+
+    const [square, round] = await Promise.all([renderVariant(false), renderVariant(true)]);
+    results.push({ density: d.density, square, round });
+  }
+
+  return results;
+}
+
+function buildMainActivityKotlin(config: WebToApkConfig, resolvedEntryFile: string): string {
+  const pkg = config.packageId.trim();
+  const cleanEntry = resolvedEntryFile.replace(/^\/+/, "");
+  const safeEntryUrl = escapeKotlinString(
+    `https://appassets.androidplatform.net/assets/www/${cleanEntry}`
+  );
+
+  const requestedPermissionsList: string[] = [];
+  if (config.permissions.camera) {
+    requestedPermissionsList.push("Manifest.permission.CAMERA");
+  }
+  if (config.permissions.microphone) {
+    requestedPermissionsList.push("Manifest.permission.RECORD_AUDIO");
+  }
+  if (config.permissions.location) {
+    requestedPermissionsList.push("Manifest.permission.ACCESS_FINE_LOCATION");
+    requestedPermissionsList.push("Manifest.permission.ACCESS_COARSE_LOCATION");
+  }
+
+  const runtimePermissionCheck =
+    requestedPermissionsList.length > 0
+      ? `
+        val needed = arrayOf(${requestedPermissionsList.join(", ")}).filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (needed.isNotEmpty()) {
+            runtimePermissionLauncher.launch(needed.toTypedArray())
+        }`
+      : "";
+
+  return `package ${pkg}
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.net.Uri
+import android.os.Bundle
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.GeolocationPermissions
+import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.ProgressBar
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import androidx.webkit.WebViewAssetLoader
+
+class MainActivity : AppCompatActivity() {
+
+    companion object {
+        private const val APP_HOST = "appassets.androidplatform.net"
+        private const val ENTRY_URL = "${safeEntryUrl}"
+        private const val FEATURE_FULLSCREEN = ${config.features.fullscreen}
+        private const val FEATURE_PULL_TO_REFRESH = ${config.features.pullToRefresh}
+        private const val FEATURE_BACK_NAVIGATION = ${config.features.backNavigation}
+        private const val FEATURE_FILE_UPLOAD = ${config.features.fileUpload}
+        private const val FEATURE_OPEN_EXTERNAL_LINKS = ${config.features.openExternalLinksExternally}
+        private const val PERM_CAMERA = ${config.permissions.camera}
+        private const val PERM_MICROPHONE = ${config.permissions.microphone}
+        private const val PERM_LOCATION = ${config.permissions.location}
+    }
+
+    private lateinit var rootContainer: FrameLayout
+    private lateinit var swipeRefresh: SwipeRefreshLayout
+    private lateinit var webView: WebView
+    private lateinit var progressBar: ProgressBar
+    private lateinit var assetLoader: WebViewAssetLoader
+
+    private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingWebPermissionRequest: PermissionRequest? = null
+    private var pendingGeoOrigin: String? = null
+    private var pendingGeoCallback: GeolocationPermissions.Callback? = null
+    private var lastBackPressedMs: Long = 0L
+
+    private val fileChooserLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val callback = filePathCallback
+        filePathCallback = null
+        if (callback == null) return@registerForActivityResult
+
+        try {
+            var uris: Array<Uri>? = null
+            if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+                val data = result.data!!
+                val clip = data.clipData
+                if (clip != null && clip.itemCount > 0) {
+                    uris = Array(clip.itemCount) { idx -> clip.getItemAt(idx).uri }
+                } else if (data.data != null) {
+                    uris = arrayOf(data.data!!)
+                }
+            }
+            callback.onReceiveValue(uris)
+        } catch (_: Throwable) {
+            callback.onReceiveValue(null)
+        }
+    }
+
+    private val runtimePermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val webReq = pendingWebPermissionRequest
+        if (webReq != null) {
+            pendingWebPermissionRequest = null
+            val allowedResources = mutableListOf<String>()
+            for (res in webReq.resources) {
+                when (res) {
+                    PermissionRequest.RESOURCE_VIDEO_CAPTURE -> {
+                        if (grants[Manifest.permission.CAMERA] == true ||
+                            ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                        ) {
+                            allowedResources.add(res)
+                        }
+                    }
+                    PermissionRequest.RESOURCE_AUDIO_CAPTURE -> {
+                        if (grants[Manifest.permission.RECORD_AUDIO] == true ||
+                            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                        ) {
+                            allowedResources.add(res)
+                        }
+                    }
+                    else -> allowedResources.add(res)
+                }
+            }
+            if (allowedResources.isNotEmpty()) {
+                webReq.grant(allowedResources.toTypedArray())
+            } else {
+                webReq.deny()
+            }
+        }
+
+        val geoCb = pendingGeoCallback
+        val geoOrg = pendingGeoOrigin
+        if (geoCb != null && geoOrg != null) {
+            pendingGeoCallback = null
+            pendingGeoOrigin = null
+            val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+                grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
+                ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            geoCb.invoke(geoOrg, granted, false)
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        configureWindowBars()
+
+        assetLoader = WebViewAssetLoader.Builder()
+            .setDomain(APP_HOST)
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
+
+        rootContainer = FrameLayout(this).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(Color.WHITE)
+        }
+
+        if (!FEATURE_FULLSCREEN) {
+            ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
+                val bars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars())
+                view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                WindowInsetsCompat.CONSUMED
+            }
+        }
+
+        webView = WebView(this).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
+
+        swipeRefresh = SwipeRefreshLayout(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            setColorSchemeColors(Color.parseColor("#B91C1C"), Color.parseColor("#111216"))
+            isEnabled = FEATURE_PULL_TO_REFRESH
+            setOnChildScrollUpCallback { _, _ ->
+                webView.scrollY > 0 || webView.canScrollVertically(-1)
+            }
+            setOnRefreshListener {
+                webView.reload()
+            }
+            addView(webView)
+        }
+
+        progressBar = ProgressBar(
+            this,
+            null,
+            android.R.attr.progressBarStyleHorizontal
+        ).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                (3 * resources.displayMetrics.density).toInt().coerceAtLeast(4)
+            )
+            max = 100
+            visibility = View.GONE
+        }
+
+        rootContainer.addView(swipeRefresh)
+        rootContainer.addView(progressBar)
+        setContentView(rootContainer)
+
+        configureWebView()
+        registerBackHandler()
+${runtimePermissionCheck}
+
+        if (savedInstanceState != null) {
+            webView.restoreState(savedInstanceState)
+        } else {
+            webView.loadUrl(ENTRY_URL)
+        }
+    }
+
+    private fun configureWindowBars() {
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        if (FEATURE_FULLSCREEN) {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            WindowCompat.setDecorFitsSystemWindows(window, true)
+            controller.isAppearanceLightStatusBars = true
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun configureWebView() {
+        val settings: WebSettings = webView.settings
+        settings.javaScriptEnabled = true
+        settings.domStorageEnabled = true
+        settings.databaseEnabled = true
+        settings.allowFileAccess = false
+        settings.allowContentAccess = true
+        settings.mediaPlaybackRequiresUserGesture = false
+        settings.useWideViewPort = true
+        settings.loadWithOverviewMode = true
+        settings.setSupportZoom(false)
+        settings.builtInZoomControls = false
+        settings.displayZoomControls = false
+        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        if (PERM_LOCATION) {
+            settings.setGeolocationEnabled(true)
+        }
+
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest
+            ): WebResourceResponse? {
+                val url = request.url
+                if (!APP_HOST.equals(url.host, ignoreCase = true)) {
+                    return super.shouldInterceptRequest(view, request)
+                }
+
+                // 1. Direct path match under /assets/www/
+                var response = assetLoader.shouldInterceptRequest(url)
+                if (response != null) return response
+
+                // 2. Remap root-relative URLs (e.g. /styles.css -> /assets/www/styles.css)
+                val rawPath = url.path ?: "/"
+                val mappedPath = when {
+                    rawPath == "/" || rawPath.isEmpty() -> "/assets/www/${escapeKotlinString(cleanEntry)}"
+                    rawPath.startsWith("/assets/www/") -> {
+                        if (rawPath.endsWith("/")) "\${rawPath}index.html" else rawPath
+                    }
+                    else -> {
+                        val trimmed = rawPath.trimStart('/')
+                        if (rawPath.endsWith("/")) "/assets/www/\${trimmed}index.html" else "/assets/www/\$trimmed"
+                    }
+                }
+                val remappedUri = url.buildUpon().path(mappedPath).build()
+                response = assetLoader.shouldInterceptRequest(remappedUri)
+                if (response != null) return response
+
+                // 3. Single-page app fallback for main frame navigations without extensions
+                if (request.isForMainFrame && !rawPath.substringAfterLast('/').contains('.')) {
+                    val fallbackUri = url.buildUpon().path("/assets/www/${escapeKotlinString(cleanEntry)}").build()
+                    return assetLoader.shouldInterceptRequest(fallbackUri)
+                }
+
+                return null
+            }
+
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest
+            ): Boolean {
+                val uri = request.url
+                val scheme = uri.scheme?.lowercase() ?: ""
+                if (APP_HOST.equals(uri.host, ignoreCase = true)) {
+                    return false
+                }
+                if (scheme == "http" || scheme == "https") {
+                    if (FEATURE_OPEN_EXTERNAL_LINKS) {
+                        openExternalUri(uri)
+                        return true
+                    }
+                    return false
+                }
+                if (scheme == "tel" || scheme == "mailto" || scheme == "sms" ||
+                    scheme == "geo" || scheme == "whatsapp" || scheme == "intent"
+                ) {
+                    openExternalUri(uri)
+                    return true
+                }
+                return false
+            }
+
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                progressBar.visibility = View.VISIBLE
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                progressBar.visibility = View.GONE
+                if (swipeRefresh.isRefreshing) {
+                    swipeRefresh.isRefreshing = false
+                }
+            }
+        }
+
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                progressBar.progress = newProgress
+                if (newProgress >= 100) {
+                    progressBar.visibility = View.GONE
+                }
+            }
+
+            override fun onShowFileChooser(
+                webView: WebView?,
+                callback: ValueCallback<Array<Uri>>,
+                fileChooserParams: FileChooserParams?
+            ): Boolean {
+                if (!FEATURE_FILE_UPLOAD) {
+                    callback.onReceiveValue(null)
+                    return false
+                }
+                filePathCallback?.onReceiveValue(null)
+                filePathCallback = callback
+
+                val intent = try {
+                    fileChooserParams?.createIntent() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                    }
+                } catch (_: Throwable) {
+                    Intent(Intent.ACTION_GET_CONTENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                    }
+                }
+
+                if (fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                    intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                }
+
+                return try {
+                    fileChooserLauncher.launch(intent)
+                    true
+                } catch (_: ActivityNotFoundException) {
+                    filePathCallback?.onReceiveValue(null)
+                    filePathCallback = null
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Tidak ada aplikasi pemilih berkas yang tersedia.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    false
+                }
+            }
+
+            override fun onGeolocationPermissionsShowPrompt(
+                origin: String,
+                callback: GeolocationPermissions.Callback
+            ) {
+                if (!PERM_LOCATION) {
+                    callback.invoke(origin, false, false)
+                    return
+                }
+                val hasLoc = ContextCompat.checkSelfPermission(
+                    this@MainActivity,
+                    Manifest.permission.ACCESS_FINE_LOCATION
+                ) == PackageManager.PERMISSION_GRANTED ||
+                    ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                    ) == PackageManager.PERMISSION_GRANTED
+
+                if (hasLoc) {
+                    callback.invoke(origin, true, false)
+                } else {
+                    pendingGeoOrigin = origin
+                    pendingGeoCallback = callback
+                    runtimePermissionLauncher.launch(
+                        arrayOf(
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.ACCESS_COARSE_LOCATION
+                        )
+                    )
+                }
+            }
+
+            override fun onPermissionRequest(request: PermissionRequest) {
+                runOnUiThread {
+                    val toGrant = mutableListOf<String>()
+                    val needAndroidPerms = mutableListOf<String>()
+
+                    for (res in request.resources) {
+                        when (res) {
+                            PermissionRequest.RESOURCE_VIDEO_CAPTURE -> {
+                                if (!PERM_CAMERA) continue
+                                if (ContextCompat.checkSelfPermission(
+                                        this@MainActivity,
+                                        Manifest.permission.CAMERA
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    toGrant.add(res)
+                                } else {
+                                    needAndroidPerms.add(Manifest.permission.CAMERA)
+                                }
+                            }
+                            PermissionRequest.RESOURCE_AUDIO_CAPTURE -> {
+                                if (!PERM_MICROPHONE) continue
+                                if (ContextCompat.checkSelfPermission(
+                                        this@MainActivity,
+                                        Manifest.permission.RECORD_AUDIO
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    toGrant.add(res)
+                                } else {
+                                    needAndroidPerms.add(Manifest.permission.RECORD_AUDIO)
+                                }
+                            }
+                            else -> toGrant.add(res)
+                        }
+                    }
+
+                    if (needAndroidPerms.isNotEmpty()) {
+                        pendingWebPermissionRequest = request
+                        runtimePermissionLauncher.launch(needAndroidPerms.toTypedArray())
+                    } else if (toGrant.isNotEmpty()) {
+                        request.grant(toGrant.toTypedArray())
+                    } else {
+                        request.deny()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun openExternalUri(uri: Uri) {
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, uri)
+            startActivity(intent)
+        } catch (_: Throwable) {
+            Toast.makeText(this, "Tidak dapat membuka tautan eksternal.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun registerBackHandler() {
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (FEATURE_BACK_NAVIGATION && webView.canGoBack()) {
+                    webView.goBack()
+                    return
+                }
+                val now = System.currentTimeMillis()
+                if (now - lastBackPressedMs < 2000L) {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                } else {
+                    lastBackPressedMs = now
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Tekan sekali lagi untuk keluar",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        })
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && FEATURE_FULLSCREEN) {
+            configureWindowBars()
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        webView.saveState(outState)
+    }
+
+    override fun onPause() {
+        webView.onPause()
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        webView.onResume()
+    }
+
+    override fun onDestroy() {
+        filePathCallback?.onReceiveValue(null)
+        filePathCallback = null
+        (webView.parent as? ViewGroup)?.removeView(webView)
+        webView.destroy()
+        super.onDestroy()
+    }
+}
+`;
+}
+
+function buildAndroidManifestXml(config: WebToApkConfig): string {
+  const permissionLines: string[] = [
+    `    <uses-permission android:name="android.permission.INTERNET" />`,
+  ];
+
+  if (config.permissions.camera) {
+    permissionLines.push(`    <uses-permission android:name="android.permission.CAMERA" />`);
+    permissionLines.push(
+      `    <uses-feature android:name="android.hardware.camera" android:required="false" />`
+    );
+  }
+  if (config.permissions.location) {
+    permissionLines.push(
+      `    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />`
+    );
+    permissionLines.push(
+      `    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />`
+    );
+  }
+  if (config.permissions.microphone) {
+    permissionLines.push(`    <uses-permission android:name="android.permission.RECORD_AUDIO" />`);
+    permissionLines.push(
+      `    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />`
+    );
+  }
+  if (config.permissions.storage) {
+    permissionLines.push(
+      `    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />`
+    );
+    permissionLines.push(
+      `    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />`
+    );
+    permissionLines.push(
+      `    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />`
+    );
+  }
+
+  const orientationAttr =
+    config.orientation === "portrait"
+      ? `android:screenOrientation="portrait"`
+      : config.orientation === "landscape"
+      ? `android:screenOrientation="landscape"`
+      : `android:screenOrientation="unspecified"`;
+
+  return `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+${permissionLines.join("\n")}
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.GET_CONTENT" />
+        </intent>
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+    </queries>
+
+    <application
+        android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.FiiWebApp"
+        android:usesCleartextTraffic="true">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            ${orientationAttr}
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|uiMode"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+`;
+}
+
+export async function generateWebToApkArchive(
+  config: WebToApkConfig,
+  onProgress?: (stage: string) => void
+): Promise<{ file: File; resolvedEntry: string; ciProjectName: string }> {
+  const appErr = validateAppName(config.appName);
+  if (appErr) throw new Error(appErr);
+
+  const pkgErr = validatePackageId(config.packageId);
+  if (pkgErr) throw new Error(pkgErr);
+
+  const verErr = validateVersionName(config.versionName);
+  if (verErr) throw new Error(verErr);
+
+  const safePackageId = config.packageId.trim();
+  const packagePath = safePackageId.replace(/\./g, "/");
+  const safeVersionName = config.versionName.trim();
+  const safeVersionCode = Math.max(1, Math.floor(Number(config.versionCode) || 1));
+  const ciProjectName = sanitizeCiProjectName(config.appName);
+
+  const outZip = new JSZip();
+  let resolvedEntry = "index.html";
+
+  onProgress?.("Menyiapkan konten website...");
+
+  if (config.sourceMode === "html") {
+    const html = config.htmlCode.trim();
+    if (!html) {
+      throw new Error("Kode HTML tidak boleh kosong.");
+    }
+    outZip.file("app/src/main/assets/www/index.html", html);
+    resolvedEntry = "index.html";
+  } else {
+    if (!config.websiteZipFile) {
+      throw new Error("Pilih arsip .zip website terlebih dahulu.");
+    }
+    const analysis = await analyzeWebsiteZip(config.websiteZipFile);
+    if (!analysis.valid || !analysis.entryFile) {
+      throw new Error(analysis.error || "Arsip website .zip tidak valid.");
+    }
+    resolvedEntry = config.entryFile.trim() || analysis.entryFile;
+
+    const srcZip = await JSZip.loadAsync(config.websiteZipFile);
+    const rootPrefix = analysis.strippedRootFolder ? `${analysis.strippedRootFolder}/` : "";
+
+    for (const entry of Object.values(srcZip.files)) {
+      if (entry.dir) continue;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const rawEntryName = ((entry as any).unsafeOriginalName as string | undefined) || entry.name;
+      const checked = normalizeAndValidateZipEntry(rawEntryName);
+      if (!checked.ok) {
+        throw new Error(checked.reason || "Path berbahaya terdeteksi dalam arsip .zip.");
+      }
+      if (isIgnoredSystemZipEntry(checked.normalized)) {
+        continue;
+      }
+
+      const relPath =
+        rootPrefix && checked.normalized.startsWith(rootPrefix)
+          ? checked.normalized.slice(rootPrefix.length)
+          : checked.normalized;
+
+      if (!relPath) continue;
+      const binaryData = await entry.async("uint8array");
+      outZip.file(`app/src/main/assets/www/${relPath}`, binaryData);
+    }
+  }
+
+  onProgress?.("Merender ikon launcher Android (mdpi–xxxhdpi)...");
+  const mipmaps = await generateMipmapIcons(config.iconFile, config.appName);
+  for (const mm of mipmaps) {
+    outZip.file(`app/src/main/res/mipmap-${mm.density}/ic_launcher.png`, mm.square);
+    outZip.file(`app/src/main/res/mipmap-${mm.density}/ic_launcher_round.png`, mm.round);
+  }
+
+  onProgress?.("Menyusun proyek Gradle & Kotlin WebView...");
+
+  outZip.file(
+    "gradle/wrapper/gradle-wrapper.properties",
+    `distributionBase=GRADLE_USER_HOME
+distributionPath=wrapper/dists
+distributionUrl=https\\://services.gradle.org/distributions/gradle-8.11.1-bin.zip
+networkTimeout=10000
+validateDistributionUrl=true
+zipStoreBase=GRADLE_USER_HOME
+zipStorePath=wrapper/dists
+`
+  );
+
+  outZip.file(
+    "gradle.properties",
+    `org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+android.useAndroidX=true
+android.enableJetifier=false
+kotlin.code.style=official
+android.nonTransitiveRClass=true
+`
+  );
+
+  outZip.file(
+    "settings.gradle.kts",
+    `pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.name = "${escapeKotlinString(ciProjectName)}"
+include(":app")
+`
+  );
+
+  outZip.file(
+    "build.gradle.kts",
+    `plugins {
+    id("com.android.application") version "8.7.3" apply false
+    id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+}
+`
+  );
+
+  outZip.file(
+    "app/build.gradle.kts",
+    `plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "${safePackageId}"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "${safePackageId}"
+        minSdk = 24
+        targetSdk = 35
+        versionCode = ${safeVersionCode}
+        versionName = "${escapeKotlinString(safeVersionName)}"
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    androidResources {
+        noCompress += listOf("html", "htm", "js", "mjs", "css", "json", "svg", "woff", "woff2", "ttf", "wasm", "mp3", "mp4", "webm", "webp")
+    }
+}
+
+dependencies {
+    implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("androidx.activity:activity-ktx:1.9.3")
+    implementation("androidx.webkit:webkit:1.12.1")
+    implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
+    implementation("com.google.android.material:material:1.12.0")
+}
+`
+  );
+
+  outZip.file(
+    "app/proguard-rules.pro",
+    `-keepattributes *Annotation*,Signature,InnerClasses
+-keep class ${safePackageId}.** { *; }
+-keep class androidx.webkit.** { *; }
+-keep class androidx.swiperefreshlayout.** { *; }
+-dontwarn android.webkit.**
+`
+  );
+
+  outZip.file("app/src/main/AndroidManifest.xml", buildAndroidManifestXml(config));
+
+  outZip.file(
+    "app/src/main/res/values/strings.xml",
+    `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">${escapeAndroidXmlText(config.appName.trim())}</string>
+</resources>
+`
+  );
+
+  outZip.file(
+    "app/src/main/res/values/themes.xml",
+    `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.FiiWebApp" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="android:windowBackground">@android:color/white</item>
+    </style>
+</resources>
+`
+  );
+
+  outZip.file(
+    `app/src/main/java/${packagePath}/MainActivity.kt`,
+    buildMainActivityKotlin(config, resolvedEntry)
+  );
+
+  onProgress?.("Mengemas arsip proyek Android (.zip)...");
+  const blob = await outZip.generateAsync({
+    type: "blob",
+    compression: "DEFLATE",
+    compressionOptions: { level: 6 },
+  });
+
+  const safeSlug = ciProjectName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "webapp";
+  const file = new File([blob], `${safeSlug}-android-webview.zip`, {
+    type: "application/zip",
+    lastModified: Date.now(),
+  });
+
+  return { file, resolvedEntry, ciProjectName };
+}

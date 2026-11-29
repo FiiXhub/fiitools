@@ -7,6 +7,7 @@ import { LogInspectorBento } from "./components/LogInspectorBento";
 import { BlueprintsView } from "./components/BlueprintsView";
 import { DomainSetupView } from "./components/DomainSetupView";
 import { UsbInstallModal } from "./components/UsbInstallModal";
+import { WebToApkView } from "./components/WebToApkView";
 import type { BuildRecord, BuildStatus, ConfigStatus } from "./types/build";
 
 const NOTIFICATION_PREF_KEY = "fiitools_notifications_enabled";
@@ -226,6 +227,11 @@ export default function App() {
     setSelectedId(build.id);
   };
 
+  const handleWebBuildCreated = (build: BuildRecord) => {
+    handleBuildCreated(build);
+    setActiveView("console");
+  };
+
   const selectedBuild = useMemo(
     () => builds.find((b) => b.id === selectedId) || builds[0] || null,
     [builds, selectedId]
@@ -267,7 +273,8 @@ export default function App() {
         <div className="flex md:hidden items-center gap-1 rounded-2xl border border-[#e2e4ea] bg-white p-1">
           {(
             [
-              { id: "console", label: "Build Console" },
+              { id: "console", label: "Console" },
+              { id: "web2apk", label: "Web ke APK" },
               { id: "blueprints", label: "Blueprints" },
               { id: "setup", label: "Setup" },
             ] as const
@@ -276,7 +283,7 @@ export default function App() {
               key={tab.id}
               type="button"
               onClick={() => setActiveView(tab.id)}
-              className={`flex-1 rounded-xl py-2 text-xs font-semibold whitespace-nowrap ${
+              className={`flex-1 rounded-xl py-2 text-[11px] font-semibold whitespace-nowrap ${
                 activeView === tab.id
                   ? "bg-[#111216] text-white"
                   : "text-[#5a606e]"
@@ -389,6 +396,9 @@ export default function App() {
             </div>
           )}
 
+          {activeView === "web2apk" && (
+            <WebToApkView onBuildCreated={handleWebBuildCreated} />
+          )}
           {activeView === "blueprints" && <BlueprintsView />}
           {activeView === "setup" && <DomainSetupView configStatus={configStatus} />}
         </main>

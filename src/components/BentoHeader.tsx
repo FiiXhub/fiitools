@@ -1,7 +1,7 @@
 import React from "react";
 import { ArrowUpRight } from "lucide-react";
 
-export type ActiveView = "console" | "blueprints" | "setup";
+export type ActiveView = "console" | "web2apk" | "blueprints" | "setup";
 
 interface BentoHeaderProps {
   activeView: ActiveView;
@@ -16,6 +16,7 @@ export const BentoHeader: React.FC<BentoHeaderProps> = ({
 }) => {
   const navItems: Array<{ id: ActiveView; label: string }> = [
     { id: "console", label: "Build Console" },
+    { id: "web2apk", label: "Web ke APK" },
     { id: "blueprints", label: "Pipeline Blueprints" },
     { id: "setup", label: "Domain & Setup" },
   ];
