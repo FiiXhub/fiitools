@@ -165,39 +165,79 @@ export async function upsertOAuthUser(input: {
   const supabase = getSupabaseClient();
 
   if (supabase) {
-    const { data: existing } = await supabase
-      .from("users")
-      .select("*")
-      .ilike("email", normalizedEmail)
-      .maybeSingle();
-
-    if (existing) {
-      const updates: Record<string, unknown> = {
-        name: input.name || existing.name,
-        avatar_url: input.avatarUrl || existing.avatar_url,
-        last_login_at: now,
-        role: isOwner ? "owner" : existing.role,
-      };
-      if (isOwner && existing.plan_id !== "enterprise") {
-        updates.plan_id = "enterprise";
-        updates.monthly_build_limit = 10000;
-      }
-      if (input.githubLogin) {
-        updates.github_login = input.githubLogin;
-      }
-      const { data: updated, error } = await supabase
+    try {
+      const { data: existing } = await supabase
         .from("users")
-        .update(updates)
-        .eq("id", existing.id)
+        .select("*")
+        .ilike("email", normalizedEmail)
+        .maybeSingle();
+
+      if (existing) {
+        const updates: Record<string, unknown> = {
+          name: input.name || existing.name,
+          avatar_url: input.avatarUrl || existing.avatar_url,
+          last_login_at: now,
+          role: isOwner ? "owner" : existing.role,
+        };
+        if (isOwner && existing.plan_id !== "enterprise") {
+          updates.plan_id = "enterprise";
+          updates.monthly_build_limit = 10000;
+        }
+        if (input.githubLogin) {
+          updates.github_login = input.githubLogin;
+        }
+        const { data: updated, error } = await supabase
+          .from("users")
+          .update(updates)
+          .eq("id", existing.id)
+          .select("*")
+          .single();
+        if (error || !updated) {
+          throw new Error(error?.message || "Gagal memperbarui akun SaaS.");
+        }
+
+        await supabase.from("oauth_identities").upsert(
+          {
+            user_id: updated.id,
+            provider: input.provider,
+            provider_subject: input.providerSubject,
+            email: normalizedEmail,
+            handle: input.githubLogin || null,
+          },
+          { onConflict: "provider,provider_subject" }
+        );
+
+        return updated as SaasUserRecord;
+      }
+
+      const defaultPlan = getPlanById(isOwner ? "enterprise" : "starter");
+      const { data: created, error: createErr } = await supabase
+        .from("users")
+        .insert({
+          email: normalizedEmail,
+          name: input.name || normalizedEmail.split("@")[0],
+          avatar_url: input.avatarUrl,
+          primary_provider: input.provider,
+          github_login: input.githubLogin || null,
+          role: isOwner ? "owner" : "user",
+          plan_id: defaultPlan.id,
+          subscription_status: "active",
+          monthly_build_limit: defaultPlan.monthly_build_limit,
+          monthly_builds_used: 0,
+          quota_reset_at: nextMonthResetIso(),
+          is_banned: false,
+          last_login_at: now,
+        })
         .select("*")
         .single();
-      if (error || !updated) {
-        throw new Error(error?.message || "Gagal memperbarui akun SaaS.");
+
+      if (createErr || !created) {
+        throw new Error(createErr?.message || "Gagal mendaftarkan pengguna SaaS.");
       }
 
       await supabase.from("oauth_identities").upsert(
         {
-          user_id: updated.id,
+          user_id: created.id,
           provider: input.provider,
           provider_subject: input.providerSubject,
           email: normalizedEmail,
@@ -206,46 +246,10 @@ export async function upsertOAuthUser(input: {
         { onConflict: "provider,provider_subject" }
       );
 
-      return updated as SaasUserRecord;
+      return created as SaasUserRecord;
+    } catch {
+      // Fallback to local store
     }
-
-    const defaultPlan = getPlanById(isOwner ? "enterprise" : "starter");
-    const { data: created, error: createErr } = await supabase
-      .from("users")
-      .insert({
-        email: normalizedEmail,
-        name: input.name || normalizedEmail.split("@")[0],
-        avatar_url: input.avatarUrl,
-        primary_provider: input.provider,
-        github_login: input.githubLogin || null,
-        role: isOwner ? "owner" : "user",
-        plan_id: defaultPlan.id,
-        subscription_status: "active",
-        monthly_build_limit: defaultPlan.monthly_build_limit,
-        monthly_builds_used: 0,
-        quota_reset_at: nextMonthResetIso(),
-        is_banned: false,
-        last_login_at: now,
-      })
-      .select("*")
-      .single();
-
-    if (createErr || !created) {
-      throw new Error(createErr?.message || "Gagal mendaftarkan pengguna SaaS.");
-    }
-
-    await supabase.from("oauth_identities").upsert(
-      {
-        user_id: created.id,
-        provider: input.provider,
-        provider_subject: input.providerSubject,
-        email: normalizedEmail,
-        handle: input.githubLogin || null,
-      },
-      { onConflict: "provider,provider_subject" }
-    );
-
-    return created as SaasUserRecord;
   }
 
   // Local store fallback
@@ -426,8 +430,12 @@ export async function authenticateEmailUser(input: {
 export async function getUserById(userId: string): Promise<SaasUserRecord | null> {
   const supabase = getSupabaseClient();
   if (supabase) {
-    const { data } = await supabase.from("users").select("*").eq("id", userId).maybeSingle();
-    return (data as SaasUserRecord) || null;
+    try {
+      const { data, error } = await supabase.from("users").select("*").eq("id", userId).maybeSingle();
+      if (!error && data) return data as SaasUserRecord;
+    } catch {
+      // Supabase unavailable or table missing
+    }
   }
   const store = readLocalStore();
   return store.users.find((u) => u.id === userId) || null;
