@@ -196,6 +196,68 @@ jobs:
             exit 1
           }
 
+      - name: Kompilasi otomatis web_source (Vite / React / Web App) bila tersedia
+        shell: bash
+        run: |
+          set -o pipefail
+          SRC_DIR="$RUNNER_TEMP/fiitools_work/src"
+          WEB_SRC="$SRC_DIR/web_source"
+          WWW_DEST="$SRC_DIR/app/src/main/assets/www"
+          ERR_FILE="$RUNNER_TEMP/fiitools_work/gradle_error.log"
+
+          if [ ! -f "$WEB_SRC/package.json" ]; then
+            echo "Tidak ada web_source/package.json; lanjut langsung ke kompilasi Gradle."
+            exit 0
+          fi
+
+          {
+            echo "Terdeteksi web_source/package.json. Memeriksa Node.js & menyiapkan build web statis..."
+            if ! command -v node >/dev/null 2>&1; then
+              curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+              sudo apt-get install -y nodejs
+            fi
+            node -v
+            npm -v
+
+            cd "$WEB_SRC"
+            if [ -f "package-lock.json" ]; then
+              npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+            else
+              npm install --no-audit --no-fund
+            fi
+
+            # Pastikan Next.js dengan output default tetap mencoba export bila tidak punya server API
+            npm run build
+
+            OUT_DIR=""
+            for cand in "dist" "build" "out" ".output/public" "_site" "public"; do
+              if [ -f "$WEB_SRC/$cand/index.html" ]; then
+                OUT_DIR="$WEB_SRC/$cand"
+                break
+              fi
+            done
+
+            if [ -z "$OUT_DIR" ]; then
+              echo "Error: Build web selesai tetapi folder output statis berisi index.html (dist/, build/, out/) tidak ditemukan."
+              echo "Catatan: Jika proyek Anda memakai server backend/SSR (misal Next.js API routes atau Express), gunakan Mode URL Website Live di FiiTools agar seluruh fitur dan API berjalan 100%."
+              exit 1
+            fi
+
+            if grep -qE '/src/(main|index)\.(tsx|ts|jsx)' "$OUT_DIR/index.html"; then
+              echo "Error: index.html pada $OUT_DIR masih merujuk kode mentah TSX/JSX."
+              exit 1
+            fi
+
+            rm -rf "$WWW_DEST"
+            mkdir -p "$WWW_DEST"
+            cp -a "$OUT_DIR/." "$WWW_DEST/"
+            rm -rf "$WEB_SRC"
+            echo "Berhasil memaketkan hasil build web dari $(basename "$OUT_DIR")/ ke app/src/main/assets/www/"
+          } 2>&1 | tee "$RUNNER_TEMP/fiitools_work/web_build.log" || {
+            tail -n 80 "$RUNNER_TEMP/fiitools_work/web_build.log" > "$ERR_FILE"
+            exit 1
+          }
+
       - name: Siapkan direktori Gradle, local.properties & runner Gradle
         id: prepare
         shell: bash

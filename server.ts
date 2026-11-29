@@ -7,6 +7,18 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import AdmZip from "adm-zip";
 import { createClient } from "@supabase/supabase-js";
+import { registerGitHubRoutes } from "./server/githubOAuth.ts";
+import { isAnyAuthProviderConfigured, registerAuthRoutes } from "./server/authRoutes.ts";
+import { registerSaasRoutes } from "./server/saasRoutes.ts";
+import {
+  broadcastSaasEvent,
+  createRateLimiter,
+  getClientIp,
+  hashIpForAudit,
+  resolveSaasSession,
+  securityHeadersMiddleware,
+} from "./server/security.ts";
+import { checkAndConsumeBuildQuota, recordAuditLog } from "./server/saasStore.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -336,6 +348,45 @@ async function startServer() {
   ensureLocalDirs();
   const app = express();
   app.set("trust proxy", true);
+  app.use(securityHeadersMiddleware);
+
+  // Rate limiting against brute-force, scraping & abuse
+  const authLimiter = createRateLimiter({
+    bucketName: "auth",
+    windowMs: 60_000,
+    maxRequests: 30,
+    onLimitExceeded: (req) => {
+      void recordAuditLog({
+        action: "security.rate_limit.auth",
+        ipHash: hashIpForAudit(getClientIp(req)),
+        userAgent: req.headers["user-agent"],
+        severity: "warn",
+      });
+    },
+  });
+  const buildLimiter = createRateLimiter({
+    bucketName: "builds",
+    windowMs: 60_000,
+    maxRequests: 20,
+    onLimitExceeded: (req) => {
+      void recordAuditLog({
+        action: "security.rate_limit.builds",
+        ipHash: hashIpForAudit(getClientIp(req)),
+        userAgent: req.headers["user-agent"],
+        severity: "warn",
+      });
+    },
+  });
+  const githubLimiter = createRateLimiter({
+    bucketName: "github",
+    windowMs: 60_000,
+    maxRequests: 50,
+  });
+
+  app.use("/api/auth", authLimiter);
+  app.use("/api/builds/trigger", buildLimiter);
+  app.use("/api/builds/upload-url", buildLimiter);
+  app.use("/api/github", githubLimiter);
 
   // Strict origin CORS for allowed FiiTools domains
   app.use((req, res, next) => {
@@ -393,6 +444,13 @@ async function startServer() {
         const inspection = inspectZipArchive(confinedPath);
         if (!inspection.valid) {
           fs.unlinkSync(confinedPath);
+          void recordAuditLog({
+            action: "security.zip_slip_blocked",
+            ipHash: hashIpForAudit(getClientIp(req)),
+            userAgent: req.headers["user-agent"],
+            severity: "critical",
+            metadata: { blockedEntry: inspection.blockedEntry, summary: inspection.summary },
+          });
           res.status(400).json({ error: inspection.summary });
           return;
         }
@@ -405,6 +463,26 @@ async function startServer() {
   );
 
   app.use(express.json({ limit: "2mb" }));
+  registerAuthRoutes(app);
+  registerGitHubRoutes(app);
+  registerSaasRoutes(app, async () => {
+    const supabase = getServiceSupabase();
+    if (supabase) {
+      const { data } = await supabase.from("builds").select("status").limit(500);
+      const list = data || [];
+      return {
+        totalBuilds: list.length,
+        successBuilds: list.filter((b) => b.status === "success").length,
+        activeBuilds: list.filter((b) => b.status === "queued" || b.status === "building").length,
+      };
+    }
+    const local = readLocalBuilds();
+    return {
+      totalBuilds: local.length,
+      successBuilds: local.filter((b) => b.status === "success").length,
+      activeBuilds: local.filter((b) => b.status === "queued" || b.status === "building").length,
+    };
+  });
 
   // Helper for Vercel Services runtime binding (`api` -> `nextjs-vercel`)
   async function forwardToBoundNextjsService(
@@ -608,6 +686,22 @@ async function startServer() {
       return;
     }
 
+    const session = resolveSaasSession(req);
+    if (isAnyAuthProviderConfigured() && !session) {
+      res.status(401).json({
+        error: "Silakan login terlebih dahulu (Google atau GitHub) untuk memulai kompilasi APK.",
+      });
+      return;
+    }
+
+    if (session) {
+      const quota = await checkAndConsumeBuildQuota(session.userId);
+      if (!quota.allowed) {
+        res.status(402).json({ error: quota.reason || "Kuota build paket Anda telah habis." });
+        return;
+      }
+    }
+
     const supabase = getServiceSupabase();
     const gh = getGithubEnv();
 
@@ -615,6 +709,8 @@ async function startServer() {
       const { data: buildRow, error: insertError } = await supabase
         .from("builds")
         .insert({
+          user_id: session?.userId || null,
+          user_email: session?.email || null,
           project_name: projectName,
           version_name: versionName,
           build_type: buildType,
@@ -683,6 +779,7 @@ async function startServer() {
         return;
       }
 
+      broadcastSaasEvent("build:created", buildRow);
       res.status(201).json({ build: buildRow });
       return;
     }
@@ -754,6 +851,7 @@ async function startServer() {
 
     const existing = readLocalBuilds();
     writeLocalBuilds([record, ...existing.slice(0, 49)]);
+    broadcastSaasEvent("build:created", record);
 
     res.status(201).json({ build: record, mode: "local" });
   });
@@ -796,10 +894,18 @@ async function startServer() {
         updateData.error_log = req.body.error_log.slice(0, 12000);
       }
 
-      const { error } = await supabase.from("builds").update(updateData).eq("id", buildId);
+      const { data: updatedRow, error } = await supabase
+        .from("builds")
+        .update(updateData)
+        .eq("id", buildId)
+        .select()
+        .maybeSingle();
       if (error) {
         res.status(500).json({ error: error.message });
         return;
+      }
+      if (updatedRow) {
+        broadcastSaasEvent("build:updated", updatedRow);
       }
       res.json({ ok: true });
       return;
@@ -831,6 +937,7 @@ async function startServer() {
       updated_at: new Date().toISOString(),
     };
     writeLocalBuilds(builds);
+    broadcastSaasEvent("build:updated", builds[idx]);
     res.json({ ok: true });
   });
 

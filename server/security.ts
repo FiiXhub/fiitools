@@ -1,0 +1,266 @@
+import crypto from "node:crypto";
+import type { NextFunction, Request, Response } from "express";
+
+export const OWNER_ADMIN_EMAIL = (
+  process.env.OWNER_ADMIN_EMAIL || "fiihostdev@gmail.com"
+)
+  .trim()
+  .toLowerCase();
+
+export const SAAS_COOKIE_NAME = "fiitools_saas_session";
+
+const EPHEMERAL_SAAS_KEY = crypto.randomBytes(32);
+
+export function getSaasCryptoKey(): Buffer {
+  const raw =
+    process.env.SAAS_SESSION_SECRET ||
+    process.env.BUILD_WEBHOOK_SECRET ||
+    process.env.GITHUB_OAUTH_CLIENT_SECRET ||
+    process.env.GOOGLE_OAUTH_CLIENT_SECRET ||
+    "";
+  if (!raw) {
+    return EPHEMERAL_SAAS_KEY;
+  }
+  return crypto.createHash("sha256").update(`fiitools-saas:${raw}`, "utf8").digest();
+}
+
+export function getClientIp(req: Request): string {
+  const xff = req.headers["x-forwarded-for"];
+  const raw =
+    typeof xff === "string"
+      ? xff.split(",")[0].trim()
+      : Array.isArray(xff) && xff.length > 0
+      ? xff[0].trim()
+      : req.ip || req.socket.remoteAddress || "unknown";
+  return raw;
+}
+
+export function hashIpForAudit(ip: string): string {
+  return crypto
+    .createHmac("sha256", getSaasCryptoKey())
+    .update(ip)
+    .digest("hex")
+    .slice(0, 16);
+}
+
+export interface SaasSessionPayload {
+  userId: string;
+  email: string;
+  name: string;
+  avatarUrl: string | null;
+  provider: "google" | "github";
+  role: "owner" | "user";
+  githubAccessToken?: string | null;
+  githubLogin?: string | null;
+  exp: number;
+}
+
+export function sealSaasSession(payload: SaasSessionPayload): string {
+  const key = getSaasCryptoKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const plaintext = Buffer.from(JSON.stringify(payload), "utf8");
+  const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return [
+    iv.toString("base64url"),
+    tag.toString("base64url"),
+    encrypted.toString("base64url"),
+  ].join(".");
+}
+
+export function unsealSaasSession(token: string): SaasSessionPayload | null {
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return null;
+    const iv = Buffer.from(parts[0], "base64url");
+    const tag = Buffer.from(parts[1], "base64url");
+    const encrypted = Buffer.from(parts[2], "base64url");
+    const decipher = crypto.createDecipheriv("aes-256-gcm", getSaasCryptoKey(), iv);
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]);
+    const parsed = JSON.parse(decrypted.toString("utf8")) as SaasSessionPayload;
+    if (
+      !parsed ||
+      typeof parsed.userId !== "string" ||
+      typeof parsed.email !== "string" ||
+      typeof parsed.exp !== "number" ||
+      Date.now() > parsed.exp
+    ) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function parseCookieMap(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+export function resolveSaasSession(req: Request): SaasSessionPayload | null {
+  const authHeader = req.headers.authorization || "";
+  if (authHeader.startsWith("Bearer ")) {
+    const bearer = authHeader.slice(7).trim();
+    const fromBearer = unsealSaasSession(bearer);
+    if (fromBearer) return fromBearer;
+  }
+  const cookies = parseCookieMap(req.headers.cookie);
+  const rawCookie = cookies[SAAS_COOKIE_NAME];
+  if (rawCookie) {
+    return unsealSaasSession(rawCookie);
+  }
+  return null;
+}
+
+export function signOAuthState(provider: "google" | "github", nonce: string, exp: number): string {
+  const payload = `${provider}.${nonce}.${exp}`;
+  const sig = crypto
+    .createHmac("sha256", getSaasCryptoKey())
+    .update(payload)
+    .digest("base64url");
+  return `${payload}.${sig}`;
+}
+
+export function verifyOAuthState(
+  state: string,
+  expectedProvider: "google" | "github"
+): boolean {
+  const parts = state.split(".");
+  if (parts.length !== 4) return false;
+  const [provider, nonce, expStr, sig] = parts;
+  if (provider !== expectedProvider || !nonce || !expStr || !sig) return false;
+  const exp = Number(expStr);
+  if (!Number.isFinite(exp) || Date.now() > exp) return false;
+  const expected = signOAuthState(expectedProvider, nonce, exp);
+  const a = Buffer.from(state, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+export function escapeJsonForInlineScript(data: unknown): string {
+  return JSON.stringify(data)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026");
+}
+
+// Security Headers Middleware (anti-XSS, anti-MIME-sniff, clickjacking safe for AI Studio iframe)
+export function securityHeadersMiddleware(
+  _req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader(
+    "Permissions-Policy",
+    "camera=(), microphone=(), geolocation=(), payment=()"
+  );
+  res.setHeader(
+    "Content-Security-Policy",
+    "frame-ancestors 'self' https://aistudio.google.com https://*.google.com https://*.googleusercontent.com https://fiitols.web.id https://*.fiitols.web.id"
+  );
+  if (process.env.NODE_ENV === "production") {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
+  next();
+}
+
+// Sliding-Window Rate Limiter (prevents brute-force, scraping & DDoS bursts)
+interface RateBucket {
+  timestamps: number[];
+}
+
+const rateBuckets = new Map<string, RateBucket>();
+
+export function createRateLimiter(options: {
+  bucketName: string;
+  windowMs: number;
+  maxRequests: number;
+  onLimitExceeded?: (req: Request) => void;
+}) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const now = Date.now();
+    const key = `${options.bucketName}:${hashIpForAudit(getClientIp(req))}`;
+    let entry = rateBuckets.get(key);
+    if (!entry) {
+      entry = { timestamps: [] };
+      rateBuckets.set(key, entry);
+    }
+    entry.timestamps = entry.timestamps.filter((t) => now - t < options.windowMs);
+    if (entry.timestamps.length >= options.maxRequests) {
+      options.onLimitExceeded?.(req);
+      res.status(429).json({
+        error: "Terlalu banyak permintaan dalam waktu singkat. Coba lagi beberapa detik.",
+      });
+      return;
+    }
+    entry.timestamps.push(now);
+
+    if (rateBuckets.size > 5000) {
+      for (const [k, v] of rateBuckets.entries()) {
+        if (v.timestamps.length === 0 || now - v.timestamps[v.timestamps.length - 1] > options.windowMs) {
+          rateBuckets.delete(k);
+        }
+      }
+    }
+    next();
+  };
+}
+
+// Real-Time Server-Sent Events (SSE) Broadcast Hub
+interface SseClient {
+  id: string;
+  res: Response;
+  userEmail: string | null;
+  role: "owner" | "user" | "guest";
+}
+
+const sseClients = new Map<string, SseClient>();
+
+export function registerSseClient(client: SseClient) {
+  sseClients.set(client.id, client);
+}
+
+export function unregisterSseClient(clientId: string) {
+  sseClients.delete(clientId);
+}
+
+export function broadcastSaasEvent(
+  eventName: string,
+  payload: unknown,
+  scope: "all" | "owner" = "all"
+) {
+  const serialized = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const [id, client] of sseClients.entries()) {
+    if (scope === "owner" && client.role !== "owner") {
+      continue;
+    }
+    try {
+      client.res.write(serialized);
+    } catch {
+      sseClients.delete(id);
+    }
+  }
+}
+
+export function getActiveSseCount(): number {
+  return sseClients.size;
+}

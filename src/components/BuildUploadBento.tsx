@@ -11,11 +11,13 @@ const MAX_BYTES = 250 * 1024 * 1024;
 interface BuildUploadBentoProps {
   onBuildCreated: (build: BuildRecord) => void;
   inputRef?: React.RefObject<HTMLInputElement | null>;
+  authHeaders?: () => Record<string, string>;
 }
 
 export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
   onBuildCreated,
   inputRef,
+  authHeaders,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [projectName, setProjectName] = useState("");
@@ -67,7 +69,10 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
 
       const triggerRes = await fetch("/api/builds/trigger", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(authHeaders ? authHeaders() : {}),
+        },
         body: JSON.stringify({
           project_name: projectName,
           version_name: versionName,

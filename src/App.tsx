@@ -8,7 +8,11 @@ import { BlueprintsView } from "./components/BlueprintsView";
 import { DomainSetupView } from "./components/DomainSetupView";
 import { UsbInstallModal } from "./components/UsbInstallModal";
 import { WebToApkView } from "./components/WebToApkView";
+import { AuthModal } from "./components/AuthModal";
+import { SaasBillingView } from "./components/SaasBillingView";
+import { AdminSaasView } from "./components/AdminSaasView";
 import type { BuildRecord, BuildStatus, ConfigStatus } from "./types/build";
+import type { AuthProvidersStatus, SaasUser } from "./types/saas";
 
 const NOTIFICATION_PREF_KEY = "fiitools_notifications_enabled";
 
@@ -27,6 +31,10 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [usbInstallBuild, setUsbInstallBuild] = useState<BuildRecord | null>(null);
   const [configStatus, setConfigStatus] = useState<ConfigStatus | null>(null);
+  const [currentUser, setCurrentUser] = useState<SaasUser | null>(null);
+  const [saasSessionToken, setSaasSessionToken] = useState<string | null>(null);
+  const [providersStatus, setProvidersStatus] = useState<AuthProvidersStatus | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
   const [notificationPermission, setNotificationPermission] = useState<
     NotificationPermission | "unsupported"
   >(getInitialPermission);
@@ -42,6 +50,11 @@ export default function App() {
   const projectInputRef = useRef<HTMLInputElement | null>(null);
   const prevStatusMapRef = useRef<Map<string, BuildStatus>>(new Map());
   const hasSeededStatusMapRef = useRef(false);
+
+  const saasAuthHeaders = useCallback((): Record<string, string> => {
+    if (!saasSessionToken) return {};
+    return { Authorization: `Bearer ${saasSessionToken}` };
+  }, [saasSessionToken]);
 
   const notifyStatusTransition = useCallback(
     (build: BuildRecord, prevStatus: BuildStatus | undefined) => {
@@ -137,10 +150,30 @@ export default function App() {
     }
   };
 
+  const refreshCurrentUser = useCallback(
+    async (tokenOverride?: string | null) => {
+      try {
+        const tok = tokenOverride !== undefined ? tokenOverride : saasSessionToken;
+        const headers: Record<string, string> = tok
+          ? { Authorization: `Bearer ${tok}` }
+          : {};
+        const res = await fetch("/api/auth/me", { headers });
+        const data = (await res.json()) as {
+          authenticated?: boolean;
+          user?: SaasUser | null;
+        };
+        setCurrentUser(data.authenticated && data.user ? data.user : null);
+      } catch {
+        // ignore network hiccup
+      }
+    },
+    [saasSessionToken]
+  );
+
   const loadBuilds = useCallback(async () => {
     try {
       setBuildsError(null);
-      const res = await fetch("/api/builds");
+      const res = await fetch("/api/builds", { headers: saasAuthHeaders() });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Gagal memuat riwayat build.");
       const list = Array.isArray(data.builds) ? (data.builds as BuildRecord[]) : [];
@@ -153,7 +186,7 @@ export default function App() {
     } finally {
       setLoadingBuilds(false);
     }
-  }, []);
+  }, [saasAuthHeaders]);
 
   useEffect(() => {
     loadBuilds();
@@ -161,7 +194,91 @@ export default function App() {
       .then((res) => res.json())
       .then((data: ConfigStatus) => setConfigStatus(data))
       .catch(() => setConfigStatus(null));
-  }, [loadBuilds]);
+
+    fetch("/api/auth/providers")
+      .then((res) => res.json())
+      .then((data: AuthProvidersStatus) => setProvidersStatus(data))
+      .catch(() => setProvidersStatus(null));
+
+    refreshCurrentUser(null);
+  }, [loadBuilds, refreshCurrentUser]);
+
+  // Listen to unified Google + GitHub OAuth popup messages
+  useEffect(() => {
+    const onOAuthMessage = (event: MessageEvent) => {
+      const origin = event.origin || "";
+      const allowed =
+        origin.endsWith(".run.app") ||
+        origin.includes("localhost") ||
+        origin.includes("fiitols.web.id") ||
+        origin.includes("fiitools.web.id") ||
+        origin === window.location.origin;
+
+      if (!allowed || !event.data || typeof event.data !== "object") return;
+
+      if (
+        event.data.type === "SAAS_OAUTH_SUCCESS" ||
+        event.data.type === "GITHUB_OAUTH_SUCCESS"
+      ) {
+        const token =
+          typeof event.data.sessionToken === "string" ? event.data.sessionToken : null;
+        const incomingUser =
+          (event.data.saasUser as SaasUser | undefined) ||
+          (event.data.type === "SAAS_OAUTH_SUCCESS"
+            ? (event.data.user as SaasUser | undefined)
+            : undefined);
+
+        if (token) setSaasSessionToken(token);
+        if (incomingUser) {
+          setCurrentUser(incomingUser);
+        } else if (token) {
+          refreshCurrentUser(token);
+        }
+        setAuthModalOpen(false);
+        loadBuilds();
+      }
+    };
+
+    window.addEventListener("message", onOAuthMessage);
+    return () => window.removeEventListener("message", onOAuthMessage);
+  }, [loadBuilds, refreshCurrentUser]);
+
+  // Real-time Server-Sent Events (SSE) stream for builds & SaaS events
+  useEffect(() => {
+    if (typeof EventSource === "undefined") return;
+    const es = new EventSource("/api/events");
+
+    const onBuildCreatedEvent = (ev: MessageEvent) => {
+      try {
+        const incoming = JSON.parse(ev.data) as BuildRecord;
+        setBuilds((prev) => [incoming, ...prev.filter((b) => b.id !== incoming.id)]);
+      } catch {
+        // ignore malformed event
+      }
+    };
+
+    const onBuildUpdatedEvent = (ev: MessageEvent) => {
+      try {
+        const updated = JSON.parse(ev.data) as BuildRecord;
+        setBuilds((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+      } catch {
+        // ignore malformed event
+      }
+    };
+
+    const onAccountUpdatedEvent = () => {
+      refreshCurrentUser();
+    };
+
+    es.addEventListener("build:created", onBuildCreatedEvent);
+    es.addEventListener("build:updated", onBuildUpdatedEvent);
+    es.addEventListener("user:updated", onAccountUpdatedEvent);
+    es.addEventListener("invoice:paid", onAccountUpdatedEvent);
+
+    return () => {
+      es.close();
+    };
+  }, [refreshCurrentUser]);
 
   // Safety-net polling while builds are queued/building so UI never stays stale if Realtime drops
   useEffect(() => {
@@ -222,9 +339,19 @@ export default function App() {
     }, 50);
   };
 
+  const handleLogout = async () => {
+    await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+    setSaasSessionToken(null);
+    setCurrentUser(null);
+    if (activeView === "admin") {
+      setActiveView("console");
+    }
+  };
+
   const handleBuildCreated = (build: BuildRecord) => {
     setBuilds((prev) => [build, ...prev.filter((b) => b.id !== build.id)]);
     setSelectedId(build.id);
+    refreshCurrentUser();
   };
 
   const handleWebBuildCreated = (build: BuildRecord) => {
@@ -266,7 +393,9 @@ export default function App() {
         <BentoHeader
           activeView={activeView}
           onChangeView={setActiveView}
-          onStartBuild={handleStartBuild}
+          currentUser={currentUser}
+          onOpenAuthModal={() => setAuthModalOpen(true)}
+          onLogout={handleLogout}
         />
 
         {/* Mobile navigation selector */}
@@ -274,9 +403,12 @@ export default function App() {
           {(
             [
               { id: "console", label: "Console" },
-              { id: "web2apk", label: "Web ke APK" },
+              { id: "web2apk", label: "Web2APK" },
+              { id: "saas", label: "Paket" },
               { id: "blueprints", label: "Blueprints" },
-              { id: "setup", label: "Setup" },
+              currentUser?.isOwner
+                ? { id: "admin" as ActiveView, label: "Owner" }
+                : { id: "setup" as ActiveView, label: "Setup" },
             ] as const
           ).map((tab) => (
             <button
@@ -375,6 +507,7 @@ export default function App() {
               <BuildUploadBento
                 onBuildCreated={handleBuildCreated}
                 inputRef={projectInputRef}
+                authHeaders={saasAuthHeaders}
               />
 
               <BuildHistoryBento
@@ -397,32 +530,90 @@ export default function App() {
           )}
 
           {activeView === "web2apk" && (
-            <WebToApkView onBuildCreated={handleWebBuildCreated} />
+            <WebToApkView
+              onBuildCreated={handleWebBuildCreated}
+              saasUser={currentUser}
+              saasAuthHeaders={saasAuthHeaders}
+            />
+          )}
+          {activeView === "saas" && (
+            <SaasBillingView
+              currentUser={currentUser}
+              authHeaders={saasAuthHeaders}
+              onOpenAuthModal={() => setAuthModalOpen(true)}
+            />
+          )}
+          {activeView === "admin" && currentUser?.isOwner && (
+            <AdminSaasView authHeaders={saasAuthHeaders} />
           )}
           {activeView === "blueprints" && <BlueprintsView />}
-          {activeView === "setup" && <DomainSetupView configStatus={configStatus} />}
+          {activeView === "setup" && (
+            <DomainSetupView configStatus={configStatus} providers={providersStatus} />
+          )}
         </main>
 
-        <footer className="flex flex-wrap items-center justify-between gap-4 px-2 py-2 text-xs text-[#5a606e]">
-          <span>FiiTools · fiitols.web.id</span>
+        <footer className="flex flex-wrap items-center justify-between gap-4 border-t border-[#e2e4ea] px-2 pt-4 pb-2 text-xs text-[#5a606e]">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <span className="font-semibold text-[#111216]">FiiTools SaaS · fiitols.web.id</span>
+            <a
+              href="https://wa.me/62895386427676"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hover:text-[#111216]"
+            >
+              WA: 0895386427676
+            </a>
+            <a href="mailto:fiihostdev@gmail.com" className="hover:text-[#111216]">
+              fiihostdev@gmail.com
+            </a>
+            <a
+              href="https://www.tiktok.com/@fiicruzh"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hover:text-[#111216]"
+            >
+              TikTok: @fiicruzh
+            </a>
+            <a
+              href="https://www.instagram.com/fiicruzh"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hover:text-[#111216]"
+            >
+              IG: @fiicruzh
+            </a>
+          </div>
           <div className="flex items-center gap-5">
+            <button
+              type="button"
+              onClick={() => setActiveView("saas")}
+              className="hover:text-[#111216]"
+            >
+              Paket &amp; Alur SaaS
+            </button>
             <button
               type="button"
               onClick={() => setActiveView("blueprints")}
               className="hover:text-[#111216]"
             >
-              Skema SQL & Workflow
+              Skema SQL &amp; Workflow
             </button>
             <button
               type="button"
               onClick={() => setActiveView("setup")}
               className="hover:text-[#111216]"
             >
-              Panduan Domain & Secrets
+              Panduan Domain &amp; OAuth
             </button>
           </div>
         </footer>
       </div>
+
+      <AuthModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        providers={providersStatus}
+      />
 
       <UsbInstallModal
         build={usbInstallBuild}

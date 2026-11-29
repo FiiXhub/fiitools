@@ -1,19 +1,30 @@
 import React from "react";
 import { CheckCircle2, Globe, KeyRound, ShieldCheck, XCircle } from "lucide-react";
 import type { ConfigStatus } from "../types/build";
+import type { AuthProvidersStatus } from "../types/saas";
 
 interface DomainSetupViewProps {
   configStatus: ConfigStatus | null;
+  providers?: AuthProvidersStatus | null;
 }
 
-export const DomainSetupView: React.FC<DomainSetupViewProps> = ({ configStatus }) => {
+export const DomainSetupView: React.FC<DomainSetupViewProps> = ({
+  configStatus,
+  providers,
+}) => {
   const vercelEnvVars = [
     { key: "NEXT_PUBLIC_SUPABASE_URL", scope: "Client & Server", desc: "Endpoint proyek Supabase" },
     { key: "NEXT_PUBLIC_SUPABASE_ANON_KEY", scope: "Client & Server", desc: "Public anon key untuk Realtime SELECT" },
     { key: "SUPABASE_URL", scope: "Server Only", desc: "Endpoint proyek Supabase" },
-    { key: "SUPABASE_SERVICE_ROLE_KEY", scope: "Server Only", desc: "Kunci privat Signed URL & insert tabel builds" },
+    { key: "SUPABASE_SERVICE_ROLE_KEY", scope: "Server Only", desc: "Kunci privat Signed URL & database SaaS" },
+    { key: "OWNER_ADMIN_EMAIL", scope: "Server Only", desc: "fiihostdev@gmail.com (Hak Owner SaaS)" },
+    { key: "SAAS_SESSION_SECRET", scope: "Server Only", desc: "Kunci AES-256-GCM enkripsi sesi & state OAuth" },
+    { key: "GOOGLE_OAUTH_CLIENT_ID", scope: "Server Only", desc: "Google Cloud OAuth Client ID untuk Login Google" },
+    { key: "GOOGLE_OAUTH_CLIENT_SECRET", scope: "Server Only", desc: "Google Cloud OAuth Secret" },
+    { key: "GITHUB_OAUTH_CLIENT_ID", scope: "Server Only", desc: "GitHub OAuth App Client ID (Login & Baca Repo)" },
+    { key: "GITHUB_OAUTH_CLIENT_SECRET", scope: "Server Only", desc: "GitHub OAuth App Secret" },
     { key: "GITHUB_TOKEN", scope: "Server Only", desc: "Fine-Grained PAT (Actions R/W & Contents R/W)" },
-    { key: "GITHUB_OWNER", scope: "Server Only", desc: "Username / organisasi pemilik repositori" },
+    { key: "GITHUB_OWNER", scope: "Server Only", desc: "Username / organisasi pemilik repositori CI" },
     { key: "GITHUB_REPO", scope: "Server Only", desc: "Nama repositori yang memuat build-apk.yml" },
     { key: "BUILD_WEBHOOK_SECRET", scope: "Server Only", desc: "Token Bearer verifikasi callback GitHub Actions" },
   ];
@@ -31,13 +42,13 @@ export const DomainSetupView: React.FC<DomainSetupViewProps> = ({ configStatus }
         <div className="flex items-center gap-2.5">
           <Globe className="h-4 w-4 text-[#b91c1c]" aria-hidden="true" />
           <h1 className="font-display text-lg font-bold text-[#111216]">
-            Konfigurasi Domain fiitols.web.id & DNS
+            Konfigurasi Domain fiitols.web.id &amp; OAuth Callbacks
           </h1>
         </div>
         <p className="mt-2 text-xs leading-relaxed text-[#5a606e]">
           Hubungkan domain apex <span className="font-mono-tabular">fiitols.web.id</span> pada
-          dashboard Vercel Project → Settings → Domains, lalu pasang record DNS berikut di registrar
-          Anda.
+          dashboard Vercel Project → Settings → Domains, serta daftarkan Redirect URI resmi untuk
+          Login Google &amp; GitHub.
         </p>
 
         <div className="mt-4 divide-y divide-[#e2e4ea] border-t border-b border-[#e2e4ea]">
@@ -57,16 +68,17 @@ export const DomainSetupView: React.FC<DomainSetupViewProps> = ({ configStatus }
           </div>
         </div>
 
-        <h2 className="font-display mt-6 text-sm font-bold text-[#111216]">
-          Daftar Origin CORS Supabase Storage
+        <h2 className="font-display mt-5 text-sm font-bold text-[#111216]">
+          Callback URL OAuth Terdeteksi Saat Ini
         </h2>
-        <p className="mt-1 text-xs leading-relaxed text-[#5a606e]">
-          Tambahkan origin berikut di pengaturan CORS Supabase Storage agar unggahan browser via
-          Signed URL tidak terblokir:
-        </p>
-        <p className="font-mono-tabular mt-2 text-xs text-[#111216]">
-          https://fiitols.web.id · https://www.fiitols.web.id · http://localhost:3000
-        </p>
+        <div className="mt-2 space-y-2 rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] p-3 text-[11px]">
+          <p className="font-mono-tabular break-all text-[#111216]">
+            <strong>Google:</strong> {providers?.google.callbackUrl || "https://fiitols.web.id/api/auth/google/callback"}
+          </p>
+          <p className="font-mono-tabular break-all text-[#111216]">
+            <strong>GitHub:</strong> {providers?.github.callbackUrl || "https://fiitols.web.id/api/auth/github/callback"}
+          </p>
+        </div>
       </section>
 
       <section className="bento-card p-6 lg:col-span-6">
@@ -81,54 +93,50 @@ export const DomainSetupView: React.FC<DomainSetupViewProps> = ({ configStatus }
         </p>
 
         <div className="mt-4 divide-y divide-[#e2e4ea] border-t border-b border-[#e2e4ea]">
-          <div className="flex items-center justify-between py-3 text-xs">
-            <span className="font-medium text-[#111216]">Supabase Server & Storage Service Role</span>
-            <span className="inline-flex items-center gap-1.5 font-semibold">
-              {configStatus?.supabaseConfigured ? (
-                <>
-                  <CheckCircle2 className="h-4 w-4 text-[#16a34a]" aria-hidden="true" />
-                  <span className="text-[#16a34a]">Terhubung</span>
-                </>
-              ) : (
-                <>
-                  <XCircle className="h-4 w-4 text-[#5a606e]" aria-hidden="true" />
-                  <span className="text-[#5a606e]">Mode Pratinjau Lokal</span>
-                </>
-              )}
-            </span>
-          </div>
-          <div className="flex items-center justify-between py-3 text-xs">
-            <span className="font-medium text-[#111216]">Supabase Realtime Public Client</span>
-            <span className="inline-flex items-center gap-1.5 font-semibold">
-              {configStatus?.supabaseRealtimeConfigured ? (
-                <>
-                  <CheckCircle2 className="h-4 w-4 text-[#16a34a]" aria-hidden="true" />
-                  <span className="text-[#16a34a]">Aktif</span>
-                </>
-              ) : (
-                <>
-                  <XCircle className="h-4 w-4 text-[#5a606e]" aria-hidden="true" />
-                  <span className="text-[#5a606e]">Belum Disetel</span>
-                </>
-              )}
-            </span>
-          </div>
-          <div className="flex items-center justify-between py-3 text-xs">
-            <span className="font-medium text-[#111216]">GitHub Actions Workflow Dispatch</span>
-            <span className="inline-flex items-center gap-1.5 font-semibold">
-              {configStatus?.githubActionsConfigured ? (
-                <>
-                  <CheckCircle2 className="h-4 w-4 text-[#16a34a]" aria-hidden="true" />
-                  <span className="text-[#16a34a]">Siap</span>
-                </>
-              ) : (
-                <>
-                  <XCircle className="h-4 w-4 text-[#5a606e]" aria-hidden="true" />
-                  <span className="text-[#5a606e]">Belum Disetel</span>
-                </>
-              )}
-            </span>
-          </div>
+          {[
+            {
+              label: "Login Google OAuth 2.0",
+              ok: Boolean(providers?.google.configured),
+              fallback: "Belum Disetel",
+            },
+            {
+              label: "Login & Repo GitHub OAuth",
+              ok: Boolean(providers?.github.configured),
+              fallback: "Belum Disetel",
+            },
+            {
+              label: "Supabase Server & Storage Service Role",
+              ok: Boolean(configStatus?.supabaseConfigured),
+              fallback: "Mode Pratinjau Lokal",
+            },
+            {
+              label: "Supabase Realtime Public Client",
+              ok: Boolean(configStatus?.supabaseRealtimeConfigured),
+              fallback: "SSE Live Lokal Aktif",
+            },
+            {
+              label: "GitHub Actions Workflow Dispatch",
+              ok: Boolean(configStatus?.githubActionsConfigured),
+              fallback: "Belum Disetel",
+            },
+          ].map((row) => (
+            <div key={row.label} className="flex items-center justify-between py-2.5 text-xs">
+              <span className="font-medium text-[#111216]">{row.label}</span>
+              <span className="inline-flex items-center gap-1.5 font-semibold">
+                {row.ok ? (
+                  <>
+                    <CheckCircle2 className="h-4 w-4 text-[#16a34a]" aria-hidden="true" />
+                    <span className="text-[#16a34a]">Aktif</span>
+                  </>
+                ) : (
+                  <>
+                    <XCircle className="h-4 w-4 text-[#5a606e]" aria-hidden="true" />
+                    <span className="text-[#5a606e]">{row.fallback}</span>
+                  </>
+                )}
+              </span>
+            </div>
+          ))}
         </div>
       </section>
 
@@ -136,12 +144,15 @@ export const DomainSetupView: React.FC<DomainSetupViewProps> = ({ configStatus }
         <div className="flex items-center gap-2.5">
           <KeyRound className="h-4 w-4 text-[#b91c1c]" aria-hidden="true" />
           <h2 className="font-display text-base font-bold text-[#111216]">
-            Environment Variables Vercel
+            Environment Variables Vercel / Server
           </h2>
         </div>
         <div className="mt-4 divide-y divide-[#e2e4ea]">
           {vercelEnvVars.map((item) => (
-            <div key={item.key} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
+            <div
+              key={item.key}
+              className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
+            >
               <span className="font-mono-tabular font-semibold text-[#111216]">{item.key}</span>
               <span className="text-[#5a606e]">
                 {item.scope} · {item.desc}

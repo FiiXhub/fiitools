@@ -1,8 +1,9 @@
 import JSZip from "jszip";
 import type { BuildType } from "@/lib/supabase";
 
-export type WebSourceMode = "html" | "zip";
+export type WebSourceMode = "url" | "github" | "html" | "zip";
 export type ScreenOrientation = "sensor" | "portrait" | "landscape";
+export type DetectedProjectKind = "static" | "node-web" | "android-gradle";
 
 export interface WebViewFeaturesConfig {
   fullscreen: boolean;
@@ -21,8 +22,10 @@ export interface AndroidPermissionsConfig {
 
 export interface WebToApkConfig {
   sourceMode: WebSourceMode;
+  websiteUrl: string;
   htmlCode: string;
   websiteZipFile: File | null;
+  targetSubfolder?: string;
   entryFile: string;
   appName: string;
   packageId: string;
@@ -40,6 +43,10 @@ export interface ZipAnalysisResult {
   valid: boolean;
   error: string | null;
   warnings: string[];
+  projectKind: DetectedProjectKind;
+  frameworkHint: string;
+  prebuiltOutputDir: string | null;
+  hasBackendRoutes: boolean;
   entryFile: string | null;
   htmlCandidates: string[];
   strippedRootFolder: string | null;
@@ -141,7 +148,7 @@ export const DEFAULT_HTML_TEMPLATE = `<!DOCTYPE html>
   <main class="card">
     <span class="tag">FiiTools WebView Ready</span>
     <h1>Halo dari Aplikasi Android Anda!</h1>
-    <p>Halaman HTML ini berjalan secara offline di dalam aplikasi Android dengan dukungan penuh JavaScript, Pull-to-Refresh, dan tombol Back.</p>
+    <p>Halaman HTML ini berjalan di dalam aplikasi Android dengan dukungan penuh JavaScript, Pull-to-Refresh, dan tombol Back.</p>
     <button class="btn" id="tapBtn">Uji Interaksi Tombol</button>
     <div class="counter" id="counter">Belum diklik</div>
   </main>
@@ -157,6 +164,25 @@ export const DEFAULT_HTML_TEMPLATE = `<!DOCTYPE html>
 </body>
 </html>
 `;
+
+export function validateWebsiteUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return "URL Website wajib diisi (contoh: https://fiidownloaders.my.id).";
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return "URL harus menggunakan protokol https:// atau http://.";
+    }
+    if (!parsed.hostname || parsed.hostname.length < 3 || !parsed.hostname.includes(".")) {
+      return "Hostname URL tidak valid (contoh: https://domainanda.com).";
+    }
+    return null;
+  } catch {
+    return "Format URL tidak valid. Pastikan diawali https:// atau http://.";
+  }
+}
 
 export function suggestPackageId(appName: string): string {
   const cleaned = appName
@@ -244,6 +270,8 @@ function isIgnoredSystemZipEntry(normalizedPath: string): boolean {
   const parts = normalizedPath.split("/").filter(Boolean);
   if (parts.length === 0) return true;
   if (parts[0].toLowerCase() === "__macosx") return true;
+  if (parts[0] === "node_modules" || parts.includes("node_modules")) return true;
+  if (parts[0] === ".git" || parts.includes(".git")) return true;
   const last = parts[parts.length - 1].toLowerCase();
   if (SYSTEM_JUNK_BASENAMES.has(last)) return true;
   return false;
@@ -273,12 +301,58 @@ function normalizeAndValidateZipEntry(rawName: string): {
   return { ok: true, normalized };
 }
 
-export async function analyzeWebsiteZip(file: File): Promise<ZipAnalysisResult> {
+function detectFrameworkFromPackageJson(pkgText: string): {
+  hasBuildScript: boolean;
+  label: string;
+} {
+  try {
+    const pkg = JSON.parse(pkgText) as {
+      scripts?: Record<string, string>;
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    const allDeps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+    const hasBuildScript = Boolean(pkg.scripts && typeof pkg.scripts.build === "string");
+
+    if (allDeps.next) return { hasBuildScript, label: "Next.js" };
+    if (allDeps.vite && allDeps.react) return { hasBuildScript, label: "Vite + React" };
+    if (allDeps.vite && allDeps.vue) return { hasBuildScript, label: "Vite + Vue" };
+    if (allDeps.vite) return { hasBuildScript, label: "Vite" };
+    if (allDeps.astro) return { hasBuildScript, label: "Astro" };
+    if (allDeps["react-scripts"]) return { hasBuildScript, label: "Create React App" };
+    if (allDeps.svelte || allDeps["@sveltejs/kit"]) return { hasBuildScript, label: "Svelte" };
+    return { hasBuildScript, label: "Node.js Web App" };
+  } catch {
+    return { hasBuildScript: false, label: "Node.js Web App" };
+  }
+}
+
+export async function analyzeWebsiteZip(
+  file: File,
+  targetSubfolder?: string
+): Promise<ZipAnalysisResult> {
+  const emptyFail = (error: string, warnings: string[] = []): ZipAnalysisResult => ({
+    valid: false,
+    error,
+    warnings,
+    projectKind: "static",
+    frameworkHint: "Tidak terdeteksi",
+    prebuiltOutputDir: null,
+    hasBackendRoutes: false,
+    entryFile: null,
+    htmlCandidates: [],
+    strippedRootFolder: null,
+    totalFiles: 0,
+    totalUncompressedBytes: 0,
+    breakdown: { html: 0, css: 0, js: 0, media: 0, other: 0 },
+    samplePaths: [],
+  });
+
   try {
     const zip = await JSZip.loadAsync(file);
     const entries = Object.values(zip.files);
 
-    const fileItems: Array<{ normalized: string; size: number }> = [];
+    const fileItems: Array<{ normalized: string; size: number; entry: JSZip.JSZipObject }> = [];
     const warnings: string[] = [];
 
     for (const entry of entries) {
@@ -287,18 +361,7 @@ export async function analyzeWebsiteZip(file: File): Promise<ZipAnalysisResult> 
       const rawEntryName = ((entry as any).unsafeOriginalName as string | undefined) || entry.name;
       const checked = normalizeAndValidateZipEntry(rawEntryName);
       if (!checked.ok) {
-        return {
-          valid: false,
-          error: checked.reason || "Struktur path arsip .zip tidak aman.",
-          warnings: [],
-          entryFile: null,
-          htmlCandidates: [],
-          strippedRootFolder: null,
-          totalFiles: 0,
-          totalUncompressedBytes: 0,
-          breakdown: { html: 0, css: 0, js: 0, media: 0, other: 0 },
-          samplePaths: [],
-        };
+        return emptyFail(checked.reason || "Struktur path arsip .zip tidak aman.");
       }
       if (isIgnoredSystemZipEntry(checked.normalized)) {
         continue;
@@ -312,22 +375,12 @@ export async function analyzeWebsiteZip(file: File): Promise<ZipAnalysisResult> 
       fileItems.push({
         normalized: checked.normalized,
         size: uncompressedSize,
+        entry,
       });
     }
 
     if (fileItems.length === 0) {
-      return {
-        valid: false,
-        error: "Arsip .zip kosong atau tidak memuat file website yang valid.",
-        warnings: [],
-        entryFile: null,
-        htmlCandidates: [],
-        strippedRootFolder: null,
-        totalFiles: 0,
-        totalUncompressedBytes: 0,
-        breakdown: { html: 0, css: 0, js: 0, media: 0, other: 0 },
-        samplePaths: [],
-      };
+      return emptyFail("Arsip .zip kosong atau tidak memuat file website yang valid.");
     }
 
     let strippedRootFolder: string | null = null;
@@ -347,12 +400,36 @@ export async function analyzeWebsiteZip(file: File): Promise<ZipAnalysisResult> 
       strippedRootFolder = Array.from(firstSegments)[0];
     }
 
-    const strippedItems = fileItems.map((item) => ({
+    const cleanSubfolder = (targetSubfolder || "")
+      .trim()
+      .replace(/\\/g, "/")
+      .replace(/^\/+|\/+$/g, "");
+    const subfolderPrefix = cleanSubfolder ? `${cleanSubfolder}/` : "";
+
+    const rawStrippedItems = fileItems.map((item) => ({
       path: strippedRootFolder
         ? item.normalized.slice(strippedRootFolder.length + 1)
         : item.normalized,
       size: item.size,
+      entry: item.entry,
     }));
+
+    const strippedItems = subfolderPrefix
+      ? rawStrippedItems
+          .filter((item) => item.path.startsWith(subfolderPrefix))
+          .map((item) => ({
+            ...item,
+            path: item.path.slice(subfolderPrefix.length),
+          }))
+      : rawStrippedItems;
+
+    if (strippedItems.length === 0) {
+      return emptyFail(
+        cleanSubfolder
+          ? `Folder "${cleanSubfolder}" kosong atau tidak ditemukan di dalam arsip.`
+          : "Arsip .zip kosong atau tidak memuat file website yang valid."
+      );
+    }
 
     const breakdown = { html: 0, css: 0, js: 0, media: 0, other: 0 };
     let totalUncompressedBytes = 0;
@@ -373,6 +450,111 @@ export async function analyzeWebsiteZip(file: File): Promise<ZipAnalysisResult> 
       } else {
         breakdown.other += 1;
       }
+    }
+
+    const hasGradle = strippedItems.some(
+      (i) => i.path.toLowerCase() === "build.gradle" || i.path.toLowerCase() === "build.gradle.kts"
+    );
+    if (hasGradle) {
+      warnings.push(
+        "Arsip ini tampak seperti proyek Gradle Android native. Untuk proyek Android Studio, gunakan Build Console."
+      );
+    }
+
+    const pkgEntry = strippedItems.find((i) => i.path === "package.json");
+    const hasBackendRoutes = strippedItems.some(
+      (i) =>
+        i.path === "server.ts" ||
+        i.path === "server.js" ||
+        /^src\/app\/api\//.test(i.path) ||
+        /^app\/api\//.test(i.path) ||
+        /^pages\/api\//.test(i.path)
+    );
+
+    let prebuiltOutputDir: string | null = null;
+    for (const dir of ["dist", "out", "build"]) {
+      const candidate = strippedItems.find((i) => i.path === `${dir}/index.html`);
+      if (candidate) {
+        const htmlTxt = await candidate.entry.async("text");
+        if (!/\/src\/(?:main|index)\.(tsx|ts|jsx|vue)/i.test(htmlTxt)) {
+          prebuiltOutputDir = dir;
+          break;
+        }
+      }
+    }
+
+    const rootIndexEntry = strippedItems.find((i) => i.path === "index.html");
+    let rootIndexRawSource = false;
+    if (rootIndexEntry) {
+      const rootHtmlTxt = await rootIndexEntry.entry.async("text");
+      if (/\/src\/[^"']+\.(tsx|ts|jsx|vue|svelte)/i.test(rootHtmlTxt) || rootHtmlTxt.includes("@vite/client")) {
+        rootIndexRawSource = true;
+      }
+    }
+
+    if (pkgEntry) {
+      const pkgTxt = await pkgEntry.entry.async("text");
+      const fw = detectFrameworkFromPackageJson(pkgTxt);
+
+      if (prebuiltOutputDir) {
+        warnings.push(
+          `Folder hasil build "${prebuiltOutputDir}/" sudah tersedia dan akan langsung dipaketkan ke dalam APK (cepat & tanpa instalasi Node).`
+        );
+        return {
+          valid: true,
+          error: null,
+          warnings,
+          projectKind: "static",
+          frameworkHint: `${fw.label} (Pre-built ${prebuiltOutputDir}/)`,
+          prebuiltOutputDir,
+          hasBackendRoutes,
+          entryFile: "index.html",
+          htmlCandidates: ["index.html"],
+          strippedRootFolder,
+          totalFiles: strippedItems.length,
+          totalUncompressedBytes,
+          breakdown,
+          samplePaths: strippedItems
+            .filter((i) => i.path.startsWith(`${prebuiltOutputDir}/`))
+            .slice(0, 30)
+            .map((i) => i.path),
+        };
+      }
+
+      if (fw.hasBuildScript || rootIndexRawSource) {
+        if (hasBackendRoutes) {
+          warnings.push(
+            `Proyek ${fw.label} ini memiliki rute server/API backend. Jika website sudah online (misal https://domainanda.com), disarankan memakai "Mode URL Website Live" agar seluruh API & menu berjalan 100%.`
+          );
+        } else {
+          warnings.push(
+            `Proyek mentah ${fw.label} terdeteksi (bukan HTML statis siap pakai). FiiTools akan otomatis menjalankan "npm install && npm run build" di runner CI sebelum menyusun APK agar tidak terjadi layar putih!`
+          );
+        }
+
+        return {
+          valid: true,
+          error: null,
+          warnings,
+          projectKind: "node-web",
+          frameworkHint: `${fw.label} (Auto-Build CI)`,
+          prebuiltOutputDir: null,
+          hasBackendRoutes,
+          entryFile: "index.html",
+          htmlCandidates: htmlCandidates.length > 0 ? htmlCandidates : ["index.html"],
+          strippedRootFolder,
+          totalFiles: strippedItems.length,
+          totalUncompressedBytes,
+          breakdown,
+          samplePaths: strippedItems.slice(0, 30).map((i) => i.path),
+        };
+      }
+    }
+
+    if (rootIndexRawSource && !pkgEntry) {
+      return emptyFail(
+        "File index.html merujuk skrip mentah TSX/JSX (/src/main.tsx) tanpa package.json untuk dikompilasi. Gunakan arsip lengkap proyek (dengan package.json), folder dist/ hasil build, atau Mode URL Website Live."
+      );
     }
 
     let entryFile: string | null = null;
@@ -403,28 +585,8 @@ export async function analyzeWebsiteZip(file: File): Promise<ZipAnalysisResult> 
     }
 
     if (!entryFile) {
-      return {
-        valid: false,
-        error:
-          "Tidak ada file .html (seperti index.html) di dalam arsip .zip. Pastikan Anda mengompres isi folder website yang memiliki index.html.",
-        warnings,
-        entryFile: null,
-        htmlCandidates,
-        strippedRootFolder,
-        totalFiles: strippedItems.length,
-        totalUncompressedBytes,
-        breakdown,
-        samplePaths: strippedItems.slice(0, 30).map((i) => i.path),
-      };
-    }
-
-    if (
-      strippedItems.some(
-        (i) => i.path.toLowerCase() === "build.gradle" || i.path.toLowerCase() === "build.gradle.kts"
-      )
-    ) {
-      warnings.push(
-        "Arsip ini tampak seperti proyek Gradle Android, bukan bundel website statis. Untuk proyek Gradle native, gunakan Build Console."
+      return emptyFail(
+        "Tidak ditemukan file .html (index.html) maupun package.json proyek web di dalam arsip."
       );
     }
 
@@ -432,6 +594,10 @@ export async function analyzeWebsiteZip(file: File): Promise<ZipAnalysisResult> 
       valid: true,
       error: null,
       warnings,
+      projectKind: hasGradle ? "android-gradle" : "static",
+      frameworkHint: "Website Statis (HTML/CSS/JS)",
+      prebuiltOutputDir: null,
+      hasBackendRoutes,
       entryFile,
       htmlCandidates,
       strippedRootFolder,
@@ -441,21 +607,11 @@ export async function analyzeWebsiteZip(file: File): Promise<ZipAnalysisResult> 
       samplePaths: strippedItems.slice(0, 30).map((i) => i.path),
     };
   } catch (err) {
-    return {
-      valid: false,
-      error:
-        err instanceof Error
-          ? `Gagal membaca file .zip: ${err.message}`
-          : "File .zip korup atau tidak valid.",
-      warnings: [],
-      entryFile: null,
-      htmlCandidates: [],
-      strippedRootFolder: null,
-      totalFiles: 0,
-      totalUncompressedBytes: 0,
-      breakdown: { html: 0, css: 0, js: 0, media: 0, other: 0 },
-      samplePaths: [],
-    };
+    return emptyFail(
+      err instanceof Error
+        ? `Gagal membaca file .zip: ${err.message}`
+        : "File .zip korup atau tidak valid."
+    );
   }
 }
 
@@ -620,12 +776,18 @@ async function generateMipmapIcons(
   return results;
 }
 
-function buildMainActivityKotlin(config: WebToApkConfig, resolvedEntryFile: string): string {
+function buildMainActivityKotlin(
+  config: WebToApkConfig,
+  resolvedEntryFile: string,
+  liveUrl: string | null
+): string {
   const pkg = config.packageId.trim();
   const cleanEntry = resolvedEntryFile.replace(/^\/+/, "");
+  const isLiveUrlMode = Boolean(liveUrl);
   const safeEntryUrl = escapeKotlinString(
-    `https://appassets.androidplatform.net/assets/www/${cleanEntry}`
+    liveUrl ? liveUrl : `https://appassets.androidplatform.net/assets/www/${cleanEntry}`
   );
+  const appHost = isLiveUrlMode ? escapeKotlinString(new URL(liveUrl!).hostname) : "appassets.androidplatform.net";
 
   const requestedPermissionsList: string[] = [];
   if (config.permissions.camera) {
@@ -655,26 +817,42 @@ function buildMainActivityKotlin(config: WebToApkConfig, resolvedEntryFile: stri
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.DownloadManager
 import android.content.ActivityNotFoundException
+import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Base64
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
+import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
@@ -686,11 +864,15 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import androidx.webkit.WebViewAssetLoader
+import java.io.File
+import java.io.FileOutputStream
 
 class MainActivity : AppCompatActivity() {
 
     companion object {
-        private const val APP_HOST = "appassets.androidplatform.net"
+        private const val LOCAL_ASSET_HOST = "appassets.androidplatform.net"
+        private const val LIVE_HOST = "${appHost}"
+        private const val IS_LIVE_URL = ${isLiveUrlMode}
         private const val ENTRY_URL = "${safeEntryUrl}"
         private const val FEATURE_FULLSCREEN = ${config.features.fullscreen}
         private const val FEATURE_PULL_TO_REFRESH = ${config.features.pullToRefresh}
@@ -706,6 +888,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var swipeRefresh: SwipeRefreshLayout
     private lateinit var webView: WebView
     private lateinit var progressBar: ProgressBar
+    private lateinit var errorOverlay: LinearLayout
+    private lateinit var errorTitleView: TextView
+    private lateinit var errorDescView: TextView
     private lateinit var assetLoader: WebViewAssetLoader
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
@@ -783,6 +968,62 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    inner class AndroidBlobBridge {
+        @JavascriptInterface
+        fun saveBase64File(base64Data: String, fileName: String, mimeType: String) {
+            try {
+                if (base64Data.length > 28 * 1024 * 1024) {
+                    runOnUiThread {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Ukuran berkas terlalu besar untuk disimpan lewat Blob Bridge.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                    return
+                }
+                val cleanBase64 = base64Data.substringAfter(",")
+                val bytes = Base64.decode(cleanBase64, Base64.DEFAULT)
+                val safeName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank {
+                    "fiitools-\${System.currentTimeMillis()}"
+                }
+                val safeMime = mimeType.ifBlank { "application/octet-stream" }
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                        put(MediaStore.Downloads.MIME_TYPE, safeMime)
+                        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    }
+                    val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    if (uri != null) {
+                        contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                    }
+                } else {
+                    val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                    if (!dir.exists()) dir.mkdirs()
+                    FileOutputStream(File(dir, safeName)).use { it.write(bytes) }
+                }
+
+                runOnUiThread {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Unduhan disimpan ke Downloads: \$safeName",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            } catch (_: Throwable) {
+                runOnUiThread {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Gagal menyimpan berkas unduhan.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -790,7 +1031,7 @@ class MainActivity : AppCompatActivity() {
         configureWindowBars()
 
         assetLoader = WebViewAssetLoader.Builder()
-            .setDomain(APP_HOST)
+            .setDomain(LOCAL_ASSET_HOST)
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
             .build()
 
@@ -815,6 +1056,8 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            setBackgroundColor(Color.WHITE)
             overScrollMode = View.OVER_SCROLL_NEVER
         }
 
@@ -829,6 +1072,7 @@ class MainActivity : AppCompatActivity() {
                 webView.scrollY > 0 || webView.canScrollVertically(-1)
             }
             setOnRefreshListener {
+                errorOverlay.visibility = View.GONE
                 webView.reload()
             }
             addView(webView)
@@ -847,8 +1091,55 @@ class MainActivity : AppCompatActivity() {
             visibility = View.GONE
         }
 
+        errorTitleView = TextView(this).apply {
+            textSize = 17f
+            setTextColor(Color.parseColor("#111216"))
+            gravity = Gravity.CENTER
+            text = "Halaman gagal dimuat"
+        }
+
+        errorDescView = TextView(this).apply {
+            textSize = 13f
+            setTextColor(Color.parseColor("#5A606E"))
+            gravity = Gravity.CENTER
+            setPadding(0, 16, 0, 32)
+            text = "Periksa koneksi internet Anda lalu coba muat ulang."
+        }
+
+        val retryBtn = Button(this).apply {
+            text = "Muat Ulang Halaman"
+            setBackgroundColor(Color.parseColor("#B91C1C"))
+            setTextColor(Color.WHITE)
+            setPadding(48, 24, 48, 24)
+            setOnClickListener {
+                errorOverlay.visibility = View.GONE
+                val target = webView.url
+                if (!target.isNullOrBlank()) {
+                    webView.loadUrl(target)
+                } else {
+                    webView.loadUrl(ENTRY_URL)
+                }
+            }
+        }
+
+        errorOverlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#F4F5F7"))
+            setPadding(48, 48, 48, 48)
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            addView(errorTitleView)
+            addView(errorDescView)
+            addView(retryBtn)
+        }
+
         rootContainer.addView(swipeRefresh)
         rootContainer.addView(progressBar)
+        rootContainer.addView(errorOverlay)
         setContentView(rootContainer)
 
         configureWebView()
@@ -858,6 +1149,9 @@ ${runtimePermissionCheck}
         if (savedInstanceState != null) {
             webView.restoreState(savedInstanceState)
         } else {
+            webView.clearCache(true)
+            webView.clearFormData()
+            webView.clearHistory()
             webView.loadUrl(ENTRY_URL)
         }
     }
@@ -875,8 +1169,65 @@ ${runtimePermissionCheck}
         }
     }
 
+    private fun resolveCanonicalMimeType(path: String): Pair<String, String?> {
+        val lower = path.lowercase().substringBefore('?').substringBefore('#')
+        return when {
+            lower.endsWith(".html") || lower.endsWith(".htm") -> "text/html" to "UTF-8"
+            lower.endsWith(".js") || lower.endsWith(".mjs") -> "application/javascript" to "UTF-8"
+            lower.endsWith(".css") -> "text/css" to "UTF-8"
+            lower.endsWith(".json") || lower.endsWith(".webmanifest") -> "application/json" to "UTF-8"
+            lower.endsWith(".svg") -> "image/svg+xml" to "UTF-8"
+            lower.endsWith(".xml") -> "application/xml" to "UTF-8"
+            lower.endsWith(".txt") -> "text/plain" to "UTF-8"
+            lower.endsWith(".png") -> "image/png" to null
+            lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg" to null
+            lower.endsWith(".webp") -> "image/webp" to null
+            lower.endsWith(".gif") -> "image/gif" to null
+            lower.endsWith(".ico") -> "image/x-icon" to null
+            lower.endsWith(".woff2") -> "font/woff2" to null
+            lower.endsWith(".woff") -> "font/woff" to null
+            lower.endsWith(".ttf") -> "font/ttf" to null
+            lower.endsWith(".otf") -> "font/otf" to null
+            lower.endsWith(".wasm") -> "application/wasm" to null
+            lower.endsWith(".mp4") -> "video/mp4" to null
+            lower.endsWith(".webm") -> "video/webm" to null
+            lower.endsWith(".mp3") -> "audio/mpeg" to null
+            lower.endsWith(".ogg") -> "audio/ogg" to null
+            else -> "application/octet-stream" to null
+        }
+    }
+
+    private fun normalizeAssetResponse(
+        response: WebResourceResponse?,
+        assetPath: String
+    ): WebResourceResponse? {
+        if (response == null) return null
+        val (mime, encoding) = resolveCanonicalMimeType(assetPath)
+        response.mimeType = mime
+        if (encoding != null) {
+            response.encoding = encoding
+        }
+        val headers = HashMap(response.responseHeaders ?: emptyMap())
+        headers["Access-Control-Allow-Origin"] = "*"
+        headers["Cache-Control"] = "no-cache"
+        response.responseHeaders = headers
+        return response
+    }
+
+    private fun isExternalAppDomain(uri: Uri): Boolean {
+        val host = uri.host?.lowercase() ?: return false
+        return host == "wa.me" ||
+            host == "api.whatsapp.com" ||
+            host == "t.me" ||
+            host == "play.google.com"
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureWebView() {
+        val cookieManager = CookieManager.getInstance()
+        cookieManager.setAcceptCookie(true)
+        cookieManager.setAcceptThirdPartyCookies(webView, true)
+
         val settings: WebSettings = webView.settings
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
@@ -890,9 +1241,56 @@ ${runtimePermissionCheck}
         settings.setSupportZoom(false)
         settings.builtInZoomControls = false
         settings.displayZoomControls = false
-        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+        settings.cacheMode = if (IS_LIVE_URL) WebSettings.LOAD_DEFAULT else WebSettings.LOAD_NO_CACHE
+        settings.userAgentString = settings.userAgentString.replace("; wv", "")
         if (PERM_LOCATION) {
             settings.setGeolocationEnabled(true)
+        }
+
+        webView.addJavascriptInterface(AndroidBlobBridge(), "AndroidBlobBridge")
+
+        webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            if (url.startsWith("blob:") || url.startsWith("data:")) {
+                val guessedName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                val safeJsUrl = org.json.JSONObject.quote(url)
+                val safeJsName = org.json.JSONObject.quote(guessedName)
+                val safeJsMime = org.json.JSONObject.quote(mimeType)
+                val js = """
+                    (async function(){
+                      try {
+                        const r = await fetch($safeJsUrl);
+                        const b = await r.blob();
+                        const rd = new FileReader();
+                        rd.onloadend = function() {
+                          window.AndroidBlobBridge.saveBase64File(rd.result, $safeJsName, b.type || $safeJsMime);
+                        };
+                        rd.readAsDataURL(b);
+                      } catch(e) {}
+                    })();
+                """.trimIndent()
+                webView.evaluateJavascript(js, null)
+                return@setDownloadListener
+            }
+
+            try {
+                val request = DownloadManager.Request(Uri.parse(url)).apply {
+                    setMimeType(mimeType)
+                    val cookies = CookieManager.getInstance().getCookie(url)
+                    if (!cookies.isNullOrEmpty()) addRequestHeader("Cookie", cookies)
+                    addRequestHeader("User-Agent", userAgent)
+                    val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                    setTitle(fileName)
+                    setDescription("Mengunduh berkas...")
+                    setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                }
+                val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                dm.enqueue(request)
+                Toast.makeText(this, "Unduhan dimulai...", Toast.LENGTH_SHORT).show()
+            } catch (_: Throwable) {
+                openExternalUri(Uri.parse(url))
+            }
         }
 
         webView.webViewClient = object : WebViewClient() {
@@ -900,15 +1298,22 @@ ${runtimePermissionCheck}
                 view: WebView?,
                 request: WebResourceRequest
             ): WebResourceResponse? {
-                val url = request.url
-                if (!APP_HOST.equals(url.host, ignoreCase = true)) {
+                if (IS_LIVE_URL) {
                     return super.shouldInterceptRequest(view, request)
                 }
 
-                var response = assetLoader.shouldInterceptRequest(url)
-                if (response != null) return response
+                val url = request.url
+                if (!LOCAL_ASSET_HOST.equals(url.host, ignoreCase = true)) {
+                    return super.shouldInterceptRequest(view, request)
+                }
 
                 val rawPath = url.path ?: "/"
+
+                val directResp = assetLoader.shouldInterceptRequest(url)
+                if (directResp != null) {
+                    return normalizeAssetResponse(directResp, rawPath)
+                }
+
                 val mappedPath = when {
                     rawPath == "/" || rawPath.isEmpty() -> "/assets/www/${escapeKotlinString(cleanEntry)}"
                     rawPath.startsWith("/assets/www/") -> {
@@ -920,12 +1325,15 @@ ${runtimePermissionCheck}
                     }
                 }
                 val remappedUri = url.buildUpon().path(mappedPath).build()
-                response = assetLoader.shouldInterceptRequest(remappedUri)
-                if (response != null) return response
+                val remappedResp = assetLoader.shouldInterceptRequest(remappedUri)
+                if (remappedResp != null) {
+                    return normalizeAssetResponse(remappedResp, mappedPath)
+                }
 
                 if (request.isForMainFrame && !rawPath.substringAfterLast('/').contains('.')) {
-                    val fallbackUri = url.buildUpon().path("/assets/www/${escapeKotlinString(cleanEntry)}").build()
-                    return assetLoader.shouldInterceptRequest(fallbackUri)
+                    val fallbackPath = "/assets/www/${escapeKotlinString(cleanEntry)}"
+                    val fallbackUri = url.buildUpon().path(fallbackPath).build()
+                    return normalizeAssetResponse(assetLoader.shouldInterceptRequest(fallbackUri), fallbackPath)
                 }
 
                 return null
@@ -937,8 +1345,19 @@ ${runtimePermissionCheck}
             ): Boolean {
                 val uri = request.url
                 val scheme = uri.scheme?.lowercase() ?: ""
-                if (APP_HOST.equals(uri.host, ignoreCase = true)) {
+                val host = uri.host?.lowercase() ?: ""
+
+                if (LOCAL_ASSET_HOST.equals(host, ignoreCase = true)) {
                     return false
+                }
+                if (IS_LIVE_URL && (host == LIVE_HOST.lowercase() || host.endsWith(".\${LIVE_HOST.lowercase()}"))) {
+                    return false
+                }
+                if (isExternalAppDomain(uri) || scheme == "tel" || scheme == "mailto" ||
+                    scheme == "sms" || scheme == "geo" || scheme == "whatsapp" || scheme == "intent"
+                ) {
+                    openExternalUri(uri)
+                    return true
                 }
                 if (scheme == "http" || scheme == "https") {
                     if (FEATURE_OPEN_EXTERNAL_LINKS) {
@@ -947,17 +1366,12 @@ ${runtimePermissionCheck}
                     }
                     return false
                 }
-                if (scheme == "tel" || scheme == "mailto" || scheme == "sms" ||
-                    scheme == "geo" || scheme == "whatsapp" || scheme == "intent"
-                ) {
-                    openExternalUri(uri)
-                    return true
-                }
                 return false
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
+                errorOverlay.visibility = View.GONE
                 progressBar.visibility = View.VISIBLE
             }
 
@@ -967,6 +1381,32 @@ ${runtimePermissionCheck}
                 if (swipeRefresh.isRefreshing) {
                     swipeRefresh.isRefreshing = false
                 }
+                CookieManager.getInstance().flush()
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest,
+                error: WebResourceError
+            ) {
+                super.onReceivedError(view, request, error)
+                if (request.isForMainFrame) {
+                    progressBar.visibility = View.GONE
+                    if (swipeRefresh.isRefreshing) swipeRefresh.isRefreshing = false
+                    errorTitleView.text = "Gagal Memuat Halaman"
+                    errorDescView.text = "Keterangan: \${error.description ?: "Koneksi terputus"}. Tekan tombol di bawah untuk mencoba lagi."
+                    errorOverlay.visibility = View.VISIBLE
+                }
+            }
+
+            override fun onRenderProcessGone(
+                view: WebView?,
+                detail: RenderProcessGoneDetail?
+            ): Boolean {
+                errorTitleView.text = "Renderer WebView Dimulai Ulang"
+                errorDescView.text = "Proses tampilan sempat berhenti. Tekan Muat Ulang untuk memulihkan aplikasi."
+                errorOverlay.visibility = View.VISIBLE
+                return true
             }
         }
 
@@ -1146,6 +1586,7 @@ ${runtimePermissionCheck}
 
     override fun onPause() {
         webView.onPause()
+        CookieManager.getInstance().flush()
         super.onPause()
     }
 
@@ -1168,6 +1609,7 @@ ${runtimePermissionCheck}
 function buildAndroidManifestXml(config: WebToApkConfig): string {
   const permissionLines: string[] = [
     `    <uses-permission android:name="android.permission.INTERNET" />`,
+    `    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />`,
   ];
 
   if (config.permissions.camera) {
@@ -1193,6 +1635,9 @@ function buildAndroidManifestXml(config: WebToApkConfig): string {
   if (config.permissions.storage) {
     permissionLines.push(
       `    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />`
+    );
+    permissionLines.push(
+      `    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />`
     );
     permissionLines.push(
       `    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />`
@@ -1221,10 +1666,15 @@ ${permissionLines.join("\n")}
         <intent>
             <action android:name="android.media.action.IMAGE_CAPTURE" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
     </queries>
 
     <application
         android:allowBackup="true"
+        android:hardwareAccelerated="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
@@ -1234,6 +1684,7 @@ ${permissionLines.join("\n")}
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:hardwareAccelerated="true"
             ${orientationAttr}
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|uiMode"
             android:windowSoftInputMode="adjustResize">
@@ -1268,10 +1719,16 @@ export async function generateWebToApkArchive(
 
   const outZip = new JSZip();
   let resolvedEntry = "index.html";
+  let liveUrl: string | null = null;
 
   onProgress?.("Menyiapkan konten website...");
 
-  if (config.sourceMode === "html") {
+  if (config.sourceMode === "url") {
+    const urlErr = validateWebsiteUrl(config.websiteUrl);
+    if (urlErr) throw new Error(urlErr);
+    liveUrl = config.websiteUrl.trim();
+    outZip.file("app/src/main/assets/www/index.html", DEFAULT_HTML_TEMPLATE);
+  } else if (config.sourceMode === "html") {
     const html = config.htmlCode.trim();
     if (!html) {
       throw new Error("Kode HTML tidak boleh kosong.");
@@ -1280,16 +1737,26 @@ export async function generateWebToApkArchive(
     resolvedEntry = "index.html";
   } else {
     if (!config.websiteZipFile) {
-      throw new Error("Pilih arsip .zip website terlebih dahulu.");
+      throw new Error(
+        config.sourceMode === "github"
+          ? "Pilih repository GitHub dan muat arsipnya terlebih dahulu."
+          : "Pilih arsip .zip website terlebih dahulu."
+      );
     }
-    const analysis = await analyzeWebsiteZip(config.websiteZipFile);
+    const analysis = await analyzeWebsiteZip(config.websiteZipFile, config.targetSubfolder);
     if (!analysis.valid || !analysis.entryFile) {
-      throw new Error(analysis.error || "Arsip website .zip tidak valid.");
+      throw new Error(analysis.error || "Arsip proyek web .zip tidak valid.");
     }
     resolvedEntry = config.entryFile.trim() || analysis.entryFile;
 
     const srcZip = await JSZip.loadAsync(config.websiteZipFile);
     const rootPrefix = analysis.strippedRootFolder ? `${analysis.strippedRootFolder}/` : "";
+    const cleanSubfolder = (config.targetSubfolder || "")
+      .trim()
+      .replace(/\\/g, "/")
+      .replace(/^\/+|\/+$/g, "");
+    const subfolderPrefix = cleanSubfolder ? `${cleanSubfolder}/` : "";
+    const prebuiltPrefix = analysis.prebuiltOutputDir ? `${analysis.prebuiltOutputDir}/` : "";
 
     for (const entry of Object.values(srcZip.files)) {
       if (entry.dir) continue;
@@ -1303,14 +1770,38 @@ export async function generateWebToApkArchive(
         continue;
       }
 
-      const relPath =
+      let relPath =
         rootPrefix && checked.normalized.startsWith(rootPrefix)
           ? checked.normalized.slice(rootPrefix.length)
           : checked.normalized;
 
+      if (subfolderPrefix) {
+        if (!relPath.startsWith(subfolderPrefix)) continue;
+        relPath = relPath.slice(subfolderPrefix.length);
+      }
+
       if (!relPath) continue;
-      const binaryData = await entry.async("uint8array");
-      outZip.file(`app/src/main/assets/www/${relPath}`, binaryData);
+
+      if (analysis.projectKind === "node-web") {
+        const binaryData = await entry.async("uint8array");
+        outZip.file(`web_source/${relPath}`, binaryData);
+      } else if (prebuiltPrefix) {
+        if (!relPath.startsWith(prebuiltPrefix)) continue;
+        const assetRel = relPath.slice(prebuiltPrefix.length);
+        if (!assetRel) continue;
+        const binaryData = await entry.async("uint8array");
+        outZip.file(`app/src/main/assets/www/${assetRel}`, binaryData);
+      } else {
+        const binaryData = await entry.async("uint8array");
+        outZip.file(`app/src/main/assets/www/${relPath}`, binaryData);
+      }
+    }
+
+    if (analysis.projectKind === "node-web") {
+      outZip.file(
+        "app/src/main/assets/www/index.html",
+        "<!DOCTYPE html><html><body><p>Sedang menyiapkan aset build...</p></body></html>"
+      );
     }
   }
 
@@ -1436,6 +1927,9 @@ dependencies {
 -keep class ${safePackageId}.** { *; }
 -keep class androidx.webkit.** { *; }
 -keep class androidx.swiperefreshlayout.** { *; }
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
 -dontwarn android.webkit.**
 `
   );
@@ -1464,7 +1958,7 @@ dependencies {
 
   outZip.file(
     `app/src/main/java/${packagePath}/MainActivity.kt`,
-    buildMainActivityKotlin(config, resolvedEntry)
+    buildMainActivityKotlin(config, resolvedEntry, liveUrl)
   );
 
   onProgress?.("Mengemas arsip proyek Android (.zip)...");

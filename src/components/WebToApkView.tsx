@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
@@ -7,18 +7,25 @@ import {
   Eye,
   FileArchive,
   FileCode2,
+  FolderGit2,
   FolderOpen,
+  GitBranch,
+  Globe,
   Image as ImageIcon,
   Layers,
   Loader2,
+  Lock,
+  LogOut,
   Monitor,
   RefreshCw,
   RotateCcw,
+  Search,
   ShieldCheck,
   Smartphone,
   Upload,
 } from "lucide-react";
 import type { BuildRecord, BuildType } from "../types/build";
+import type { SaasUser } from "../types/saas";
 import { formatUploadErrorMessage, uploadProjectArchive } from "../lib/zipOptimizer";
 import {
   DEFAULT_HTML_TEMPLATE,
@@ -29,6 +36,7 @@ import {
   validateAppName,
   validatePackageId,
   validateVersionName,
+  validateWebsiteUrl,
   type AndroidPermissionsConfig,
   type ScreenOrientation,
   type WebSourceMode,
@@ -38,33 +46,103 @@ import {
 
 const MAX_WEBSITE_ZIP_BYTES = 200 * 1024 * 1024;
 
-interface WebToApkViewProps {
-  onBuildCreated: (build: BuildRecord) => void;
+interface GitHubUser {
+  login: string;
+  name: string | null;
+  avatar_url: string;
+  html_url: string;
 }
 
-export const WebToApkView: React.FC<WebToApkViewProps> = ({ onBuildCreated }) => {
+interface GitHubRepo {
+  id: number;
+  name: string;
+  full_name: string;
+  owner: string;
+  private: boolean;
+  default_branch: string;
+  description: string | null;
+  language: string | null;
+  updated_at: string;
+  html_url: string;
+  size: number;
+}
+
+interface GitHubFolderOption {
+  path: string;
+  hasIndexHtml: boolean;
+  hasPackageJson: boolean;
+}
+
+interface WebToApkViewProps {
+  onBuildCreated: (build: BuildRecord) => void;
+  saasUser?: SaasUser | null;
+  saasAuthHeaders?: () => Record<string, string>;
+}
+
+function parseGitHubRepoUrl(input: string): { owner: string; repo: string } | null {
+  const trimmed = input.trim().replace(/\.git$/i, "");
+  const m = trimmed.match(/^(?:https?:\/\/github\.com\/)?([a-zA-Z0-9-]{1,39})\/([a-zA-Z0-9._-]{1,100})(?:\/.*)?$/);
+  if (!m) return null;
+  return { owner: m[1], repo: m[2] };
+}
+
+export const WebToApkView: React.FC<WebToApkViewProps> = ({
+  onBuildCreated,
+  saasUser,
+  saasAuthHeaders,
+}) => {
   const htmlFileInputRef = useRef<HTMLInputElement | null>(null);
   const zipFileInputRef = useRef<HTMLInputElement | null>(null);
   const iconFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [sourceMode, setSourceMode] = useState<WebSourceMode>("html");
+  const [sourceMode, setSourceMode] = useState<WebSourceMode>("url");
+
+  // Mode 1: Live URL
+  const [websiteUrl, setWebsiteUrl] = useState<string>("https://fiidownloaders.my.id");
+
+  // Mode 2: GitHub OAuth & Repositories (session token held strictly in memory)
+  const [ghSessionToken, setGhSessionToken] = useState<string | null>(null);
+  const [ghUser, setGhUser] = useState<GitHubUser | null>(null);
+  const [ghRepos, setGhRepos] = useState<GitHubRepo[]>([]);
+  const [ghSearch, setGhSearch] = useState<string>("");
+  const [ghLoadingRepos, setGhLoadingRepos] = useState<boolean>(false);
+  const [ghSelectedRepo, setGhSelectedRepo] = useState<GitHubRepo | null>(null);
+  const [ghBranches, setGhBranches] = useState<string[]>([]);
+  const [ghBranch, setGhBranch] = useState<string>("main");
+  const [ghFolders, setGhFolders] = useState<GitHubFolderOption[]>([
+    { path: "", hasIndexHtml: false, hasPackageJson: false },
+  ]);
+  const [ghTargetSubfolder, setGhTargetSubfolder] = useState<string>("");
+  const [ghLoadingFolders, setGhLoadingFolders] = useState<boolean>(false);
+  const [ghPublicUrlInput, setGhPublicUrlInput] = useState<string>("");
+  const [ghPublicBranch, setGhPublicBranch] = useState<string>("main");
+  const [ghPublicFolders, setGhPublicFolders] = useState<GitHubFolderOption[]>([]);
+  const [ghFetchingArchive, setGhFetchingArchive] = useState<boolean>(false);
+  const [ghOAuthNotice, setGhOAuthNotice] = useState<{
+    configured: boolean;
+    callbackUrl: string;
+  } | null>(null);
+
+  // Mode 3: HTML
   const [htmlCode, setHtmlCode] = useState<string>(DEFAULT_HTML_TEMPLATE);
   const [htmlFileName, setHtmlFileName] = useState<string | null>(null);
   const [htmlPaneMode, setHtmlPaneMode] = useState<"split" | "code" | "preview">("split");
   const [previewViewport, setPreviewViewport] = useState<"mobile" | "desktop">("mobile");
 
+  // Mode 4 & GitHub fetched archive
   const [websiteZipFile, setWebsiteZipFile] = useState<File | null>(null);
   const [zipAnalysis, setZipAnalysis] = useState<ZipAnalysisResult | null>(null);
   const [analyzingZip, setAnalyzingZip] = useState(false);
   const [zipDragActive, setZipDragActive] = useState(false);
   const [entryFile, setEntryFile] = useState<string>("index.html");
 
-  const [appName, setAppName] = useState<string>("Aplikasi Web Saya");
-  const [packageId, setPackageId] = useState<string>("id.web.fiitools.aplikasiwebsaya");
+  // Android Config
+  const [appName, setAppName] = useState<string>("FiiDownloaders");
+  const [packageId, setPackageId] = useState<string>("id.web.fiitools.fiidownloaders");
   const [packageTouched, setPackageTouched] = useState<boolean>(false);
   const [versionName, setVersionName] = useState<string>("1.0.0");
   const [versionCode, setVersionCode] = useState<number>(1);
-  const [buildType, setBuildType] = useState<BuildType>("debug");
+  const [buildType, setBuildType] = useState<BuildType>("release");
   const [createRelease, setCreateRelease] = useState<boolean>(false);
 
   const [iconFile, setIconFile] = useState<File | null>(null);
@@ -82,7 +160,7 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({ onBuildCreated }) =>
     camera: false,
     location: false,
     microphone: false,
-    storage: false,
+    storage: true,
   });
 
   const [submitting, setSubmitting] = useState<boolean>(false);
@@ -90,7 +168,93 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({ onBuildCreated }) =>
   const [progressPct, setProgressPct] = useState<number>(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Render live icon preview (either uploaded image or default canvas badge)
+  const authHeaders = useCallback((): Record<string, string> => {
+    const base = saasAuthHeaders ? saasAuthHeaders() : {};
+    const h: Record<string, string> = { ...base };
+    if (ghSessionToken) {
+      h.Authorization = `Bearer ${ghSessionToken}`;
+    }
+    return h;
+  }, [ghSessionToken, saasAuthHeaders]);
+
+  const loadGitHubRepos = useCallback(
+    async (tokenOverride?: string | null) => {
+      setGhLoadingRepos(true);
+      try {
+        const base = saasAuthHeaders ? saasAuthHeaders() : {};
+        const headers: Record<string, string> = { ...base };
+        const tok = tokenOverride !== undefined ? tokenOverride : ghSessionToken;
+        if (tok) headers.Authorization = `Bearer ${tok}`;
+        const res = await fetch("/api/github/repos", { headers });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "Gagal memuat daftar repository GitHub.");
+        }
+        setGhRepos(Array.isArray(data.repos) ? (data.repos as GitHubRepo[]) : []);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : "Gagal memuat repository GitHub.");
+      } finally {
+        setGhLoadingRepos(false);
+      }
+    },
+    [ghSessionToken, saasAuthHeaders]
+  );
+
+  // Check existing cookie session or unified SaaS GitHub connection
+  useEffect(() => {
+    const hdrs = saasAuthHeaders ? saasAuthHeaders() : {};
+    fetch("/api/github/session", { headers: hdrs })
+      .then((r) => r.json())
+      .then((data: { connected?: boolean; user?: GitHubUser | null }) => {
+        if (data.connected && data.user) {
+          setGhUser(data.user);
+          loadGitHubRepos(null);
+        }
+      })
+      .catch(() => {});
+
+    fetch("/api/auth/github/url")
+      .then((r) => r.json())
+      .then((data: { configured?: boolean; callbackUrl?: string }) => {
+        if (typeof data.callbackUrl === "string") {
+          setGhOAuthNotice({
+            configured: Boolean(data.configured),
+            callbackUrl: data.callbackUrl,
+          });
+        }
+      })
+      .catch(() => {});
+  }, [loadGitHubRepos, saasAuthHeaders, saasUser?.githubConnected]);
+
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      const origin = event.origin || "";
+      const allowedOrigin =
+        origin.endsWith(".run.app") ||
+        origin.includes("localhost") ||
+        origin.includes("fiitols.web.id") ||
+        origin.includes("fiitools.web.id") ||
+        origin === window.location.origin;
+
+      if (!allowedOrigin) return;
+
+      if (event.data?.type === "GITHUB_OAUTH_SUCCESS") {
+        const token = typeof event.data.sessionToken === "string" ? event.data.sessionToken : null;
+        const user = event.data.user as GitHubUser | undefined;
+        setErrorMsg(null);
+        setGhSessionToken(token);
+        if (user) setGhUser(user);
+        loadGitHubRepos(token);
+      } else if (event.data?.type === "GITHUB_OAUTH_ERROR") {
+        setErrorMsg(event.data.error || "Otorisasi GitHub gagal.");
+      }
+    };
+
+    window.addEventListener("message", handleMessage);
+    return () => window.removeEventListener("message", handleMessage);
+  }, [loadGitHubRepos]);
+
+  // Icon preview generator
   useEffect(() => {
     let active = true;
     let objectUrl: string | null = null;
@@ -117,11 +281,207 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({ onBuildCreated }) =>
   const appNameError = useMemo(() => validateAppName(appName), [appName]);
   const packageIdError = useMemo(() => validatePackageId(packageId), [packageId]);
   const versionNameError = useMemo(() => validateVersionName(versionName), [versionName]);
+  const websiteUrlError = useMemo(
+    () => (sourceMode === "url" ? validateWebsiteUrl(websiteUrl) : null),
+    [sourceMode, websiteUrl]
+  );
 
   const handleAppNameChange = (value: string) => {
     setAppName(value);
     if (!packageTouched) {
       setPackageId(suggestPackageId(value));
+    }
+  };
+
+  const handleWebsiteUrlChange = (val: string) => {
+    setWebsiteUrl(val);
+    try {
+      const parsed = new URL(val.trim());
+      const hostParts = parsed.hostname.replace(/^www\./, "").split(".");
+      if (hostParts[0] && hostParts[0].length >= 2) {
+        const cleanLabel = hostParts[0].replace(/[^a-zA-Z0-9]+/g, " ").trim();
+        if (!packageTouched && cleanLabel) {
+          setAppName(cleanLabel);
+          setPackageId(suggestPackageId(cleanLabel));
+        }
+      }
+    } catch {
+      // ignore partial typing
+    }
+  };
+
+  const handleConnectGitHub = async () => {
+    setErrorMsg(null);
+    try {
+      const res = await fetch("/api/auth/github/url");
+      const data = (await res.json()) as {
+        configured?: boolean;
+        url?: string | null;
+        callbackUrl?: string;
+      };
+      if (data.callbackUrl) {
+        setGhOAuthNotice({
+          configured: Boolean(data.configured),
+          callbackUrl: data.callbackUrl,
+        });
+      }
+      if (!data.configured || !data.url) {
+        setErrorMsg(
+          `GitHub OAuth App belum disetel di environment (GITHUB_OAUTH_CLIENT_ID & GITHUB_OAUTH_CLIENT_SECRET). Anda tetap dapat menggunakan URL repository publik GitHub di bawah.`
+        );
+        return;
+      }
+
+      const authWin = window.open(
+        data.url,
+        "fiitools_github_oauth",
+        "width=640,height=740"
+      );
+      if (!authWin) {
+        setErrorMsg("Popup browser diblokir. Izinkan popup untuk menghubungkan akun GitHub.");
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Gagal memulai OAuth GitHub.");
+    }
+  };
+
+  const handleDisconnectGitHub = async () => {
+    await fetch("/api/github/logout", { method: "POST" }).catch(() => {});
+    setGhSessionToken(null);
+    setGhUser(null);
+    setGhRepos([]);
+    setGhSelectedRepo(null);
+    setGhBranches([]);
+    setGhFolders([{ path: "", hasIndexHtml: false, hasPackageJson: false }]);
+    setGhTargetSubfolder("");
+  };
+
+  const loadGitHubFolders = useCallback(
+    async (owner: string, repo: string, branch: string, isPublic = false) => {
+      setGhLoadingFolders(true);
+      try {
+        const res = await fetch(
+          `/api/github/folders?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}&branch=${encodeURIComponent(branch)}`,
+          { headers: authHeaders() }
+        );
+        const data = await res.json();
+        if (res.ok && Array.isArray(data.folders)) {
+          const list = data.folders as GitHubFolderOption[];
+          if (isPublic) {
+            setGhPublicFolders(list);
+          } else {
+            setGhFolders(list.length > 0 ? list : [{ path: "", hasIndexHtml: false, hasPackageJson: false }]);
+          }
+          setGhTargetSubfolder("");
+        }
+      } catch {
+        // Fallback to root folder
+      } finally {
+        setGhLoadingFolders(false);
+      }
+    },
+    [authHeaders]
+  );
+
+  const handleSelectGitHubRepo = async (repo: GitHubRepo) => {
+    const defaultBranch = repo.default_branch || "main";
+    setGhSelectedRepo(repo);
+    setGhBranch(defaultBranch);
+    setGhBranches([defaultBranch]);
+    setGhTargetSubfolder("");
+    setErrorMsg(null);
+
+    try {
+      const res = await fetch(
+        `/api/github/branches?owner=${encodeURIComponent(repo.owner)}&repo=${encodeURIComponent(repo.name)}`,
+        { headers: authHeaders() }
+      );
+      const data = await res.json();
+      if (res.ok && Array.isArray(data.branches) && data.branches.length > 0) {
+        setGhBranches(data.branches as string[]);
+      }
+    } catch {
+      // fallback to default branch
+    }
+
+    loadGitHubFolders(repo.owner, repo.name, defaultBranch, false);
+  };
+
+  const handleSubfolderSelectionChange = async (nextFolder: string) => {
+    setGhTargetSubfolder(nextFolder);
+    if (websiteZipFile && sourceMode === "github") {
+      setAnalyzingZip(true);
+      try {
+        const analysis = await analyzeWebsiteZip(websiteZipFile, nextFolder);
+        setZipAnalysis(analysis);
+        if (analysis.entryFile) {
+          setEntryFile(analysis.entryFile);
+        }
+      } finally {
+        setAnalyzingZip(false);
+      }
+    }
+  };
+
+  const fetchAndInspectRepoArchive = async (
+    owner: string,
+    repo: string,
+    branch: string,
+    subfolderOverride?: string,
+    isPublic = false
+  ) => {
+    setErrorMsg(null);
+    setGhFetchingArchive(true);
+    setAnalyzingZip(true);
+    setZipAnalysis(null);
+    const activeFolder = subfolderOverride !== undefined ? subfolderOverride : ghTargetSubfolder;
+    try {
+      if (isPublic && ghPublicFolders.length === 0) {
+        await loadGitHubFolders(owner, repo, branch, true);
+      }
+
+      const res = await fetch("/api/github/fetch-zip", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...authHeaders(),
+        },
+        body: JSON.stringify({ owner, repo, branch }),
+      });
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || `Gagal mengambil arsip repository (${res.status}).`);
+      }
+
+      const blob = await res.blob();
+      const file = new File([blob], `${repo}-${branch}.zip`, {
+        type: "application/zip",
+        lastModified: Date.now(),
+      });
+      setWebsiteZipFile(file);
+
+      const analysis = await analyzeWebsiteZip(file, activeFolder);
+      setZipAnalysis(analysis);
+      if (analysis.entryFile) {
+        setEntryFile(analysis.entryFile);
+      }
+
+      const cleanSourceName = activeFolder
+        ? activeFolder.split("/").pop() || repo
+        : repo;
+      const cleanTitle = cleanSourceName.replace(/[_-]+/g, " ").trim().slice(0, 40);
+      if (cleanTitle.length >= 2) {
+        setAppName(cleanTitle);
+        if (!packageTouched) {
+          setPackageId(suggestPackageId(cleanTitle));
+        }
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Gagal memuat repository GitHub.");
+    } finally {
+      setGhFetchingArchive(false);
+      setAnalyzingZip(false);
     }
   };
 
@@ -140,14 +500,12 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({ onBuildCreated }) =>
     const content = await file.text();
     setHtmlCode(content);
     setHtmlFileName(file.name);
-    if (appName === "Aplikasi Web Saya") {
-      const base = file.name.replace(/\.(html?|HTML?)$/, "").replace(/[_-]+/g, " ").trim();
-      if (base.length >= 2) {
-        const titleCase = base.slice(0, 40);
-        setAppName(titleCase);
-        if (!packageTouched) {
-          setPackageId(suggestPackageId(titleCase));
-        }
+    const base = file.name.replace(/\.(html?|HTML?)$/, "").replace(/[_-]+/g, " ").trim();
+    if (base.length >= 2) {
+      const titleCase = base.slice(0, 40);
+      setAppName(titleCase);
+      if (!packageTouched) {
+        setPackageId(suggestPackageId(titleCase));
       }
     }
   };
@@ -174,14 +532,12 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({ onBuildCreated }) =>
       if (result.entryFile) {
         setEntryFile(result.entryFile);
       }
-      if (appName === "Aplikasi Web Saya") {
-        const base = file.name.replace(/\.zip$/i, "").replace(/[_-]+/g, " ").trim();
-        if (base.length >= 2) {
-          const suggestedName = base.slice(0, 40);
-          setAppName(suggestedName);
-          if (!packageTouched) {
-            setPackageId(suggestPackageId(suggestedName));
-          }
+      const base = file.name.replace(/\.zip$/i, "").replace(/[_-]+/g, " ").trim();
+      if (base.length >= 2) {
+        const suggestedName = base.slice(0, 40);
+        setAppName(suggestedName);
+        if (!packageTouched) {
+          setPackageId(suggestPackageId(suggestedName));
         }
       }
     } finally {
@@ -203,8 +559,21 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({ onBuildCreated }) =>
     setIconFile(file);
   };
 
+  const filteredRepos = useMemo(() => {
+    const q = ghSearch.trim().toLowerCase();
+    if (!q) return ghRepos;
+    return ghRepos.filter(
+      (r) =>
+        r.full_name.toLowerCase().includes(q) ||
+        (r.description || "").toLowerCase().includes(q) ||
+        (r.language || "").toLowerCase().includes(q)
+    );
+  }, [ghRepos, ghSearch]);
+
   const sourceReady =
-    sourceMode === "html"
+    sourceMode === "url"
+      ? !websiteUrlError
+      : sourceMode === "html"
       ? htmlCode.trim().length > 0
       : Boolean(websiteZipFile && !analyzingZip && zipAnalysis?.valid);
 
@@ -219,25 +588,18 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({ onBuildCreated }) =>
     e.preventDefault();
     setErrorMsg(null);
 
-    if (appNameError) {
-      setErrorMsg(appNameError);
-      return;
-    }
-    if (packageIdError) {
-      setErrorMsg(packageIdError);
-      return;
-    }
-    if (versionNameError) {
-      setErrorMsg(versionNameError);
-      return;
-    }
+    if (appNameError) return setErrorMsg(appNameError);
+    if (packageIdError) return setErrorMsg(packageIdError);
+    if (versionNameError) return setErrorMsg(versionNameError);
+    if (sourceMode === "url" && websiteUrlError) return setErrorMsg(websiteUrlError);
     if (!sourceReady) {
-      setErrorMsg(
+      return setErrorMsg(
         sourceMode === "html"
           ? "Masukkan kode HTML atau unggah file .html terlebih dahulu."
-          : zipAnalysis?.error || "Unggah arsip website .zip yang memuat index.html terlebih dahulu."
+          : sourceMode === "github"
+          ? "Pilih repository GitHub dan klik 'Muat & Analisis Repository' terlebih dahulu."
+          : zipAnalysis?.error || "Unggah arsip website .zip yang valid terlebih dahulu."
       );
-      return;
     }
 
     try {
@@ -248,8 +610,10 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({ onBuildCreated }) =>
       const synthesized = await generateWebToApkArchive(
         {
           sourceMode,
+          websiteUrl,
           htmlCode,
           websiteZipFile,
+          targetSubfolder: sourceMode === "github" ? ghTargetSubfolder : undefined,
           entryFile,
           appName,
           packageId,
@@ -268,9 +632,7 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({ onBuildCreated }) =>
       setProgressPct(25);
       const inputFilePath = await uploadProjectArchive(
         synthesized.file,
-        (uploadPct) => {
-          setProgressPct(25 + Math.round(uploadPct * 0.65));
-        },
+        (uploadPct) => setProgressPct(25 + Math.round(uploadPct * 0.65)),
         (stage) => setStageText(stage)
       );
 
@@ -279,13 +641,17 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({ onBuildCreated }) =>
 
       const triggerRes = await fetch("/api/builds/trigger", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...authHeaders(),
+        },
         body: JSON.stringify({
           project_name: synthesized.ciProjectName,
           version_name: versionName.trim(),
           build_type: buildType,
           input_file_path: inputFilePath,
           create_release: createRelease,
+          source_type: sourceMode,
         }),
       });
       const triggerData = await triggerRes.json();
@@ -303,96 +669,597 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({ onBuildCreated }) =>
     }
   };
 
+  const renderZipAnalysisCard = () => {
+    if (analyzingZip) {
+      return (
+        <div className="mt-4 flex items-center gap-2.5 rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] p-4 text-xs font-medium text-[#111216]">
+          <Loader2 className="h-4 w-4 animate-spin text-[#b91c1c]" aria-hidden="true" />
+          <span>Memindai struktur arsip, mendeteksi framework &amp; memeriksa keamanan Zip-Slip...</span>
+        </div>
+      );
+    }
+
+    if (!zipAnalysis) return null;
+
+    return (
+      <div className="mt-4 space-y-3">
+        {!zipAnalysis.valid && zipAnalysis.error && (
+          <div className="flex items-start gap-2.5 rounded-2xl border border-red-200 bg-red-50 p-4 text-xs font-medium text-[#dc2626]">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{zipAnalysis.error}</span>
+          </div>
+        )}
+
+        {zipAnalysis.warnings.map((warn, idx) => (
+          <div
+            key={idx}
+            className="flex items-start gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-xs font-medium text-amber-900"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+            <span>{warn}</span>
+          </div>
+        ))}
+
+        {zipAnalysis.valid && (
+          <div className="space-y-4 rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#16a34a]">
+                <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                <span>{zipAnalysis.frameworkHint}</span>
+              </div>
+              {zipAnalysis.strippedRootFolder && (
+                <span className="font-mono-tabular rounded-lg border border-[#e2e4ea] bg-white px-2.5 py-1 text-[11px] font-medium text-[#111216]">
+                  Auto-unwrap: {zipAnalysis.strippedRootFolder}/
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+              <div className="rounded-xl border border-[#e2e4ea] bg-white p-3">
+                <span className="text-[11px] text-[#5a606e]">Total Berkas</span>
+                <p className="font-mono-tabular mt-1 text-base font-bold text-[#111216]">
+                  {zipAnalysis.totalFiles}
+                </p>
+              </div>
+              <div className="rounded-xl border border-[#e2e4ea] bg-white p-3">
+                <span className="text-[11px] text-[#5a606e]">Halaman HTML</span>
+                <p className="font-mono-tabular mt-1 text-base font-bold text-[#111216]">
+                  {zipAnalysis.breakdown.html}
+                </p>
+              </div>
+              <div className="rounded-xl border border-[#e2e4ea] bg-white p-3">
+                <span className="text-[11px] text-[#5a606e]">CSS / JS</span>
+                <p className="font-mono-tabular mt-1 text-base font-bold text-[#111216]">
+                  {zipAnalysis.breakdown.css + zipAnalysis.breakdown.js}
+                </p>
+              </div>
+              <div className="rounded-xl border border-[#e2e4ea] bg-white p-3">
+                <span className="text-[11px] text-[#5a606e]">Media &amp; Font</span>
+                <p className="font-mono-tabular mt-1 text-base font-bold text-[#111216]">
+                  {zipAnalysis.breakdown.media}
+                </p>
+              </div>
+            </div>
+
+            {zipAnalysis.projectKind === "static" && zipAnalysis.htmlCandidates.length > 0 && (
+              <div>
+                <label
+                  htmlFor="web2apk-entry-select"
+                  className="block text-xs font-semibold text-[#111216]"
+                >
+                  Halaman Awal (Entry Point)
+                </label>
+                <select
+                  id="web2apk-entry-select"
+                  value={entryFile}
+                  onChange={(e) => setEntryFile(e.target.value)}
+                  className="font-mono-tabular mt-1.5 w-full rounded-xl border border-[#e2e4ea] bg-white px-3 py-2 text-xs text-[#111216] focus:border-[#b91c1c] focus:outline-none"
+                >
+                  {zipAnalysis.htmlCandidates.map((cand) => (
+                    <option key={cand} value={cand}>
+                      {cand}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div>
+              <div className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-[#111216]">
+                <FolderOpen className="h-3.5 w-3.5 text-[#5a606e]" aria-hidden="true" />
+                <span>Pratinjau Isi Proyek ({zipAnalysis.samplePaths.length} teratas)</span>
+              </div>
+              <div className="font-mono-tabular max-h-44 overflow-auto rounded-xl border border-[#e2e4ea] bg-white p-3 text-[11px] leading-relaxed text-[#5a606e]">
+                {zipAnalysis.samplePaths.map((p) => (
+                  <div key={p} className="truncate">
+                    {zipAnalysis.projectKind === "node-web" ? `/web_source/${p}` : `/assets/www/${p}`}
+                  </div>
+                ))}
+                {zipAnalysis.totalFiles > zipAnalysis.samplePaths.length && (
+                  <div className="mt-1 text-[#111216]">
+                    ... +{zipAnalysis.totalFiles - zipAnalysis.samplePaths.length} berkas lainnya
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-      {/* Top Overview & 2-Option Selector */}
+      {/* Top Overview & 4-Option Source Switcher */}
       <section className="bento-card p-6 lg:col-span-12">
-        <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
-          <div className="max-w-2xl">
-            <p className="text-xs font-medium text-[#5a606e]">
-              WebViewAssetLoader HTTPS · Gradle 8.11.1 + Kotlin 2.0 · Compile SDK 35
-            </p>
-            <h1 className="font-display mt-2 text-2xl font-bold tracking-tight text-[#111216] sm:text-3xl">
-              Konversi Website menjadi Android .APK
-            </h1>
-            <p className="mt-2 text-sm leading-relaxed text-[#5a606e]">
-              Pilih sumber kode HTML atau bundel statis <span className="font-mono-tabular">.zip</span>,
-              atur identitas serta izin Android secara lengkap, lalu kompilasi langsung menjadi file
-              <span className="font-mono-tabular"> .apk</span> siap unduh atau pasang via USB.
-            </p>
+        <div className="flex flex-col gap-5">
+          <div className="flex flex-wrap items-end justify-between gap-4">
+            <div className="max-w-2xl">
+              <p className="text-xs font-medium text-[#5a606e]">
+                Live WebView Engine · Auto-Build Node 22 + Vite/React · Strict MIME AssetLoader · DownloadManager
+              </p>
+              <h1 className="font-display mt-2 text-2xl font-bold tracking-tight text-[#111216] sm:text-3xl">
+                Konversi Website menjadi Android .APK
+              </h1>
+              <p className="mt-2 text-sm leading-relaxed text-[#5a606e]">
+                Pilih sumber website Anda: <strong>URL Website Live</strong> (untuk web full-stack seperti{" "}
+                <span className="font-mono-tabular">fiidownloaders.my.id</span> agar semua API &amp; menu berjalan
+                100%), <strong>Hubungkan GitHub</strong>, <strong>HTML</strong>, atau <strong>FILE.ZIP</strong>.
+              </p>
+            </div>
           </div>
 
-          {/* 2-Option Source Switcher */}
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:w-[480px] shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setSourceMode("html");
-                setErrorMsg(null);
-              }}
-              className={`flex items-start gap-3 rounded-2xl border p-4 text-left transition-colors ${
-                sourceMode === "html"
-                  ? "border-[#b91c1c] bg-red-50/40"
-                  : "border-[#e2e4ea] bg-[#f8f9fb] hover:border-[#cfd4de]"
-              }`}
-            >
-              <div
-                className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                  sourceMode === "html"
-                    ? "bg-[#b91c1c] text-white"
-                    : "border border-[#e2e4ea] bg-white text-[#111216]"
-                }`}
-              >
-                <FileCode2 className="h-4 w-4" aria-hidden="true" />
-              </div>
-              <div className="min-w-0">
-                <span className="block text-xs font-bold text-[#111216]">1. Mode HTML</span>
-                <span className="mt-0.5 block text-[11px] leading-snug text-[#5a606e]">
-                  Editor kode langsung &amp; unggah file <span className="font-mono-tabular">.html</span>
-                </span>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setSourceMode("zip");
-                setErrorMsg(null);
-              }}
-              className={`flex items-start gap-3 rounded-2xl border p-4 text-left transition-colors ${
-                sourceMode === "zip"
-                  ? "border-[#b91c1c] bg-red-50/40"
-                  : "border-[#e2e4ea] bg-[#f8f9fb] hover:border-[#cfd4de]"
-              }`}
-            >
-              <div
-                className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                  sourceMode === "zip"
-                    ? "bg-[#b91c1c] text-white"
-                    : "border border-[#e2e4ea] bg-white text-[#111216]"
-                }`}
-              >
-                <FileArchive className="h-4 w-4" aria-hidden="true" />
-              </div>
-              <div className="min-w-0">
-                <span className="block text-xs font-bold text-[#111216]">2. Mode FILE.ZIP</span>
-                <span className="mt-0.5 block text-[11px] leading-snug text-[#5a606e]">
-                  Bundel website (<span className="font-mono-tabular">index.html</span>, CSS, JS, aset)
-                </span>
-              </div>
-            </button>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
+            {(
+              [
+                {
+                  id: "url",
+                  title: "1. URL Website Live",
+                  desc: "Tampilan & API 100% live dari domain online",
+                  icon: Globe,
+                },
+                {
+                  id: "github",
+                  title: "2. Hubungkan GitHub",
+                  desc: "Baca repository akun GitHub Anda langsung",
+                  icon: FolderGit2,
+                },
+                {
+                  id: "html",
+                  title: "3. Mode HTML",
+                  desc: "Editor kode langsung & unggah file .html",
+                  icon: FileCode2,
+                },
+                {
+                  id: "zip",
+                  title: "4. Mode FILE.ZIP",
+                  desc: "Bundel statis atau proyek Vite / React .zip",
+                  icon: FileArchive,
+                },
+              ] as const
+            ).map((opt) => {
+              const Icon = opt.icon;
+              const active = sourceMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setSourceMode(opt.id);
+                    setErrorMsg(null);
+                  }}
+                  className={`flex items-start gap-3 rounded-2xl border p-3.5 text-left transition-colors ${
+                    active
+                      ? "border-[#b91c1c] bg-red-50/40"
+                      : "border-[#e2e4ea] bg-[#f8f9fb] hover:border-[#cfd4de]"
+                  }`}
+                >
+                  <div
+                    className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                      active
+                        ? "bg-[#b91c1c] text-white"
+                        : "border border-[#e2e4ea] bg-white text-[#111216]"
+                    }`}
+                  >
+                    <Icon className="h-4 w-4" aria-hidden="true" />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="block text-xs font-bold text-[#111216]">{opt.title}</span>
+                    <span className="mt-0.5 block text-[11px] leading-snug text-[#5a606e]">
+                      {opt.desc}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </div>
       </section>
 
-      {/* Left Column: Source Input Workspace (HTML or ZIP) */}
+      {/* Left Column: Active Source Workspace */}
       <section className="bento-card flex flex-col p-6 lg:col-span-7">
-        {sourceMode === "html" ? (
+        {sourceMode === "url" && (
+          <>
+            <div>
+              <h2 className="font-display text-lg font-bold text-[#111216]">
+                Opsi 1: URL Website Live (Rekomendasi Full-Stack)
+              </h2>
+              <p className="mt-0.5 text-xs text-[#5a606e]">
+                Membungkus website aktif Anda ke APK Android native lengkap dengan Hardware Acceleration,
+                Cookie Session, DownloadManager + Blob Bridge, Intent WhatsApp/Email, dan Pull-to-Refresh.
+              </p>
+            </div>
+
+            <div className="mt-5 space-y-4">
+              <div>
+                <label htmlFor="web2apk-live-url" className="block text-xs font-semibold text-[#111216]">
+                  Alamat URL Website
+                </label>
+                <div className="mt-1.5 flex flex-wrap gap-2">
+                  <input
+                    id="web2apk-live-url"
+                    type="url"
+                    required
+                    value={websiteUrl}
+                    onChange={(e) => handleWebsiteUrlChange(e.target.value)}
+                    placeholder="https://fiidownloaders.my.id"
+                    className="font-mono-tabular min-w-[220px] flex-1 rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] px-3.5 py-2.5 text-sm text-[#111216] focus:border-[#b91c1c] focus:bg-white focus:outline-none"
+                  />
+                </div>
+                {websiteUrlError ? (
+                  <p className="mt-1.5 text-xs font-medium text-[#dc2626]">{websiteUrlError}</p>
+                ) : (
+                  <p className="mt-1.5 text-xs text-[#16a34a]">
+                    URL valid &amp; siap dibungkus menjadi aplikasi Android dengan navigasi penuh.
+                  </p>
+                )}
+              </div>
+
+              <div className="rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] p-4 space-y-2.5">
+                <p className="text-xs font-semibold text-[#111216]">
+                  Kenapa Mode URL Live mencegah Layar Putih pada web seperti FiiDownloaders?
+                </p>
+                <ul className="list-disc space-y-1.5 pl-4 text-xs leading-relaxed text-[#5a606e]">
+                  <li>Seluruh backend API (pencarian, deteksi link, progres unduhan real-time) langsung tersambung ke server produksi Anda.</li>
+                  <li>File hasil unduhan langsung masuk ke folder <span className="font-mono-tabular">Downloads</span> HP via Android DownloadManager &amp; JavaScript Blob Bridge.</li>
+                  <li>Tautan eksternal seperti WhatsApp Chat, Gmail, dan Report Bug otomatis membuka aplikasi native Android terkait.</li>
+                  <li>Jika jaringan pengguna terputus, tampil kartu pemulihan dengan tombol <strong>Muat Ulang Halaman</strong> (bukan layar putih kosong).</li>
+                </ul>
+              </div>
+            </div>
+          </>
+        )}
+
+        {sourceMode === "github" && (
           <>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="font-display text-lg font-bold text-[#111216]">
-                  Opsi 1: Editor HTML &amp; Unggah Berkas
+                  Opsi 2: Ambil Proyek Langsung dari GitHub
+                </h2>
+                <p className="mt-0.5 text-xs text-[#5a606e]">
+                  Hubungkan akun GitHub untuk membaca repository (public &amp; private) atau muat URL repo publik.
+                </p>
+              </div>
+              {ghUser ? (
+                <div className="flex items-center gap-2.5">
+                  <div className="flex items-center gap-2 rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] px-3 py-1.5">
+                    {ghUser.avatar_url && (
+                      <img
+                        src={ghUser.avatar_url}
+                        alt={ghUser.login}
+                        className="h-5 w-5 rounded-full object-cover"
+                      />
+                    )}
+                    <span className="text-xs font-semibold text-[#111216]">@{ghUser.login}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleDisconnectGitHub}
+                    className="bento-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold"
+                  >
+                    <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Putus</span>
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleConnectGitHub}
+                  className="bento-btn-primary inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold whitespace-nowrap"
+                >
+                  <FolderGit2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Hubungkan Akun GitHub</span>
+                </button>
+              )}
+            </div>
+
+            {ghOAuthNotice && !ghOAuthNotice.configured && !ghUser && (
+              <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
+                <p className="font-semibold">Konfigurasi OAuth GitHub App diperlukan untuk akses repo Private:</p>
+                <p className="mt-1">
+                  Setel <span className="font-mono-tabular font-semibold">GITHUB_OAUTH_CLIENT_ID</span> &amp;{" "}
+                  <span className="font-mono-tabular font-semibold">GITHUB_OAUTH_CLIENT_SECRET</span> dengan Callback URL:
+                </p>
+                <code className="font-mono-tabular mt-1.5 block break-all rounded-lg bg-white px-2.5 py-1.5 text-[11px] text-[#111216] border border-amber-200">
+                  {ghOAuthNotice.callbackUrl}
+                </code>
+              </div>
+            )}
+
+            {ghUser && (
+              <div className="mt-4 space-y-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative flex-1 min-w-[200px]">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#5a606e]" />
+                    <input
+                      type="text"
+                      value={ghSearch}
+                      onChange={(e) => setGhSearch(e.target.value)}
+                      placeholder="Cari repository Anda..."
+                      className="w-full rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] py-2 pl-8 pr-3 text-xs text-[#111216] focus:border-[#b91c1c] focus:bg-white focus:outline-none"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => loadGitHubRepos()}
+                    disabled={ghLoadingRepos}
+                    className="bento-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${ghLoadingRepos ? "animate-spin" : ""}`} />
+                    <span>Muat Ulang</span>
+                  </button>
+                </div>
+
+                <div className="max-h-60 divide-y divide-[#e2e4ea] overflow-auto rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb]">
+                  {ghLoadingRepos ? (
+                    <div className="p-6 text-center text-xs text-[#5a606e]">
+                      Memuat daftar repository dari akun @{ghUser.login}...
+                    </div>
+                  ) : filteredRepos.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-[#5a606e]">
+                      Tidak ada repository yang sesuai pencarian.
+                    </div>
+                  ) : (
+                    filteredRepos.map((repo) => {
+                      const active = ghSelectedRepo?.id === repo.id;
+                      return (
+                        <button
+                          key={repo.id}
+                          type="button"
+                          onClick={() => handleSelectGitHubRepo(repo)}
+                          className={`flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors ${
+                            active ? "bg-red-50/60" : "hover:bg-white"
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="truncate text-xs font-bold text-[#111216]">
+                                {repo.full_name}
+                              </span>
+                              {repo.private && (
+                                <span className="inline-flex items-center gap-1 rounded border border-[#e2e4ea] bg-white px-1.5 py-0.5 text-[10px] font-semibold text-[#5a606e]">
+                                  <Lock className="h-2.5 w-2.5" />
+                                  Private
+                                </span>
+                              )}
+                            </div>
+                            {repo.description && (
+                              <p className="mt-0.5 truncate text-[11px] text-[#5a606e]">
+                                {repo.description}
+                              </p>
+                            )}
+                          </div>
+                          <div className="shrink-0 text-right">
+                            <span className="font-mono-tabular block text-[11px] font-medium text-[#111216]">
+                              {repo.language || "Web"}
+                            </span>
+                            <span className="font-mono-tabular block text-[10px] text-[#5a606e]">
+                              {repo.default_branch}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+
+                {ghSelectedRepo && (
+                  <div className="grid grid-cols-1 gap-3 rounded-2xl border border-[#e2e4ea] bg-white p-3.5 sm:grid-cols-12 sm:items-end">
+                    <div className="sm:col-span-4">
+                      <label htmlFor="gh-branch-select" className="flex items-center gap-1.5 text-xs font-semibold text-[#111216]">
+                        <GitBranch className="h-3.5 w-3.5 text-[#b91c1c]" />
+                        <span>Branch ({ghSelectedRepo.name})</span>
+                      </label>
+                      <select
+                        id="gh-branch-select"
+                        value={ghBranch}
+                        onChange={(e) => {
+                          const nextBranch = e.target.value;
+                          setGhBranch(nextBranch);
+                          loadGitHubFolders(
+                            ghSelectedRepo.owner,
+                            ghSelectedRepo.name,
+                            nextBranch,
+                            false
+                          );
+                        }}
+                        className="font-mono-tabular mt-1.5 w-full rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] px-3 py-2 text-xs text-[#111216]"
+                      >
+                        {ghBranches.map((br) => (
+                          <option key={br} value={br}>
+                            {br}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="sm:col-span-4">
+                      <label htmlFor="gh-folder-select" className="flex items-center gap-1.5 text-xs font-semibold text-[#111216]">
+                        <FolderOpen className="h-3.5 w-3.5 text-[#b91c1c]" />
+                        <span>Folder Target {ghLoadingFolders ? "(memindai...)" : ""}</span>
+                      </label>
+                      <select
+                        id="gh-folder-select"
+                        value={ghTargetSubfolder}
+                        onChange={(e) => handleSubfolderSelectionChange(e.target.value)}
+                        className="font-mono-tabular mt-1.5 w-full rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] px-3 py-2 text-xs text-[#111216]"
+                      >
+                        {ghFolders.map((folder) => {
+                          const hints = [
+                            folder.hasPackageJson ? "package.json" : "",
+                            folder.hasIndexHtml ? "index.html" : "",
+                          ]
+                            .filter(Boolean)
+                            .join(", ");
+                          const label = folder.path === "" ? "/ (Root Repo)" : `/${folder.path}`;
+                          return (
+                            <option key={folder.path || "__root__"} value={folder.path}>
+                              {hints ? `${label} (${hints})` : label}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
+
+                    <div className="sm:col-span-4">
+                      <button
+                        type="button"
+                        disabled={ghFetchingArchive}
+                        onClick={() =>
+                          fetchAndInspectRepoArchive(
+                            ghSelectedRepo.owner,
+                            ghSelectedRepo.name,
+                            ghBranch,
+                            ghTargetSubfolder,
+                            false
+                          )
+                        }
+                        className="bento-btn-primary inline-flex w-full items-center justify-center gap-2 px-4 py-2 text-xs font-semibold whitespace-nowrap disabled:opacity-50"
+                      >
+                        {ghFetchingArchive ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <FolderOpen className="h-3.5 w-3.5" />
+                        )}
+                        <span>Muat &amp; Analisis</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Always-available Public Repo URL Loader */}
+            <div className="mt-4 rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] p-4">
+              <p className="text-xs font-semibold text-[#111216]">
+                Atau Muat Langsung dari URL Repository Publik GitHub
+              </p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <input
+                  type="text"
+                  value={ghPublicUrlInput}
+                  onChange={(e) => setGhPublicUrlInput(e.target.value)}
+                  placeholder="https://github.com/username/nama-repo"
+                  className="font-mono-tabular min-w-[210px] flex-1 rounded-xl border border-[#e2e4ea] bg-white px-3 py-2 text-xs text-[#111216] focus:border-[#b91c1c] focus:outline-none"
+                />
+                <input
+                  type="text"
+                  value={ghPublicBranch}
+                  onChange={(e) => setGhPublicBranch(e.target.value)}
+                  placeholder="main"
+                  aria-label="Branch"
+                  className="font-mono-tabular w-24 rounded-xl border border-[#e2e4ea] bg-white px-3 py-2 text-xs text-[#111216] focus:border-[#b91c1c] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={ghLoadingFolders}
+                  onClick={() => {
+                    const parsed = parseGitHubRepoUrl(ghPublicUrlInput);
+                    if (!parsed) {
+                      setErrorMsg("Format repo tidak valid. Contoh: https://github.com/user/repo");
+                      return;
+                    }
+                    setErrorMsg(null);
+                    loadGitHubFolders(
+                      parsed.owner,
+                      parsed.repo,
+                      ghPublicBranch.trim() || "main",
+                      true
+                    );
+                  }}
+                  className="bento-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold whitespace-nowrap disabled:opacity-50"
+                >
+                  <FolderOpen className="h-3.5 w-3.5 text-[#5a606e]" />
+                  <span>Cek Folder</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={ghFetchingArchive}
+                  onClick={() => {
+                    const parsed = parseGitHubRepoUrl(ghPublicUrlInput);
+                    if (!parsed) {
+                      setErrorMsg("Format repo tidak valid. Contoh: https://github.com/user/repo");
+                      return;
+                    }
+                    fetchAndInspectRepoArchive(
+                      parsed.owner,
+                      parsed.repo,
+                      ghPublicBranch.trim() || "main",
+                      ghTargetSubfolder,
+                      true
+                    );
+                  }}
+                  className="bento-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold whitespace-nowrap disabled:opacity-50"
+                >
+                  {ghFetchingArchive ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#b91c1c]" />
+                  ) : (
+                    <FolderGit2 className="h-3.5 w-3.5 text-[#b91c1c]" />
+                  )}
+                  <span>Ambil Repo</span>
+                </button>
+              </div>
+              {ghPublicFolders.length > 0 && (
+                <div className="mt-3">
+                  <label htmlFor="gh-public-folder-select" className="block text-[11px] font-semibold text-[#111216]">
+                    Pilih Folder Proyek di Repository Publik
+                  </label>
+                  <select
+                    id="gh-public-folder-select"
+                    value={ghTargetSubfolder}
+                    onChange={(e) => handleSubfolderSelectionChange(e.target.value)}
+                    className="font-mono-tabular mt-1 w-full rounded-xl border border-[#e2e4ea] bg-white px-3 py-2 text-xs text-[#111216]"
+                  >
+                    {ghPublicFolders.map((folder) => {
+                      const hints = [
+                        folder.hasPackageJson ? "package.json" : "",
+                        folder.hasIndexHtml ? "index.html" : "",
+                      ]
+                        .filter(Boolean)
+                        .join(", ");
+                      const label = folder.path === "" ? "/ (Root Repo)" : `/${folder.path}`;
+                      return (
+                        <option key={folder.path || "__pub_root__"} value={folder.path}>
+                          {hints ? `${label} (${hints})` : label}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              )}
+            </div>
+
+            {renderZipAnalysisCard()}
+          </>
+        )}
+
+        {sourceMode === "html" && (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-lg font-bold text-[#111216]">
+                  Opsi 3: Editor HTML &amp; Unggah Berkas
                 </h2>
                 <p className="mt-0.5 text-xs text-[#5a606e]">
                   {htmlFileName
@@ -428,7 +1295,6 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({ onBuildCreated }) =>
               </div>
             </div>
 
-            {/* View Mode Controls */}
             <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-b border-[#e2e4ea] pb-3">
               <div className="inline-flex rounded-xl bg-[#f4f5f7] p-1">
                 {(
@@ -527,16 +1393,17 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({ onBuildCreated }) =>
               )}
             </div>
           </>
-        ) : (
+        )}
+
+        {sourceMode === "zip" && (
           <>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="font-display text-lg font-bold text-[#111216]">
-                  Opsi 2: Bundel Website Statis (FILE.ZIP)
+                  Opsi 4: Bundel Website atau Proyek Vite/React (FILE.ZIP)
                 </h2>
                 <p className="mt-0.5 text-xs text-[#5a606e]">
-                  Kompres folder website Anda ke <span className="font-mono-tabular">.zip</span>.
-                  Struktur folder terluar dirapikan otomatis ke <span className="font-mono-tabular">assets/www/</span>.
+                  Mendukung HTML statis maupun proyek mentah Vite/React/Astro (dikompilasi otomatis di CI agar tidak layar putih).
                 </p>
               </div>
               {websiteZipFile && (
@@ -583,8 +1450,8 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({ onBuildCreated }) =>
                 </span>
                 <span className="font-mono-tabular mt-1 text-xs text-[#5a606e]">
                   {websiteZipFile
-                    ? `${(websiteZipFile.size / (1024 * 1024)).toFixed(2)} MB · Arsip website dipilih`
-                    : "Mendukung HTML, CSS, JavaScript, ES Modules, Gambar, Font & Media (maks. 200 MB)"}
+                    ? `${(websiteZipFile.size / (1024 * 1024)).toFixed(2)} MB · Arsip dipilih`
+                    : "HTML statis, hasil build dist/, atau kode sumber Vite/React (maks. 200 MB)"}
                 </span>
                 <input
                   id="web2apk-zip-input"
@@ -597,129 +1464,7 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({ onBuildCreated }) =>
               </label>
             </div>
 
-            {analyzingZip && (
-              <div className="mt-4 flex items-center gap-2.5 rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] p-4 text-xs font-medium text-[#111216]">
-                <Loader2 className="h-4 w-4 animate-spin text-[#b91c1c]" aria-hidden="true" />
-                <span>Memindai struktur arsip &amp; memverifikasi keamanan Zip-Slip...</span>
-              </div>
-            )}
-
-            {zipAnalysis && !analyzingZip && (
-              <div className="mt-4 space-y-3">
-                {!zipAnalysis.valid && zipAnalysis.error && (
-                  <div className="flex items-start gap-2.5 rounded-2xl border border-red-200 bg-red-50 p-4 text-xs font-medium text-[#dc2626]">
-                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span>{zipAnalysis.error}</span>
-                  </div>
-                )}
-
-                {zipAnalysis.warnings.map((warn, idx) => (
-                  <div
-                    key={idx}
-                    className="flex items-start gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-xs font-medium text-amber-800"
-                  >
-                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span>{warn}</span>
-                  </div>
-                ))}
-
-                {zipAnalysis.valid && (
-                  <div className="rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] p-4 space-y-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 text-xs font-semibold text-[#16a34a]">
-                        <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                        <span>Bundel Website Valid &amp; Aman</span>
-                      </div>
-                      {zipAnalysis.strippedRootFolder && (
-                        <span className="font-mono-tabular rounded-lg border border-[#e2e4ea] bg-white px-2.5 py-1 text-[11px] font-medium text-[#111216]">
-                          Auto-unwrap folder: {zipAnalysis.strippedRootFolder}/
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                      <div className="rounded-xl border border-[#e2e4ea] bg-white p-3">
-                        <span className="text-[11px] text-[#5a606e]">Total Berkas</span>
-                        <p className="font-mono-tabular mt-1 text-base font-bold text-[#111216]">
-                          {zipAnalysis.totalFiles}
-                        </p>
-                      </div>
-                      <div className="rounded-xl border border-[#e2e4ea] bg-white p-3">
-                        <span className="text-[11px] text-[#5a606e]">Halaman HTML</span>
-                        <p className="font-mono-tabular mt-1 text-base font-bold text-[#111216]">
-                          {zipAnalysis.breakdown.html}
-                        </p>
-                      </div>
-                      <div className="rounded-xl border border-[#e2e4ea] bg-white p-3">
-                        <span className="text-[11px] text-[#5a606e]">CSS / JS</span>
-                        <p className="font-mono-tabular mt-1 text-base font-bold text-[#111216]">
-                          {zipAnalysis.breakdown.css + zipAnalysis.breakdown.js}
-                        </p>
-                      </div>
-                      <div className="rounded-xl border border-[#e2e4ea] bg-white p-3">
-                        <span className="text-[11px] text-[#5a606e]">Media &amp; Font</span>
-                        <p className="font-mono-tabular mt-1 text-base font-bold text-[#111216]">
-                          {zipAnalysis.breakdown.media}
-                        </p>
-                      </div>
-                    </div>
-
-                    {zipAnalysis.htmlCandidates.length > 0 && (
-                      <div>
-                        <label
-                          htmlFor="web2apk-entry-select"
-                          className="block text-xs font-semibold text-[#111216]"
-                        >
-                          Halaman Awal (Entry Point)
-                        </label>
-                        <select
-                          id="web2apk-entry-select"
-                          value={entryFile}
-                          onChange={(e) => setEntryFile(e.target.value)}
-                          className="font-mono-tabular mt-1.5 w-full rounded-xl border border-[#e2e4ea] bg-white px-3 py-2 text-xs text-[#111216] focus:border-[#b91c1c] focus:outline-none"
-                        >
-                          {zipAnalysis.htmlCandidates.map((cand) => (
-                            <option key={cand} value={cand}>
-                              {cand}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    )}
-
-                    <div>
-                      <div className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-[#111216]">
-                        <FolderOpen className="h-3.5 w-3.5 text-[#5a606e]" aria-hidden="true" />
-                        <span>Pratinjau Isi Bundel ({zipAnalysis.samplePaths.length} teratas)</span>
-                      </div>
-                      <div className="font-mono-tabular max-h-48 overflow-auto rounded-xl border border-[#e2e4ea] bg-white p-3 text-[11px] leading-relaxed text-[#5a606e]">
-                        {zipAnalysis.samplePaths.map((p) => (
-                          <div key={p} className="truncate">
-                            /assets/www/{p}
-                          </div>
-                        ))}
-                        {zipAnalysis.totalFiles > zipAnalysis.samplePaths.length && (
-                          <div className="mt-1 text-[#111216]">
-                            ... +{zipAnalysis.totalFiles - zipAnalysis.samplePaths.length} berkas lainnya
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {!websiteZipFile && (
-              <div className="mt-4 rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] p-4 text-xs leading-relaxed text-[#5a606e]">
-                <p className="font-semibold text-[#111216]">Tips agar konversi FILE.ZIP bebas error:</p>
-                <ul className="mt-1.5 list-disc space-y-1 pl-4">
-                  <li>Pastikan terdapat berkas <span className="font-mono-tabular">index.html</span> di dalam arsip.</li>
-                  <li>Boleh mengompres folder induk (misal <span className="font-mono-tabular">dist.zip</span>), sistem otomatis merapikan jalur aset.</li>
-                  <li>Mendukung ES Modules, Tailwind, Canvas/WebGL, Fetch lokal, dan <span className="font-mono-tabular">localStorage</span> berkat origin HTTPS virtual.</li>
-                </ul>
-              </div>
-            )}
+            {renderZipAnalysisCard()}
           </>
         )}
       </section>
@@ -734,7 +1479,6 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({ onBuildCreated }) =>
         </p>
 
         <form onSubmit={handleSubmit} className="mt-5 space-y-4">
-          {/* App Name & Package ID */}
           <div>
             <label htmlFor="web2apk-app-name" className="block text-xs font-semibold text-[#111216]">
               Nama Aplikasi
@@ -747,7 +1491,7 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({ onBuildCreated }) =>
               maxLength={50}
               value={appName}
               onChange={(e) => handleAppNameChange(e.target.value)}
-              placeholder="Misal: Toko FiiShop"
+              placeholder="Misal: FiiDownloaders"
               className="mt-1.5 w-full rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] px-3.5 py-2.5 text-sm text-[#111216] focus:border-[#b91c1c] focus:bg-white focus:outline-none"
             />
             {appNameError && (
@@ -793,7 +1537,6 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({ onBuildCreated }) =>
             )}
           </div>
 
-          {/* Version Name, Code & Build Variant */}
           <div className="grid grid-cols-12 gap-3">
             <div className="col-span-5">
               <label htmlFor="web2apk-version-name" className="block text-xs font-semibold text-[#111216]">
@@ -847,7 +1590,6 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({ onBuildCreated }) =>
             <p className="text-[11px] font-medium text-[#dc2626]">{versionNameError}</p>
           )}
 
-          {/* App Icon & Orientation */}
           <div className="rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] p-3.5">
             <div className="flex items-center gap-3.5">
               <div className="h-14 w-14 shrink-0 overflow-hidden rounded-2xl border border-[#e2e4ea] bg-white">
@@ -923,7 +1665,6 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({ onBuildCreated }) =>
             </div>
           </div>
 
-          {/* Built-in WebView Capabilities */}
           <div className="rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] p-3.5 space-y-2">
             <span className="block text-xs font-semibold text-[#111216]">
               Fitur WebView Bawaan
@@ -956,13 +1697,12 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({ onBuildCreated }) =>
             </div>
           </div>
 
-          {/* Android Permissions */}
           <div className="rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] p-3.5 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-[#111216]">Izin Android</span>
               <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#16a34a]">
                 <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                INTERNET Aktif
+                INTERNET &amp; Unduhan Aktif
               </span>
             </div>
             <div className="grid grid-cols-2 gap-2">
@@ -971,7 +1711,7 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({ onBuildCreated }) =>
                   { key: "camera", label: "Kamera" },
                   { key: "location", label: "Lokasi (GPS)" },
                   { key: "microphone", label: "Mikrofon" },
-                  { key: "storage", label: "Penyimpanan / Galeri" },
+                  { key: "storage", label: "Penyimpanan / Unduhan" },
                 ] as const
               ).map((item) => (
                 <label
