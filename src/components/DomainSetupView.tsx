@@ -69,14 +69,17 @@ export const DomainSetupView: React.FC<DomainSetupViewProps> = ({
         </div>
 
         <h2 className="font-display mt-5 text-sm font-bold text-[#111216]">
-          Callback URL OAuth Terdeteksi Saat Ini
+          Callback URL Produksi (fiitols.web.id) &amp; Owner Admin
         </h2>
         <div className="mt-2 space-y-2 rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] p-3 text-[11px]">
           <p className="font-mono-tabular break-all text-[#111216]">
-            <strong>Google:</strong> {providers?.google.callbackUrl || "https://fiitols.web.id/api/auth/google/callback"}
+            <strong>Google Callback:</strong> https://fiitols.web.id/api/auth/google/callback
           </p>
           <p className="font-mono-tabular break-all text-[#111216]">
-            <strong>GitHub:</strong> {providers?.github.callbackUrl || "https://fiitols.web.id/api/auth/github/callback"}
+            <strong>GitHub Callback:</strong> https://fiitols.web.id/api/auth/github/callback
+          </p>
+          <p className="font-mono-tabular break-all text-[#b91c1c]">
+            <strong>Owner Admin Email:</strong> fiihostdev@gmail.com
           </p>
         </div>
       </section>

@@ -48,11 +48,28 @@ export interface SaasSessionPayload {
   email: string;
   name: string;
   avatarUrl: string | null;
-  provider: "google" | "github";
+  provider: "google" | "github" | "email";
   role: "owner" | "user";
   githubAccessToken?: string | null;
   githubLogin?: string | null;
   exp: number;
+}
+
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(password, salt, 64).toString("hex");
+  return `${salt}:${derived}`;
+}
+
+export function verifyPassword(password: string, stored: string): boolean {
+  const parts = stored.split(":");
+  if (parts.length !== 2) return false;
+  const [salt, expectedHex] = parts;
+  if (!salt || !expectedHex) return false;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const expected = Buffer.from(expectedHex, "hex");
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
 }
 
 export function sealSaasSession(payload: SaasSessionPayload): string {
@@ -225,10 +242,11 @@ export function createRateLimiter(options: {
   };
 }
 
-// Real-Time Server-Sent Events (SSE) Broadcast Hub
+// Real-Time Server-Sent Events (SSE) Broadcast Hub (tenant-isolated)
 interface SseClient {
   id: string;
   res: Response;
+  userId: string | null;
   userEmail: string | null;
   role: "owner" | "user" | "guest";
 }
@@ -246,11 +264,24 @@ export function unregisterSseClient(clientId: string) {
 export function broadcastSaasEvent(
   eventName: string,
   payload: unknown,
-  scope: "all" | "owner" = "all"
+  scope: "all" | "owner" = "all",
+  targetUserId?: string | null
 ) {
   const serialized = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
   for (const [id, client] of sseClients.entries()) {
+    if (client.role === "guest" || !client.userId) {
+      continue;
+    }
     if (scope === "owner" && client.role !== "owner") {
+      continue;
+    }
+    if (targetUserId) {
+      const isMatchingUser = client.userId === targetUserId;
+      const isOwnerAdmin = client.role === "owner";
+      if (!isMatchingUser && !isOwnerAdmin) {
+        continue;
+      }
+    } else if (client.role !== "owner") {
       continue;
     }
     try {

@@ -3,6 +3,9 @@ export type BuildType = "debug" | "release";
 
 export interface BuildRecord {
   id: string;
+  user_id?: string | null;
+  user_email?: string | null;
+  source_type?: string;
   project_name: string;
   version_name: string;
   build_type: BuildType;

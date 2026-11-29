@@ -8,6 +8,7 @@ import {
   hashIpForAudit,
   registerSseClient,
   resolveSaasSession,
+  unsealSaasSession,
   unregisterSseClient,
 } from "./security.ts";
 import {
@@ -210,7 +211,12 @@ export function registerSaasRoutes(
       metadata: { targetEmail: updated.email, planId: updated.plan_id },
     });
 
-    broadcastSaasEvent("user:updated", { userId: updated.id, planId: updated.plan_id });
+    broadcastSaasEvent(
+      "user:updated",
+      { userId: updated.id, planId: updated.plan_id },
+      "all",
+      updated.id
+    );
     res.json({ user: updated });
   });
 
@@ -264,13 +270,19 @@ export function registerSaasRoutes(
       },
     });
 
-    broadcastSaasEvent("invoice:paid", result.invoice);
+    broadcastSaasEvent("invoice:paid", result.invoice, "all", result.invoice.user_id);
     res.json(result);
   });
 
-  // 8. Real-time Server-Sent Events (SSE) stream for live build & SaaS telemetry updates
+  // 8. Real-time Server-Sent Events (SSE) stream for authenticated tenant build & SaaS telemetry updates
   app.get("/api/events", (req: Request, res: Response) => {
-    const session = resolveSaasSession(req);
+    const queryToken = typeof req.query.token === "string" ? req.query.token.trim() : "";
+    const session = resolveSaasSession(req) || (queryToken ? unsealSaasSession(queryToken) : null);
+    if (!session) {
+      res.status(401).json({ error: "Autentikasi diperlukan untuk stream real-time." });
+      return;
+    }
+
     const clientId = crypto.randomUUID();
 
     res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
@@ -281,8 +293,9 @@ export function registerSaasRoutes(
     registerSseClient({
       id: clientId,
       res,
-      userEmail: session?.email || null,
-      role: session?.role || "guest",
+      userId: session.userId,
+      userEmail: session.email,
+      role: session.role,
     });
 
     res.write(

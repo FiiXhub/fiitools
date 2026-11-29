@@ -1,16 +1,34 @@
-import React, { useState } from "react";
-import { AlertCircle, CheckCircle2, KeyRound, ShieldCheck, X } from "lucide-react";
-import type { AuthProvidersStatus } from "../types/saas";
+import React, { useEffect, useState } from "react";
+import {
+  AlertCircle,
+  CheckCircle2,
+  KeyRound,
+  ShieldCheck,
+  X,
+} from "lucide-react";
+import type { AuthProvidersStatus, SaasUser } from "../types/saas";
 
 interface AuthModalProps {
   open: boolean;
   onClose: () => void;
   providers: AuthProvidersStatus | null;
+  defaultMode?: "login" | "register";
+  onAuthSuccess?: (sessionToken: string, user: SaasUser) => void;
 }
 
-export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, providers }) => {
+export const AuthModal: React.FC<AuthModalProps> = ({
+  open,
+  onClose,
+  providers,
+}) => {
   const [loadingProvider, setLoadingProvider] = useState<"google" | "github" | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setErrorMsg(null);
+    }
+  }, [open]);
 
   if (!open) return null;
 
@@ -57,23 +75,23 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, providers }
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-labelledby="auth-modal-title"
     >
-      <div className="w-full max-w-md rounded-2xl border border-[#e2e4ea] bg-white p-6 shadow-xl">
+      <div className="my-auto w-full max-w-md rounded-2xl border border-[#e2e4ea] bg-white p-6 shadow-xl">
         <div className="flex items-start justify-between gap-4">
           <div>
             <h2
               id="auth-modal-title"
               className="font-display text-xl font-bold text-[#111216]"
             >
-              Masuk ke FiiTools SaaS
+              Masuk / Daftar FiiTools SaaS
             </h2>
             <p className="mt-1 text-xs leading-relaxed text-[#5a606e]">
               Pilih metode masuk resmi dengan Google atau GitHub untuk mengelola build APK,
-              kuota paket, dan akses repository langsung.
+              kuota paket, dan akses repository Anda.
             </p>
           </div>
           <button
@@ -86,13 +104,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, providers }
           </button>
         </div>
 
+        {/* OAuth Buttons Only */}
         <div className="mt-5 space-y-3">
-          {/* Option 1: Login with Google */}
           <button
             type="button"
             disabled={loadingProvider !== null}
             onClick={() => startOAuth("google")}
-            className="flex w-full items-center justify-between rounded-xl border border-[#e2e4ea] bg-white px-4 py-3 text-sm font-semibold text-[#111216] transition-colors hover:border-[#b91c1c] hover:bg-[#f8f9fb] disabled:opacity-60"
+            className="flex min-h-[48px] w-full items-center justify-between rounded-xl border border-[#e2e4ea] bg-white px-4 py-3 text-sm font-semibold text-[#111216] transition-colors hover:border-[#b91c1c] hover:bg-[#f8f9fb] disabled:opacity-60"
           >
             <span className="flex items-center gap-3">
               <svg className="h-5 w-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
@@ -112,12 +130,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, providers }
             </span>
           </button>
 
-          {/* Option 2: Login with GitHub */}
           <button
             type="button"
             disabled={loadingProvider !== null}
             onClick={() => startOAuth("github")}
-            className="flex w-full items-center justify-between rounded-xl border border-[#111216] bg-[#111216] px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#1f2229] disabled:opacity-60"
+            className="flex min-h-[48px] w-full items-center justify-between rounded-xl border border-[#111216] bg-[#111216] px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#1f2229] disabled:opacity-60"
           >
             <span className="flex items-center gap-3">
               <svg className="h-5 w-5 shrink-0 fill-current" viewBox="0 0 24 24" aria-hidden="true">

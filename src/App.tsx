@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createClient } from "@supabase/supabase-js";
 import { BentoHeader, type ActiveView } from "./components/BentoHeader";
+import { MobileBottomNav } from "./components/MobileBottomNav";
+import { LandingPageView } from "./components/LandingPageView";
 import { BuildUploadBento } from "./components/BuildUploadBento";
 import { BuildHistoryBento } from "./components/BuildHistoryBento";
 import { LogInspectorBento } from "./components/LogInspectorBento";
@@ -26,15 +28,17 @@ function getInitialPermission(): NotificationPermission | "unsupported" {
 export default function App() {
   const [activeView, setActiveView] = useState<ActiveView>("console");
   const [builds, setBuilds] = useState<BuildRecord[]>([]);
-  const [loadingBuilds, setLoadingBuilds] = useState(true);
+  const [loadingBuilds, setLoadingBuilds] = useState(false);
   const [buildsError, setBuildsError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [usbInstallBuild, setUsbInstallBuild] = useState<BuildRecord | null>(null);
   const [configStatus, setConfigStatus] = useState<ConfigStatus | null>(null);
   const [currentUser, setCurrentUser] = useState<SaasUser | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
   const [saasSessionToken, setSaasSessionToken] = useState<string | null>(null);
   const [providersStatus, setProvidersStatus] = useState<AuthProvidersStatus | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<"login" | "register">("login");
   const [notificationPermission, setNotificationPermission] = useState<
     NotificationPermission | "unsupported"
   >(getInitialPermission);
@@ -55,6 +59,11 @@ export default function App() {
     if (!saasSessionToken) return {};
     return { Authorization: `Bearer ${saasSessionToken}` };
   }, [saasSessionToken]);
+
+  const openAuthModal = useCallback((mode: "login" | "register" = "login") => {
+    setAuthModalMode(mode);
+    setAuthModalOpen(true);
+  }, []);
 
   const notifyStatusTransition = useCallback(
     (build: BuildRecord, prevStatus: BuildStatus | undefined) => {
@@ -165,31 +174,45 @@ export default function App() {
         setCurrentUser(data.authenticated && data.user ? data.user : null);
       } catch {
         // ignore network hiccup
+      } finally {
+        setAuthLoading(false);
       }
     },
     [saasSessionToken]
   );
 
   const loadBuilds = useCallback(async () => {
+    if (!currentUser) {
+      setBuilds([]);
+      setSelectedId(null);
+      setLoadingBuilds(false);
+      return;
+    }
+    setLoadingBuilds(true);
     try {
       setBuildsError(null);
       const res = await fetch("/api/builds", { headers: saasAuthHeaders() });
       const data = await res.json();
+      if (res.status === 401) {
+        setCurrentUser(null);
+        setBuilds([]);
+        return;
+      }
       if (!res.ok) throw new Error(data.error || "Gagal memuat riwayat build.");
       const list = Array.isArray(data.builds) ? (data.builds as BuildRecord[]) : [];
       setBuilds(list);
-      if (list.length > 0) {
-        setSelectedId((prev) => prev || list[0].id);
-      }
+      setSelectedId((prev) =>
+        prev && list.some((item) => item.id === prev) ? prev : list[0]?.id || null
+      );
     } catch (err) {
       setBuildsError(err instanceof Error ? err.message : "Gagal memuat data.");
     } finally {
       setLoadingBuilds(false);
     }
-  }, [saasAuthHeaders]);
+  }, [currentUser, saasAuthHeaders]);
 
+  // Initial config, providers & current session bootstrap
   useEffect(() => {
-    loadBuilds();
     fetch("/api/config-status")
       .then((res) => res.json())
       .then((data: ConfigStatus) => setConfigStatus(data))
@@ -201,7 +224,33 @@ export default function App() {
       .catch(() => setProvidersStatus(null));
 
     refreshCurrentUser(null);
-  }, [loadBuilds, refreshCurrentUser]);
+  }, [refreshCurrentUser]);
+
+  // Load tenant-isolated builds strictly when authenticated user changes
+  useEffect(() => {
+    if (!currentUser?.id) {
+      setBuilds([]);
+      setSelectedId(null);
+      prevStatusMapRef.current.clear();
+      hasSeededStatusMapRef.current = false;
+      return;
+    }
+    prevStatusMapRef.current.clear();
+    hasSeededStatusMapRef.current = false;
+    loadBuilds();
+  }, [currentUser?.id, loadBuilds]);
+
+  const handleAuthSuccess = useCallback((token: string, user: SaasUser) => {
+    prevStatusMapRef.current.clear();
+    hasSeededStatusMapRef.current = false;
+    setBuilds([]);
+    setSelectedId(null);
+    setSaasSessionToken(token);
+    setCurrentUser(user);
+    setAuthLoading(false);
+    setAuthModalOpen(false);
+    setActiveView("console");
+  }, []);
 
   // Listen to unified Google + GitHub OAuth popup messages
   useEffect(() => {
@@ -228,29 +277,35 @@ export default function App() {
             ? (event.data.user as SaasUser | undefined)
             : undefined);
 
-        if (token) setSaasSessionToken(token);
-        if (incomingUser) {
-          setCurrentUser(incomingUser);
-        } else if (token) {
-          refreshCurrentUser(token);
+        if (token && incomingUser) {
+          handleAuthSuccess(token, incomingUser);
+        } else {
+          if (token) setSaasSessionToken(token);
+          if (incomingUser) setCurrentUser(incomingUser);
+          else if (token) refreshCurrentUser(token);
+          setAuthModalOpen(false);
         }
-        setAuthModalOpen(false);
-        loadBuilds();
       }
     };
 
     window.addEventListener("message", onOAuthMessage);
     return () => window.removeEventListener("message", onOAuthMessage);
-  }, [loadBuilds, refreshCurrentUser]);
+  }, [handleAuthSuccess, refreshCurrentUser]);
 
-  // Real-time Server-Sent Events (SSE) stream for builds & SaaS events
+  // Tenant-isolated Server-Sent Events (SSE) stream (active only while signed in)
   useEffect(() => {
-    if (typeof EventSource === "undefined") return;
-    const es = new EventSource("/api/events");
+    if (!currentUser || typeof EventSource === "undefined") return;
+    const sseUrl = saasSessionToken
+      ? `/api/events?token=${encodeURIComponent(saasSessionToken)}`
+      : "/api/events";
+    const es = new EventSource(sseUrl);
 
     const onBuildCreatedEvent = (ev: MessageEvent) => {
       try {
         const incoming = JSON.parse(ev.data) as BuildRecord;
+        if (!currentUser.isOwner && incoming.user_id && incoming.user_id !== currentUser.id) {
+          return;
+        }
         setBuilds((prev) => [incoming, ...prev.filter((b) => b.id !== incoming.id)]);
       } catch {
         // ignore malformed event
@@ -260,6 +315,9 @@ export default function App() {
     const onBuildUpdatedEvent = (ev: MessageEvent) => {
       try {
         const updated = JSON.parse(ev.data) as BuildRecord;
+        if (!currentUser.isOwner && updated.user_id && updated.user_id !== currentUser.id) {
+          return;
+        }
         setBuilds((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
       } catch {
         // ignore malformed event
@@ -278,10 +336,11 @@ export default function App() {
     return () => {
       es.close();
     };
-  }, [refreshCurrentUser]);
+  }, [currentUser, saasSessionToken, refreshCurrentUser]);
 
-  // Safety-net polling while builds are queued/building so UI never stays stale if Realtime drops
+  // Safety-net polling while builds are queued/building
   useEffect(() => {
+    if (!currentUser) return;
     const hasActiveBuild = builds.some(
       (b) => b.status === "queued" || b.status === "building"
     );
@@ -292,11 +351,15 @@ export default function App() {
       loadBuilds();
     }, 15000);
     return () => window.clearInterval(timer);
-  }, [builds, loadBuilds]);
+  }, [builds, currentUser, loadBuilds]);
 
-  // Subscribe to Supabase Realtime when public config is available
+  // Subscribe to tenant-scoped Supabase Realtime when authenticated
   useEffect(() => {
-    if (!configStatus?.publicSupabaseUrl || !configStatus?.publicSupabaseAnonKey) {
+    if (
+      !currentUser ||
+      !configStatus?.publicSupabaseUrl ||
+      !configStatus?.publicSupabaseAnonKey
+    ) {
       return;
     }
 
@@ -305,31 +368,46 @@ export default function App() {
       configStatus.publicSupabaseAnonKey
     );
 
+    const filterConfig = currentUser.isOwner
+      ? { event: "*" as const, schema: "public", table: "builds" }
+      : {
+          event: "*" as const,
+          schema: "public",
+          table: "builds",
+          filter: `user_id=eq.${currentUser.id}`,
+        };
+
     const channel = client
-      .channel("fiitools-builds-live")
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "builds" },
-        (payload) => {
-          if (payload.eventType === "INSERT") {
-            const incoming = payload.new as BuildRecord;
-            setBuilds((prev) => [incoming, ...prev.filter((b) => b.id !== incoming.id)]);
-            setSelectedId(incoming.id);
-          } else if (payload.eventType === "UPDATE") {
-            const updated = payload.new as BuildRecord;
-            setBuilds((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
-          } else if (payload.eventType === "DELETE") {
-            const deletedId = (payload.old as { id: string }).id;
-            setBuilds((prev) => prev.filter((b) => b.id !== deletedId));
+      .channel(`fiitools-builds-live-${currentUser.id}`)
+      .on("postgres_changes", filterConfig, (payload) => {
+        if (payload.eventType === "INSERT") {
+          const incoming = payload.new as BuildRecord;
+          if (!currentUser.isOwner && incoming.user_id && incoming.user_id !== currentUser.id) {
+            return;
           }
+          setBuilds((prev) => [incoming, ...prev.filter((b) => b.id !== incoming.id)]);
+          setSelectedId(incoming.id);
+        } else if (payload.eventType === "UPDATE") {
+          const updated = payload.new as BuildRecord;
+          if (!currentUser.isOwner && updated.user_id && updated.user_id !== currentUser.id) {
+            return;
+          }
+          setBuilds((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+        } else if (payload.eventType === "DELETE") {
+          const deletedId = (payload.old as { id: string }).id;
+          setBuilds((prev) => prev.filter((b) => b.id !== deletedId));
         }
-      )
+      })
       .subscribe();
 
     return () => {
       client.removeChannel(channel);
     };
-  }, [configStatus?.publicSupabaseUrl, configStatus?.publicSupabaseAnonKey]);
+  }, [
+    currentUser,
+    configStatus?.publicSupabaseUrl,
+    configStatus?.publicSupabaseAnonKey,
+  ]);
 
   const handleStartBuild = () => {
     setActiveView("console");
@@ -341,11 +419,14 @@ export default function App() {
 
   const handleLogout = async () => {
     await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+    prevStatusMapRef.current.clear();
+    hasSeededStatusMapRef.current = false;
     setSaasSessionToken(null);
     setCurrentUser(null);
-    if (activeView === "admin") {
-      setActiveView("console");
-    }
+    setBuilds([]);
+    setSelectedId(null);
+    setUsbInstallBuild(null);
+    setActiveView("console");
   };
 
   const handleBuildCreated = (build: BuildRecord) => {
@@ -388,169 +469,161 @@ export default function App() {
   }, [builds]);
 
   return (
-    <div className="min-h-screen px-4 py-5 sm:px-6 lg:px-8">
+    <div className={`min-h-screen px-3.5 py-4 sm:px-6 lg:px-8 ${currentUser ? "pb-24 md:pb-6" : ""}`}>
       <div className="mx-auto max-w-[1360px] space-y-4">
         <BentoHeader
           activeView={activeView}
           onChangeView={setActiveView}
           currentUser={currentUser}
-          onOpenAuthModal={() => setAuthModalOpen(true)}
+          onOpenAuthModal={openAuthModal}
           onLogout={handleLogout}
         />
 
-        {/* Mobile navigation selector */}
-        <div className="flex md:hidden items-center gap-1 rounded-2xl border border-[#e2e4ea] bg-white p-1">
-          {(
-            [
-              { id: "console", label: "Console" },
-              { id: "web2apk", label: "Web2APK" },
-              { id: "saas", label: "Paket" },
-              { id: "blueprints", label: "Blueprints" },
-              currentUser?.isOwner
-                ? { id: "admin" as ActiveView, label: "Owner" }
-                : { id: "setup" as ActiveView, label: "Setup" },
-            ] as const
-          ).map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setActiveView(tab.id)}
-              className={`flex-1 rounded-xl py-2 text-[11px] font-semibold whitespace-nowrap ${
-                activeView === tab.id
-                  ? "bg-[#111216] text-white"
-                  : "text-[#5a606e]"
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-
-        <main id="console">
-          {activeView === "console" && (
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-              {/* Brand & Pipeline Overview Bento */}
-              <section className="bento-card flex flex-col justify-between p-6 lg:col-span-8">
-                <div>
-                  <p className="text-xs font-medium text-[#5a606e]">
-                    fiitols.web.id · Vercel Next.js · Supabase Storage & Realtime · GitHub Actions
-                  </p>
-                  <h1 className="font-display mt-2.5 max-w-2xl text-2xl font-bold tracking-tight text-[#111216] text-balance sm:text-3xl">
-                    Pipeline CI/CD Android APK terpadu dalam arsitektur Full Bento Grid.
-                  </h1>
-                  <p className="mt-2.5 max-w-2xl text-sm leading-relaxed text-[#5a606e]">
-                    Unggah arsip proyek Gradle langsung ke Supabase Storage lewat Signed URL tanpa
-                    batas payload serverless, kompilasi otomatis via runner JDK 21, dan unduh file
-                    .apk hasil build secara real-time.
-                  </p>
-                </div>
-
-                <div className="mt-5 flex flex-wrap items-center justify-between gap-4 border-t border-[#e2e4ea] pt-4 text-xs text-[#5a606e]">
-                  <span>
-                    Mode penyimpanan:{" "}
-                    <strong className="font-semibold text-[#111216]">
-                      {configStatus?.supabaseConfigured
-                        ? "Supabase Cloud"
-                        : "Pratinjau Lokal Terisolasi"}
-                    </strong>{" "}
-                    · Runner:{" "}
-                    <strong className="font-semibold text-[#111216]">
-                      {configStatus?.githubActionsConfigured
-                        ? "GitHub Actions Aktif"
-                        : "Siap Dihubungkan"}
-                    </strong>
-                  </span>
-
-                  <div className="flex items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() => setActiveView("blueprints")}
-                      className="font-semibold text-[#b91c1c] hover:underline whitespace-nowrap"
-                    >
-                      Lihat Kode Next.js, SQL & YAML
-                    </button>
+        {authLoading ? (
+          <div className="bento-card flex min-h-[340px] flex-col items-center justify-center p-8 text-center">
+            <div className="h-8 w-8 animate-spin rounded-full border-2 border-[#e2e4ea] border-t-[#b91c1c]" />
+            <p className="mt-3 text-xs font-medium text-[#5a606e]">
+              Memeriksa sesi workspace FiiTools...
+            </p>
+          </div>
+        ) : !currentUser ? (
+          <main id="landing">
+            <LandingPageView
+              providers={providersStatus}
+              onAuthSuccess={handleAuthSuccess}
+              onOpenAuthModal={openAuthModal}
+            />
+          </main>
+        ) : (
+          <main id="console">
+            {activeView === "console" && (
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+                {/* Tenant Workspace Overview Bento */}
+                <section className="bento-card flex flex-col justify-between p-6 lg:col-span-8">
+                  <div>
+                    <p className="text-xs font-medium text-[#5a606e]">
+                      Workspace Pribadi: <strong className="text-[#111216]">{currentUser.email}</strong> ·{" "}
+                      {currentUser.isOwner
+                        ? "Owner SaaS Unlimited"
+                        : `${currentUser.planName} (${currentUser.monthlyBuildUsed}/${currentUser.monthlyBuildLimit} build)`}
+                    </p>
+                    <h1 className="font-display mt-2.5 max-w-2xl text-2xl font-bold tracking-tight text-[#111216] text-balance sm:text-3xl">
+                      Pipeline CI/CD Android APK terisolasi per akun dalam Full Bento Grid.
+                    </h1>
+                    <p className="mt-2.5 max-w-2xl text-sm leading-relaxed text-[#5a606e]">
+                      Unggah arsip proyek Gradle langsung ke storage khusus akun Anda lewat Signed
+                      URL, kompilasi otomatis via runner JDK 21, dan unduh file .apk hasil build
+                      secara real-time.
+                    </p>
                   </div>
-                </div>
-              </section>
 
-              {/* Live Metrics 2x2 Bento */}
-              <section
-                aria-label="Ringkasan metrik build"
-                className="bento-card grid grid-cols-2 lg:col-span-4"
-              >
-                <div className="border-b border-r border-[#e2e4ea] p-5">
-                  <span className="text-xs font-medium text-[#5a606e]">Total Build</span>
-                  <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#111216]">
-                    {metrics.total}
-                  </p>
-                </div>
-                <div className="border-b border-[#e2e4ea] p-5">
-                  <span className="text-xs font-medium text-[#5a606e]">Rasio Sukses</span>
-                  <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#16a34a]">
-                    {metrics.successRate}%
-                  </p>
-                </div>
-                <div className="border-r border-[#e2e4ea] p-5">
-                  <span className="text-xs font-medium text-[#5a606e]">Antrean Aktif</span>
-                  <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#d97706]">
-                    {metrics.activeCount}
-                  </p>
-                </div>
-                <div className="p-5">
-                  <span className="text-xs font-medium text-[#5a606e]">Rata-rata Durasi</span>
-                  <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#111216]">
-                    {metrics.avgSec > 0 ? `${metrics.avgSec}d` : "—"}
-                  </p>
-                </div>
-              </section>
+                  <div className="mt-5 flex flex-wrap items-center justify-between gap-4 border-t border-[#e2e4ea] pt-4 text-xs text-[#5a606e]">
+                    <span>
+                      Mode penyimpanan:{" "}
+                      <strong className="font-semibold text-[#111216]">
+                        {configStatus?.supabaseConfigured
+                          ? "Supabase Cloud"
+                          : "Pratinjau Lokal Terisolasi"}
+                      </strong>{" "}
+                      · Runner:{" "}
+                      <strong className="font-semibold text-[#111216]">
+                        {configStatus?.githubActionsConfigured
+                          ? "GitHub Actions Aktif"
+                          : "Siap Dihubungkan"}
+                      </strong>
+                    </span>
 
-              <BuildUploadBento
-                onBuildCreated={handleBuildCreated}
-                inputRef={projectInputRef}
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setActiveView("web2apk")}
+                        className="font-semibold text-[#b91c1c] hover:underline whitespace-nowrap"
+                      >
+                        Buka Konverter Web ke APK →
+                      </button>
+                    </div>
+                  </div>
+                </section>
+
+                {/* Live Metrics 2x2 Bento */}
+                <section
+                  aria-label="Ringkasan metrik build"
+                  className="bento-card grid grid-cols-2 lg:col-span-4"
+                >
+                  <div className="border-b border-r border-[#e2e4ea] p-5">
+                    <span className="text-xs font-medium text-[#5a606e]">Total Build</span>
+                    <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#111216]">
+                      {metrics.total}
+                    </p>
+                  </div>
+                  <div className="border-b border-[#e2e4ea] p-5">
+                    <span className="text-xs font-medium text-[#5a606e]">Rasio Sukses</span>
+                    <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#16a34a]">
+                      {metrics.successRate}%
+                    </p>
+                  </div>
+                  <div className="border-r border-[#e2e4ea] p-5">
+                    <span className="text-xs font-medium text-[#5a606e]">Antrean Aktif</span>
+                    <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#d97706]">
+                      {metrics.activeCount}
+                    </p>
+                  </div>
+                  <div className="p-5">
+                    <span className="text-xs font-medium text-[#5a606e]">Rata-rata Durasi</span>
+                    <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#111216]">
+                      {metrics.avgSec > 0 ? `${metrics.avgSec}d` : "—"}
+                    </p>
+                  </div>
+                </section>
+
+                <BuildUploadBento
+                  onBuildCreated={handleBuildCreated}
+                  inputRef={projectInputRef}
+                  authHeaders={saasAuthHeaders}
+                />
+
+                <BuildHistoryBento
+                  builds={builds}
+                  loading={loadingBuilds}
+                  error={buildsError}
+                  selectedId={selectedBuild?.id || null}
+                  realtimeActive={Boolean(configStatus?.supabaseRealtimeConfigured)}
+                  notificationsEnabled={notificationsEnabled}
+                  notificationPermission={notificationPermission}
+                  onToggleNotifications={handleToggleNotifications}
+                  onSelect={setSelectedId}
+                  onRefresh={loadBuilds}
+                  onFocusUpload={handleStartBuild}
+                  onInstallUsb={setUsbInstallBuild}
+                />
+
+                <LogInspectorBento build={selectedBuild} />
+              </div>
+            )}
+
+            {activeView === "web2apk" && (
+              <WebToApkView
+                onBuildCreated={handleWebBuildCreated}
+                saasUser={currentUser}
+                saasAuthHeaders={saasAuthHeaders}
+              />
+            )}
+            {activeView === "saas" && (
+              <SaasBillingView
+                currentUser={currentUser}
                 authHeaders={saasAuthHeaders}
+                onOpenAuthModal={() => openAuthModal("login")}
               />
-
-              <BuildHistoryBento
-                builds={builds}
-                loading={loadingBuilds}
-                error={buildsError}
-                selectedId={selectedBuild?.id || null}
-                realtimeActive={Boolean(configStatus?.supabaseRealtimeConfigured)}
-                notificationsEnabled={notificationsEnabled}
-                notificationPermission={notificationPermission}
-                onToggleNotifications={handleToggleNotifications}
-                onSelect={setSelectedId}
-                onRefresh={loadBuilds}
-                onFocusUpload={handleStartBuild}
-                onInstallUsb={setUsbInstallBuild}
-              />
-
-              <LogInspectorBento build={selectedBuild} />
-            </div>
-          )}
-
-          {activeView === "web2apk" && (
-            <WebToApkView
-              onBuildCreated={handleWebBuildCreated}
-              saasUser={currentUser}
-              saasAuthHeaders={saasAuthHeaders}
-            />
-          )}
-          {activeView === "saas" && (
-            <SaasBillingView
-              currentUser={currentUser}
-              authHeaders={saasAuthHeaders}
-              onOpenAuthModal={() => setAuthModalOpen(true)}
-            />
-          )}
-          {activeView === "admin" && currentUser?.isOwner && (
-            <AdminSaasView authHeaders={saasAuthHeaders} />
-          )}
-          {activeView === "blueprints" && <BlueprintsView />}
-          {activeView === "setup" && (
-            <DomainSetupView configStatus={configStatus} providers={providersStatus} />
-          )}
-        </main>
+            )}
+            {activeView === "admin" && currentUser.isOwner && (
+              <AdminSaasView authHeaders={saasAuthHeaders} />
+            )}
+            {activeView === "blueprints" && <BlueprintsView />}
+            {activeView === "setup" && (
+              <DomainSetupView configStatus={configStatus} providers={providersStatus} />
+            )}
+          </main>
+        )}
 
         <footer className="flex flex-wrap items-center justify-between gap-4 border-t border-[#e2e4ea] px-2 pt-4 pb-2 text-xs text-[#5a606e]">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
@@ -583,36 +656,48 @@ export default function App() {
               IG: @fiicruzh
             </a>
           </div>
-          <div className="flex items-center gap-5">
-            <button
-              type="button"
-              onClick={() => setActiveView("saas")}
-              className="hover:text-[#111216]"
-            >
-              Paket &amp; Alur SaaS
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveView("blueprints")}
-              className="hover:text-[#111216]"
-            >
-              Skema SQL &amp; Workflow
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveView("setup")}
-              className="hover:text-[#111216]"
-            >
-              Panduan Domain &amp; OAuth
-            </button>
-          </div>
+          {currentUser && (
+            <div className="flex items-center gap-5">
+              <button
+                type="button"
+                onClick={() => setActiveView("saas")}
+                className="hover:text-[#111216]"
+              >
+                Paket &amp; Alur SaaS
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveView("blueprints")}
+                className="hover:text-[#111216]"
+              >
+                Skema SQL &amp; Workflow
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveView("setup")}
+                className="hover:text-[#111216]"
+              >
+                Panduan Domain &amp; OAuth
+              </button>
+            </div>
+          )}
         </footer>
       </div>
+
+      {currentUser && (
+        <MobileBottomNav
+          activeView={activeView}
+          onChangeView={setActiveView}
+          currentUser={currentUser}
+        />
+      )}
 
       <AuthModal
         open={authModalOpen}
         onClose={() => setAuthModalOpen(false)}
         providers={providersStatus}
+        defaultMode={authModalMode}
+        onAuthSuccess={handleAuthSuccess}
       />
 
       <UsbInstallModal

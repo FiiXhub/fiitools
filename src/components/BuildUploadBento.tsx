@@ -62,7 +62,8 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
       const inputFilePath = await uploadProjectArchive(
         selectedFile,
         setUploadProgress,
-        setUploadStage
+        setUploadStage,
+        authHeaders
       );
 
       setUploadStage("Memicu GitHub Actions runner...");

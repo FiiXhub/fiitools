@@ -41,8 +41,9 @@ create table if not exists public.users (
   email text not null unique,
   name text not null,
   avatar_url text,
-  primary_provider text not null check (primary_provider in ('google', 'github')),
+  primary_provider text not null check (primary_provider in ('google', 'github', 'email')),
   github_login text,
+  password_hash text,
   role text not null default 'user' check (role in ('owner', 'user')),
   plan_id text not null default 'starter' references public.saas_plans(id),
   subscription_status text not null default 'active' check (subscription_status in ('active', 'past_due', 'canceled')),
@@ -54,6 +55,8 @@ create table if not exists public.users (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+alter table public.users add column if not exists password_hash text;
 
 create index if not exists idx_users_email on public.users (lower(email));
 create index if not exists idx_users_role on public.users (role);
@@ -169,11 +172,12 @@ create policy "Public read saas_plans"
 -- sehingga tidak ada kebocoran data pengguna atau log IP lewat anon key client.
 
 drop policy if exists "Allow public read builds" on public.builds;
-create policy "Allow public read builds"
+drop policy if exists "Users read own builds" on public.builds;
+create policy "Users read own builds"
   on public.builds
   for select
-  to anon, authenticated
-  using (true);
+  to authenticated
+  using (auth.uid() = user_id);
 
 -- 9. Aktifkan Supabase Realtime pada `builds` dan `invoices`
 do $$

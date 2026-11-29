@@ -11,7 +11,14 @@ import {
   signOAuthState,
   verifyOAuthState,
 } from "./security.ts";
-import { getPlanById, getUserById, recordAuditLog, upsertOAuthUser } from "./saasStore.ts";
+import {
+  authenticateEmailUser,
+  getPlanById,
+  getUserById,
+  recordAuditLog,
+  registerEmailUser,
+  upsertOAuthUser,
+} from "./saasStore.ts";
 
 export function getAppBaseUrl(): string {
   const configured = (process.env.APP_URL || "").trim().replace(/\/+$/, "");
@@ -82,6 +89,7 @@ export function registerAuthRoutes(app: Express) {
     res.json({
       google: { configured: google.configured, callbackUrl: google.callbackUrl },
       github: { configured: github.configured, callbackUrl: github.callbackUrl },
+      emailAuthEnabled: true,
       authRequiredForProduction: google.configured || github.configured,
     });
   });
@@ -305,7 +313,125 @@ export function registerAuthRoutes(app: Express) {
 
   app.get(["/api/auth/google/callback", "/api/auth/google/callback/"], handleGoogleCallback);
 
-  // 5. Logout unified SaaS + GitHub sessions
+  // 5. Email & Password Account Registration (creates isolated tenant workspace)
+  app.post("/api/auth/register", async (req: Request, res: Response) => {
+    const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    const password = typeof req.body?.password === "string" ? req.body.password : "";
+
+    if (name.length < 2 || name.length > 64) {
+      res.status(400).json({ error: "Nama lengkap minimal 2 karakter (maks 64 karakter)." });
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ error: "Format alamat email tidak valid." });
+      return;
+    }
+    if (password.length < 8 || password.length > 128) {
+      res.status(400).json({ error: "Kata sandi minimal 8 karakter." });
+      return;
+    }
+
+    try {
+      const saasUser = await registerEmailUser({ name, email, password });
+      const sessionToken = sealSaasSession({
+        userId: saasUser.id,
+        email: saasUser.email,
+        name: saasUser.name,
+        avatarUrl: null,
+        provider: "email",
+        role: saasUser.role,
+        exp: Date.now() + 24 * 60 * 60 * 1000,
+      });
+
+      await recordAuditLog({
+        userId: saasUser.id,
+        actorEmail: saasUser.email,
+        action: "auth.register.email",
+        ipHash: hashIpForAudit(getClientIp(req)),
+        userAgent: req.headers["user-agent"],
+        severity: "info",
+      });
+
+      res.setHeader(
+        "Set-Cookie",
+        `${SAAS_COOKIE_NAME}=${encodeURIComponent(sessionToken)}; Path=/; Max-Age=86400; HttpOnly; Secure; SameSite=None; Partitioned`
+      );
+      res.status(201).json({
+        authenticated: true,
+        sessionToken,
+        user: buildPublicUserView(saasUser, false),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : "Gagal mendaftar akun.",
+      });
+    }
+  });
+
+  // 6. Email & Password Login
+  app.post("/api/auth/login", async (req: Request, res: Response) => {
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    const password = typeof req.body?.password === "string" ? req.body.password : "";
+
+    if (!email || !password) {
+      res.status(400).json({ error: "Masukkan email dan kata sandi." });
+      return;
+    }
+
+    try {
+      const saasUser = await authenticateEmailUser({ email, password });
+      if (!saasUser) {
+        await recordAuditLog({
+          actorEmail: email,
+          action: "auth.login_failed.email",
+          ipHash: hashIpForAudit(getClientIp(req)),
+          userAgent: req.headers["user-agent"],
+          severity: "warn",
+        });
+        res.status(401).json({ error: "Email atau kata sandi salah." });
+        return;
+      }
+
+      const existingSession = resolveSaasSession(req);
+      const sessionToken = sealSaasSession({
+        userId: saasUser.id,
+        email: saasUser.email,
+        name: saasUser.name,
+        avatarUrl: saasUser.avatar_url,
+        provider: "email",
+        role: saasUser.role,
+        githubAccessToken: existingSession?.githubAccessToken || null,
+        githubLogin: existingSession?.githubLogin || saasUser.github_login,
+        exp: Date.now() + 24 * 60 * 60 * 1000,
+      });
+
+      await recordAuditLog({
+        userId: saasUser.id,
+        actorEmail: saasUser.email,
+        action: "auth.login.email",
+        ipHash: hashIpForAudit(getClientIp(req)),
+        userAgent: req.headers["user-agent"],
+        severity: "info",
+      });
+
+      res.setHeader(
+        "Set-Cookie",
+        `${SAAS_COOKIE_NAME}=${encodeURIComponent(sessionToken)}; Path=/; Max-Age=86400; HttpOnly; Secure; SameSite=None; Partitioned`
+      );
+      res.json({
+        authenticated: true,
+        sessionToken,
+        user: buildPublicUserView(saasUser, Boolean(existingSession?.githubAccessToken)),
+      });
+    } catch (err) {
+      res.status(403).json({
+        error: err instanceof Error ? err.message : "Gagal masuk ke akun.",
+      });
+    }
+  });
+
+  // 7. Logout unified SaaS + GitHub sessions
   app.post("/api/auth/logout", async (req: Request, res: Response) => {
     const session = resolveSaasSession(req);
     if (session) {

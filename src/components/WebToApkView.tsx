@@ -200,8 +200,20 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
     [ghSessionToken, saasAuthHeaders]
   );
 
-  // Check existing cookie session or unified SaaS GitHub connection
+  // Reset tenant-scoped GitHub & archive state whenever logged-in user changes
   useEffect(() => {
+    setGhSessionToken(null);
+    setGhUser(null);
+    setGhRepos([]);
+    setGhSelectedRepo(null);
+    setGhBranches([]);
+    setGhFolders([{ path: "", hasIndexHtml: false, hasPackageJson: false }]);
+    setGhTargetSubfolder("");
+    setWebsiteZipFile(null);
+    setZipAnalysis(null);
+
+    if (!saasUser) return;
+
     const hdrs = saasAuthHeaders ? saasAuthHeaders() : {};
     fetch("/api/github/session", { headers: hdrs })
       .then((r) => r.json())
@@ -224,7 +236,7 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
         }
       })
       .catch(() => {});
-  }, [loadGitHubRepos, saasAuthHeaders, saasUser?.githubConnected]);
+  }, [loadGitHubRepos, saasAuthHeaders, saasUser, saasUser?.id, saasUser?.githubConnected]);
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
@@ -630,10 +642,12 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
       );
 
       setProgressPct(25);
+      const buildAuthHeaders = saasAuthHeaders || authHeaders;
       const inputFilePath = await uploadProjectArchive(
         synthesized.file,
         (uploadPct) => setProgressPct(25 + Math.round(uploadPct * 0.65)),
-        (stage) => setStageText(stage)
+        (stage) => setStageText(stage),
+        buildAuthHeaders
       );
 
       setProgressPct(94);
@@ -643,7 +657,7 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          ...authHeaders(),
+          ...buildAuthHeaders(),
         },
         body: JSON.stringify({
           project_name: synthesized.ciProjectName,

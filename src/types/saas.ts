@@ -5,7 +5,7 @@ export interface SaasUser {
   email: string;
   name: string;
   avatarUrl: string | null;
-  provider: "google" | "github";
+  provider: "google" | "github" | "email";
   githubLogin: string | null;
   githubConnected: boolean;
   role: "owner" | "user";
@@ -23,6 +23,7 @@ export interface SaasUser {
 export interface AuthProvidersStatus {
   google: { configured: boolean; callbackUrl: string };
   github: { configured: boolean; callbackUrl: string };
+  emailAuthEnabled?: boolean;
   authRequiredForProduction: boolean;
 }
 
@@ -66,7 +67,7 @@ export interface AdminUserRow {
   email: string;
   name: string;
   avatar_url: string | null;
-  primary_provider: "google" | "github";
+  primary_provider: "google" | "github" | "email";
   github_login: string | null;
   role: "owner" | "user";
   plan_id: PlanId;

@@ -11,6 +11,7 @@ import { registerGitHubRoutes } from "./server/githubOAuth.ts";
 import { isAnyAuthProviderConfigured, registerAuthRoutes } from "./server/authRoutes.ts";
 import { registerSaasRoutes } from "./server/saasRoutes.ts";
 import {
+  OWNER_ADMIN_EMAIL,
   broadcastSaasEvent,
   createRateLimiter,
   getClientIp,
@@ -18,7 +19,12 @@ import {
   resolveSaasSession,
   securityHeadersMiddleware,
 } from "./server/security.ts";
-import { checkAndConsumeBuildQuota, recordAuditLog } from "./server/saasStore.ts";
+import {
+  checkAndConsumeBuildQuota,
+  getPlanById,
+  getUserById,
+  recordAuditLog,
+} from "./server/saasStore.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -27,7 +33,7 @@ const PORT = Number(process.env.PORT || 3000);
 const MAX_ZIP_BYTES = 250 * 1024 * 1024;
 const PROJECT_NAME_REGEX = /^[a-zA-Z0-9._\-\s]{2,64}$/;
 const VERSION_NAME_REGEX = /^[a-zA-Z0-9._\-]{1,32}$/;
-const SAFE_UPLOAD_PATH_REGEX = /^uploads\/[a-zA-Z0-9._-]+$/;
+const SAFE_UPLOAD_PATH_REGEX = /^uploads\/(?:[a-f0-9-]{36}\/)?[a-zA-Z0-9._-]+$/;
 
 const LOCAL_DATA_DIR = path.resolve(__dirname, ".data");
 const LOCAL_UPLOADS_DIR = path.resolve(LOCAL_DATA_DIR, "build-inputs");
@@ -41,6 +47,9 @@ export type BuildType = "debug" | "release";
 
 export interface BuildRecord {
   id: string;
+  user_id?: string | null;
+  user_email?: string | null;
+  source_type?: string;
   project_name: string;
   version_name: string;
   build_type: BuildType;
@@ -152,11 +161,15 @@ function isAllowedUploadSuffix(name: string): boolean {
 }
 
 function resolveConfinedUploadPath(objectPath: string): string | null {
-  if (!SAFE_UPLOAD_PATH_REGEX.test(objectPath) || !isAllowedUploadSuffix(objectPath)) {
+  if (
+    !SAFE_UPLOAD_PATH_REGEX.test(objectPath) ||
+    objectPath.includes("..") ||
+    !isAllowedUploadSuffix(objectPath)
+  ) {
     return null;
   }
-  const fileName = objectPath.slice("uploads/".length);
-  const resolved = path.resolve(LOCAL_UPLOADS_DIR, fileName);
+  const relativeName = objectPath.slice("uploads/".length);
+  const resolved = path.resolve(LOCAL_UPLOADS_DIR, relativeName);
   if (!resolved.startsWith(LOCAL_UPLOADS_DIR + path.sep)) {
     return null;
   }
@@ -439,6 +452,7 @@ async function startServer() {
         return;
       }
 
+      fs.mkdirSync(path.dirname(confinedPath), { recursive: true });
       fs.writeFileSync(confinedPath, req.body);
       if (objectPath.toLowerCase().endsWith(".zip")) {
         const inspection = inspectZipArchive(confinedPath);
@@ -533,18 +547,36 @@ async function startServer() {
     });
   });
 
-  // List builds (delegates to nextjs-vercel binding if present, else Supabase or local store)
+  // List builds isolated strictly per authenticated tenant (Owner Admin sees all unless ?scope=mine)
   app.get("/api/builds", async (req: Request, res: Response) => {
     if (await forwardToBoundNextjsService(req, res, "/api/builds")) return;
 
+    const session = resolveSaasSession(req);
+    if (!session) {
+      res.status(401).json({
+        error: "Silakan login terlebih dahulu untuk melihat riwayat build APK Anda.",
+      });
+      return;
+    }
+
+    const isVerifiedOwner =
+      session.role === "owner" &&
+      session.email.toLowerCase() === OWNER_ADMIN_EMAIL &&
+      req.query.scope !== "mine";
+
     const supabase = getServiceSupabase();
     if (supabase) {
-      const { data, error } = await supabase
+      let query = supabase
         .from("builds")
         .select("*")
         .order("created_at", { ascending: false })
         .limit(50);
 
+      if (!isVerifiedOwner) {
+        query = query.eq("user_id", session.userId);
+      }
+
+      const { data, error } = await query;
       if (error) {
         res.status(500).json({ error: error.message });
         return;
@@ -553,15 +585,32 @@ async function startServer() {
       return;
     }
 
-    const builds = readLocalBuilds().sort(
+    const allBuilds = readLocalBuilds().sort(
       (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
     );
+    const builds = isVerifiedOwner
+      ? allBuilds
+      : allBuilds.filter((b) => b.user_id === session.userId);
     res.json({ builds, source: "local" });
   });
 
-  // Step 1: Generate Signed Upload URL
+  // Step 1: Generate User-Scoped Signed Upload URL
   app.post("/api/builds/upload-url", async (req: Request, res: Response) => {
     if (await forwardToBoundNextjsService(req, res, "/api/builds/upload-url")) return;
+
+    const session = resolveSaasSession(req);
+    if (!session) {
+      res.status(401).json({
+        error: "Silakan login atau daftar terlebih dahulu untuk mengunggah arsip build.",
+      });
+      return;
+    }
+
+    const dbUser = await getUserById(session.userId);
+    if (!dbUser || dbUser.is_banned) {
+      res.status(403).json({ error: "Akun Anda tidak aktif atau dinonaktifkan oleh Owner." });
+      return;
+    }
 
     const fileName = typeof req.body?.fileName === "string" ? req.body.fileName.trim() : "";
     const fileSize = typeof req.body?.fileSize === "number" ? req.body.fileSize : 0;
@@ -571,17 +620,24 @@ async function startServer() {
       return;
     }
 
+    const plan = getPlanById(dbUser.plan_id);
+    const planMaxBytes =
+      dbUser.role === "owner" ? MAX_ZIP_BYTES : Math.min(plan.max_zip_mb * 1024 * 1024, MAX_ZIP_BYTES);
+
     const maxBytes = fileName.toLowerCase().endsWith(".manifest.json")
       ? 1024 * 1024
-      : MAX_ZIP_BYTES;
+      : planMaxBytes;
 
     if (fileSize <= 0 || fileSize > maxBytes) {
-      res.status(400).json({ error: "Ukuran file melebihi batas yang diizinkan." });
+      res.status(413).json({
+        error: `Ukuran file melebihi batas paket ${plan.name} (maks ${plan.max_zip_mb} MB). Upgrade paket jika butuh kapasitas lebih besar.`,
+      });
       return;
     }
 
     const sanitizedName = fileName.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 64);
-    const objectPath = `uploads/${Date.now()}-${crypto.randomUUID()}-${sanitizedName}`;
+    const userFolder = session.userId.replace(/[^a-f0-9-]/gi, "");
+    const objectPath = `uploads/${userFolder}/${Date.now()}-${crypto.randomUUID()}-${sanitizedName}`;
 
     const supabase = getServiceSupabase();
     if (supabase) {
@@ -590,7 +646,7 @@ async function startServer() {
         try {
           const { data: items } = await supabase.storage
             .from("build-inputs")
-            .list("uploads", { limit: 100 });
+            .list(`uploads/${userFolder}`, { limit: 100 });
           if (items && items.length > 0) {
             const cutoffMs = Date.now() - 2 * 60 * 60 * 1000;
             const stalePaths = items
@@ -598,7 +654,7 @@ async function startServer() {
                 const ts = item.created_at || item.updated_at;
                 return item.name && ts && new Date(ts).getTime() < cutoffMs;
               })
-              .map((item) => `uploads/${item.name}`);
+              .map((item) => `uploads/${userFolder}/${item.name}`);
             if (stalePaths.length > 0) {
               await supabase.storage.from("build-inputs").remove(stalePaths);
             }
@@ -641,9 +697,18 @@ async function startServer() {
     });
   });
 
-  // Step 2: Insert build row & trigger GitHub Actions
+  // Step 2: Insert tenant-owned build row & trigger GitHub Actions
   app.post("/api/builds/trigger", async (req: Request, res: Response) => {
     if (await forwardToBoundNextjsService(req, res, "/api/builds/trigger")) return;
+
+    const session = resolveSaasSession(req);
+    if (!session) {
+      res.status(401).json({
+        error: "Silakan masuk atau daftar akun terlebih dahulu untuk memulai kompilasi APK.",
+      });
+      return;
+    }
+
     const projectName =
       typeof req.body?.project_name === "string" ? req.body.project_name.trim() : "";
     const versionName =
@@ -656,6 +721,10 @@ async function startServer() {
         : null;
     const inputFilePath =
       typeof req.body?.input_file_path === "string" ? req.body.input_file_path.trim() : "";
+    const sourceType =
+      typeof req.body?.source_type === "string"
+        ? req.body.source_type.trim().slice(0, 24)
+        : "zip";
     const createRelease = Boolean(req.body?.create_release);
 
     if (!PROJECT_NAME_REGEX.test(projectName)) {
@@ -686,20 +755,19 @@ async function startServer() {
       return;
     }
 
-    const session = resolveSaasSession(req);
-    if (isAnyAuthProviderConfigured() && !session) {
-      res.status(401).json({
-        error: "Silakan login terlebih dahulu (Google atau GitHub) untuk memulai kompilasi APK.",
+    // Enforce tenant path ownership (prevent cross-user path spoofing)
+    const expectedPrefix = `uploads/${session.userId.replace(/[^a-f0-9-]/gi, "")}/`;
+    if (!inputFilePath.startsWith(expectedPrefix)) {
+      res.status(403).json({
+        error: "Akses arsip ditolak: file unggahan bukan milik akun Anda.",
       });
       return;
     }
 
-    if (session) {
-      const quota = await checkAndConsumeBuildQuota(session.userId);
-      if (!quota.allowed) {
-        res.status(402).json({ error: quota.reason || "Kuota build paket Anda telah habis." });
-        return;
-      }
+    const quota = await checkAndConsumeBuildQuota(session.userId);
+    if (!quota.allowed) {
+      res.status(402).json({ error: quota.reason || "Kuota build paket Anda telah habis." });
+      return;
     }
 
     const supabase = getServiceSupabase();
@@ -779,7 +847,7 @@ async function startServer() {
         return;
       }
 
-      broadcastSaasEvent("build:created", buildRow);
+      broadcastSaasEvent("build:created", buildRow, "all", session.userId);
       res.status(201).json({ build: buildRow });
       return;
     }
@@ -810,6 +878,10 @@ async function startServer() {
         );
         const buffers: Buffer[] = [];
         for (const partPath of parts) {
+          if (!partPath.startsWith(expectedPrefix)) {
+            res.status(403).json({ error: "Bagian arsip bukan milik akun Anda." });
+            return;
+          }
           const partResolved = resolveConfinedUploadPath(partPath);
           if (!partResolved || !fs.existsSync(partResolved)) {
             res.status(400).json({ error: `Bagian arsip hilang: ${partPath}` });
@@ -832,6 +904,9 @@ async function startServer() {
     const now = new Date().toISOString();
     const record: BuildRecord = {
       id: crypto.randomUUID(),
+      user_id: session.userId,
+      user_email: session.email,
+      source_type: sourceType,
       project_name: projectName,
       version_name: versionName,
       build_type: buildType,
@@ -850,8 +925,8 @@ async function startServer() {
     };
 
     const existing = readLocalBuilds();
-    writeLocalBuilds([record, ...existing.slice(0, 49)]);
-    broadcastSaasEvent("build:created", record);
+    writeLocalBuilds([record, ...existing.slice(0, 199)]);
+    broadcastSaasEvent("build:created", record, "all", session.userId);
 
     res.status(201).json({ build: record, mode: "local" });
   });
@@ -905,7 +980,7 @@ async function startServer() {
         return;
       }
       if (updatedRow) {
-        broadcastSaasEvent("build:updated", updatedRow);
+        broadcastSaasEvent("build:updated", updatedRow, "all", updatedRow.user_id || null);
       }
       res.json({ ok: true });
       return;
@@ -937,7 +1012,7 @@ async function startServer() {
       updated_at: new Date().toISOString(),
     };
     writeLocalBuilds(builds);
-    broadcastSaasEvent("build:updated", builds[idx]);
+    broadcastSaasEvent("build:updated", builds[idx], "all", builds[idx].user_id || null);
     res.json({ ok: true });
   });
 

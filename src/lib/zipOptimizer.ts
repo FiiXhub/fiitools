@@ -113,10 +113,17 @@ function uploadBlobWithProgress(
   });
 }
 
-async function requestSignedUploadUrl(fileName: string, fileSize: number) {
+async function requestSignedUploadUrl(
+  fileName: string,
+  fileSize: number,
+  authHeaders?: () => Record<string, string>
+) {
   const res = await fetch("/api/builds/upload-url", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      ...(authHeaders ? authHeaders() : {}),
+    },
     body: JSON.stringify({ fileName, fileSize }),
   });
   const data = await res.json();
@@ -129,7 +136,8 @@ async function requestSignedUploadUrl(fileName: string, fileSize: number) {
 export async function uploadProjectArchive(
   selectedFile: File,
   onProgress: (percent: number) => void,
-  onStage: (stage: string) => void
+  onStage: (stage: string) => void,
+  authHeaders?: () => Record<string, string>
 ): Promise<string> {
   let fileToUpload = selectedFile;
 
@@ -147,7 +155,11 @@ export async function uploadProjectArchive(
   // Case 1: Single direct upload (<= 40 MB)
   if (fileToUpload.size <= SINGLE_UPLOAD_MAX_BYTES) {
     onStage("Mengunggah arsip ke Supabase Storage...");
-    const sign = await requestSignedUploadUrl(fileToUpload.name, fileToUpload.size);
+    const sign = await requestSignedUploadUrl(
+      fileToUpload.name,
+      fileToUpload.size,
+      authHeaders
+    );
     await uploadBlobWithProgress(
       sign.signedUrl,
       fileToUpload,
@@ -172,7 +184,7 @@ export async function uploadProjectArchive(
     const partName = `${baseSafeName}.p${String(i + 1).padStart(3, "0")}.part.bin`;
 
     onStage(`Mengunggah bagian ${i + 1} dari ${totalParts} (35 MB/bagian)...`);
-    const sign = await requestSignedUploadUrl(partName, chunkBlob.size);
+    const sign = await requestSignedUploadUrl(partName, chunkBlob.size, authHeaders);
 
     await uploadBlobWithProgress(
       sign.signedUrl,
@@ -202,7 +214,8 @@ export async function uploadProjectArchive(
 
   const manifestSign = await requestSignedUploadUrl(
     `${baseSafeName}.manifest.json`,
-    manifestBlob.size
+    manifestBlob.size,
+    authHeaders
   );
 
   await uploadBlobWithProgress(

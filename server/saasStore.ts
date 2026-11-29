@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { OWNER_ADMIN_EMAIL } from "./security.ts";
+import { OWNER_ADMIN_EMAIL, hashPassword, verifyPassword } from "./security.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -64,8 +64,9 @@ export interface SaasUserRecord {
   email: string;
   name: string;
   avatar_url: string | null;
-  primary_provider: "google" | "github";
+  primary_provider: "google" | "github" | "email";
   github_login: string | null;
+  password_hash?: string | null;
   role: "owner" | "user";
   plan_id: PlanId;
   subscription_status: "active" | "past_due" | "canceled";
@@ -288,6 +289,138 @@ export async function upsertOAuthUser(input: {
   store.users.unshift(created);
   writeLocalStore(store);
   return created;
+}
+
+export async function registerEmailUser(input: {
+  email: string;
+  name: string;
+  password: string;
+}): Promise<SaasUserRecord> {
+  const normalizedEmail = input.email.trim().toLowerCase();
+  if (normalizedEmail === OWNER_ADMIN_EMAIL) {
+    throw new Error(
+      `Akun Owner (${OWNER_ADMIN_EMAIL}) dilindungi dan hanya dapat masuk melalui Google OAuth terverifikasi.`
+    );
+  }
+  const cleanName = input.name.trim().slice(0, 64);
+  const passwordHash = hashPassword(input.password);
+  const now = new Date().toISOString();
+  const starter = getPlanById("starter");
+  const supabase = getSupabaseClient();
+
+  if (supabase) {
+    const { data: existing } = await supabase
+      .from("users")
+      .select("id")
+      .ilike("email", normalizedEmail)
+      .maybeSingle();
+    if (existing) {
+      throw new Error("Email ini sudah terdaftar. Silakan masuk atau gunakan Google/GitHub.");
+    }
+
+    const { data: created, error } = await supabase
+      .from("users")
+      .insert({
+        email: normalizedEmail,
+        name: cleanName,
+        avatar_url: null,
+        primary_provider: "email",
+        github_login: null,
+        password_hash: passwordHash,
+        role: "user",
+        plan_id: starter.id,
+        subscription_status: "active",
+        monthly_build_limit: starter.monthly_build_limit,
+        monthly_builds_used: 0,
+        quota_reset_at: nextMonthResetIso(),
+        is_banned: false,
+        last_login_at: now,
+      })
+      .select("*")
+      .single();
+
+    if (error || !created) {
+      throw new Error(error?.message || "Gagal mendaftarkan akun baru.");
+    }
+    return created as SaasUserRecord;
+  }
+
+  const store = readLocalStore();
+  if (store.users.some((u) => u.email.toLowerCase() === normalizedEmail)) {
+    throw new Error("Email ini sudah terdaftar. Silakan masuk atau gunakan Google/GitHub.");
+  }
+
+  const created: SaasUserRecord = {
+    id: crypto.randomUUID(),
+    email: normalizedEmail,
+    name: cleanName,
+    avatar_url: null,
+    primary_provider: "email",
+    github_login: null,
+    password_hash: passwordHash,
+    role: "user",
+    plan_id: starter.id,
+    subscription_status: "active",
+    monthly_build_limit: starter.monthly_build_limit,
+    monthly_builds_used: 0,
+    quota_reset_at: nextMonthResetIso(),
+    is_banned: false,
+    last_login_at: now,
+    created_at: now,
+  };
+  store.users.unshift(created);
+  writeLocalStore(store);
+  return created;
+}
+
+export async function authenticateEmailUser(input: {
+  email: string;
+  password: string;
+}): Promise<SaasUserRecord | null> {
+  const normalizedEmail = input.email.trim().toLowerCase();
+  if (normalizedEmail === OWNER_ADMIN_EMAIL) {
+    throw new Error(
+      `Akun Owner (${OWNER_ADMIN_EMAIL}) wajib masuk menggunakan tombol Google OAuth terverifikasi.`
+    );
+  }
+
+  const now = new Date().toISOString();
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { data: found } = await supabase
+      .from("users")
+      .select("*")
+      .ilike("email", normalizedEmail)
+      .maybeSingle();
+    const rec = found as SaasUserRecord | null;
+    if (!rec || !rec.password_hash || !verifyPassword(input.password, rec.password_hash)) {
+      return null;
+    }
+    if (rec.is_banned) {
+      throw new Error("Akun ini sedang dinonaktifkan oleh Owner.");
+    }
+    const { data: updated } = await supabase
+      .from("users")
+      .update({ last_login_at: now })
+      .eq("id", rec.id)
+      .select("*")
+      .single();
+    return (updated as SaasUserRecord) || rec;
+  }
+
+  const store = readLocalStore();
+  const idx = store.users.findIndex((u) => u.email.toLowerCase() === normalizedEmail);
+  if (idx === -1) return null;
+  const rec = store.users[idx];
+  if (!rec.password_hash || !verifyPassword(input.password, rec.password_hash)) {
+    return null;
+  }
+  if (rec.is_banned) {
+    throw new Error("Akun ini sedang dinonaktifkan oleh Owner.");
+  }
+  store.users[idx] = { ...rec, last_login_at: now };
+  writeLocalStore(store);
+  return store.users[idx];
 }
 
 export async function getUserById(userId: string): Promise<SaasUserRecord | null> {
