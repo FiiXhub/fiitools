@@ -10,6 +10,7 @@ import {
   Loader2,
   RefreshCw,
   Search,
+  Usb,
   X,
   XCircle,
 } from "lucide-react";
@@ -27,6 +28,7 @@ interface BuildHistoryBentoProps {
   onSelect: (id: string) => void;
   onRefresh: () => void;
   onFocusUpload: () => void;
+  onInstallUsb: (build: BuildRecord) => void;
 }
 
 function isSafeDownloadUrl(url: string | null): boolean {
@@ -59,6 +61,7 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
   onSelect,
   onRefresh,
   onFocusUpload,
+  onInstallUsb,
 }) => {
   const [statusFilter, setStatusFilter] = useState<"all" | BuildStatus>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -338,15 +341,29 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
                   </button>
 
                   {canDownload && item.output_apk_url && (
-                    <a
-                      href={item.output_apk_url}
-                      download
-                      onClick={(e) => e.stopPropagation()}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#111216] px-3 py-1.5 text-xs font-semibold text-white whitespace-nowrap transition-transform active:scale-[0.98] hover:bg-[#b91c1c]"
-                    >
-                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Unduh .apk</span>
-                    </a>
+                    <>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onInstallUsb(item);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-[#b91c1c] bg-white px-3 py-1.5 text-xs font-semibold text-[#b91c1c] whitespace-nowrap transition-colors hover:bg-red-50/70 focus-visible:outline-2 focus-visible:outline-[#b91c1c]"
+                      >
+                        <Usb className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Install USB</span>
+                      </button>
+
+                      <a
+                        href={item.output_apk_url}
+                        download
+                        onClick={(e) => e.stopPropagation()}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#111216] px-3 py-1.5 text-xs font-semibold text-white whitespace-nowrap transition-transform active:scale-[0.98] hover:bg-[#b91c1c]"
+                      >
+                        <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Unduh .apk</span>
+                      </a>
+                    </>
                   )}
                 </div>
               </div>

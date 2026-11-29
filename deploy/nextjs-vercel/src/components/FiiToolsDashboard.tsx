@@ -13,8 +13,10 @@ import {
   Search,
   Terminal,
   Upload,
+  Usb,
   XCircle,
 } from "lucide-react";
+import { UsbInstallModal } from "@/components/UsbInstallModal";
 import { BuildRecord, BuildStatus, BuildType, getPublicSupabaseClient } from "@/lib/supabase";
 import {
   formatUploadErrorMessage,
@@ -42,6 +44,7 @@ export default function FiiToolsDashboard() {
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [usbInstallBuild, setUsbInstallBuild] = useState<BuildRecord | null>(null);
   const [notificationPermission, setNotificationPermission] = useState<
     NotificationPermission | "unsupported"
   >("default");
@@ -606,15 +609,29 @@ export default function FiiToolsDashboard() {
                       </button>
 
                       {item.status === "success" && item.output_apk_url && (
-                        <a
-                          href={item.output_apk_url}
-                          onClick={(e) => e.stopPropagation()}
-                          download
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#111216] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#b91c1c]"
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                          Unduh APK
-                        </a>
+                        <>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setUsbInstallBuild(item);
+                            }}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-[#b91c1c] bg-white px-3 py-1.5 text-xs font-semibold text-[#b91c1c] whitespace-nowrap hover:bg-red-50/70"
+                          >
+                            <Usb className="h-3.5 w-3.5" />
+                            Install USB
+                          </button>
+
+                          <a
+                            href={item.output_apk_url}
+                            onClick={(e) => e.stopPropagation()}
+                            download
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-[#111216] px-3 py-1.5 text-xs font-semibold text-white whitespace-nowrap hover:bg-[#b91c1c]"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            Unduh APK
+                          </a>
+                        </>
                       )}
                     </div>
                   </div>
@@ -651,6 +668,11 @@ export default function FiiToolsDashboard() {
           </section>
         </main>
       </div>
+
+      <UsbInstallModal
+        build={usbInstallBuild}
+        onClose={() => setUsbInstallBuild(null)}
+      />
     </div>
   );
 }

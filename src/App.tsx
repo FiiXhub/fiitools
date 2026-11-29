@@ -6,6 +6,7 @@ import { BuildHistoryBento } from "./components/BuildHistoryBento";
 import { LogInspectorBento } from "./components/LogInspectorBento";
 import { BlueprintsView } from "./components/BlueprintsView";
 import { DomainSetupView } from "./components/DomainSetupView";
+import { UsbInstallModal } from "./components/UsbInstallModal";
 import type { BuildRecord, BuildStatus, ConfigStatus } from "./types/build";
 
 const NOTIFICATION_PREF_KEY = "fiitools_notifications_enabled";
@@ -23,6 +24,7 @@ export default function App() {
   const [loadingBuilds, setLoadingBuilds] = useState(true);
   const [buildsError, setBuildsError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [usbInstallBuild, setUsbInstallBuild] = useState<BuildRecord | null>(null);
   const [configStatus, setConfigStatus] = useState<ConfigStatus | null>(null);
   const [notificationPermission, setNotificationPermission] = useState<
     NotificationPermission | "unsupported"
@@ -380,6 +382,7 @@ export default function App() {
                 onSelect={setSelectedId}
                 onRefresh={loadBuilds}
                 onFocusUpload={handleStartBuild}
+                onInstallUsb={setUsbInstallBuild}
               />
 
               <LogInspectorBento build={selectedBuild} />
@@ -410,6 +413,11 @@ export default function App() {
           </div>
         </footer>
       </div>
+
+      <UsbInstallModal
+        build={usbInstallBuild}
+        onClose={() => setUsbInstallBuild(null)}
+      />
     </div>
   );
 }
