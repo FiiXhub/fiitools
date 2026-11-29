@@ -1,6 +1,10 @@
 import React, { useRef, useState } from "react";
 import { AlertCircle, FileArchive, Loader2, Upload } from "lucide-react";
 import type { BuildRecord, BuildType } from "../types/build";
+import {
+  formatUploadErrorMessage,
+  optimizeAndroidZipIfNeeded,
+} from "../lib/zipOptimizer";
 
 const MAX_BYTES = 250 * 1024 * 1024;
 
@@ -52,6 +56,7 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadStage, setUploadStage] = useState<string>("Mengunggah arsip ke Signed URL");
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -81,13 +86,30 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
     try {
       setSubmitting(true);
       setUploadProgress(0);
+      setUploadStage("Menyiapkan arsip proyek...");
+
+      let fileToUpload = selectedFile;
+      if (selectedFile.size > 45 * 1024 * 1024) {
+        setUploadStage("Memangkas cache build/ & .gradle/ sebelum unggah...");
+        const opt = await optimizeAndroidZipIfNeeded(selectedFile);
+        fileToUpload = opt.file;
+        if (opt.wasOptimized) {
+          const beforeMb = (opt.originalBytes / (1024 * 1024)).toFixed(1);
+          const afterMb = (opt.finalBytes / (1024 * 1024)).toFixed(1);
+          setUploadStage(`Arsip dirampingkan (${beforeMb} MB → ${afterMb} MB). Mengunggah...`);
+        } else {
+          setUploadStage("Mengunggah arsip ke Signed URL");
+        }
+      } else {
+        setUploadStage("Mengunggah arsip ke Signed URL");
+      }
 
       const signRes = await fetch("/api/builds/upload-url", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          fileName: selectedFile.name,
-          fileSize: selectedFile.size,
+          fileName: fileToUpload.name,
+          fileSize: fileToUpload.size,
         }),
       });
       const signData = await signRes.json();
@@ -95,7 +117,8 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
         throw new Error(signData.error || "Gagal membuat Signed Upload URL.");
       }
 
-      await uploadArchiveWithProgress(signData.signedUrl, selectedFile, setUploadProgress);
+      await uploadArchiveWithProgress(signData.signedUrl, fileToUpload, setUploadProgress);
+      setUploadStage("Memicu GitHub Actions runner...");
 
       const triggerRes = await fetch("/api/builds/trigger", {
         method: "POST",
@@ -119,7 +142,8 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
       setUploadProgress(0);
       if (fileInputRef.current) fileInputRef.current.value = "";
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Terjadi kegagalan saat memproses build.");
+      const raw = err instanceof Error ? err.message : "Terjadi kegagalan saat memproses build.";
+      setErrorMsg(formatUploadErrorMessage(raw));
     } finally {
       setSubmitting(false);
     }
@@ -137,8 +161,9 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
             Konfigurasi & Unggah Proyek
           </h2>
           <p className="mt-1 text-xs leading-relaxed text-[#5a606e]">
-            Unggah langsung ke bucket <span className="font-mono-tabular">build-inputs</span> via
-            Signed URL · Maks 250 MB (.zip)
+            Unggah langsung ke <span className="font-mono-tabular">build-inputs</span> · Cache{" "}
+            <span className="font-mono-tabular">.gradle/</span> &amp;{" "}
+            <span className="font-mono-tabular">build/</span> dipangkas otomatis bila &gt; 45 MB
           </p>
         </div>
       </div>
@@ -255,9 +280,9 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
 
         {submitting && (
           <div className="space-y-1.5 pt-1">
-            <div className="flex items-center justify-between text-xs font-medium text-[#5a606e]">
-              <span>Mengunggah arsip ke Signed URL</span>
-              <span className="font-mono-tabular text-[#111216]">{uploadProgress}%</span>
+            <div className="flex items-center justify-between gap-2 text-xs font-medium text-[#5a606e]">
+              <span className="truncate">{uploadStage}</span>
+              <span className="font-mono-tabular shrink-0 text-[#111216]">{uploadProgress}%</span>
             </div>
             <div className="h-2 overflow-hidden rounded-full bg-[#e2e4ea]">
               <div

@@ -16,6 +16,10 @@ import {
   XCircle,
 } from "lucide-react";
 import { BuildRecord, BuildStatus, BuildType, getPublicSupabaseClient } from "@/lib/supabase";
+import {
+  formatUploadErrorMessage,
+  optimizeAndroidZipIfNeeded,
+} from "@/lib/zipOptimizer";
 
 const NOTIFICATION_PREF_KEY = "fiitools_notifications_enabled";
 
@@ -228,20 +232,26 @@ export default function FiiToolsDashboard() {
       setSubmitting(true);
       setUploadProgress(0);
 
+      let fileToUpload = selectedFile;
+      if (selectedFile.size > 45 * 1024 * 1024) {
+        const opt = await optimizeAndroidZipIfNeeded(selectedFile);
+        fileToUpload = opt.file;
+      }
+
       // 1. Minta Signed Upload URL dari API Route Vercel
       const signRes = await fetch("/api/builds/upload-url", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          fileName: selectedFile.name,
-          fileSize: selectedFile.size,
+          fileName: fileToUpload.name,
+          fileSize: fileToUpload.size,
         }),
       });
       const signData = await signRes.json();
       if (!signRes.ok) throw new Error(signData.error || "Gagal meminta Signed URL.");
 
       // 2. Upload langsung dari browser ke Supabase Storage `build-inputs`
-      await uploadWithProgress(signData.signedUrl, selectedFile, setUploadProgress);
+      await uploadWithProgress(signData.signedUrl, fileToUpload, setUploadProgress);
 
       // 3. Catat ke Supabase DB & Trigger GitHub Actions
       const trigRes = await fetch("/api/builds/trigger", {
@@ -262,7 +272,8 @@ export default function FiiToolsDashboard() {
       setProjectName("");
       setUploadProgress(0);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : "Gagal memproses build.");
+      const raw = err instanceof Error ? err.message : "Gagal memproses build.";
+      setFormError(formatUploadErrorMessage(raw));
     } finally {
       setSubmitting(false);
     }
