@@ -256,6 +256,13 @@ const BLUEPRINT_ALLOWLIST: Array<{
     diskPath: path.resolve(__dirname, "supabase/schema.sql"),
   },
   {
+    id: "supabase-cleanup-cron",
+    title: "Jadwal PG Cron Pembersihan Artefak (> 7 Hari)",
+    filePath: "supabase/cleanup_cron.sql",
+    category: "Supabase",
+    diskPath: path.resolve(__dirname, "supabase/cleanup_cron.sql"),
+  },
+  {
     id: "github-workflow",
     title: "Workflow Runner Android APK",
     filePath: ".github/workflows/build-apk.yml",
@@ -825,6 +832,71 @@ async function startServer() {
     };
     writeLocalBuilds(builds);
     res.json({ ok: true });
+  });
+
+  // Authenticated artifact cleanup endpoint (called by Supabase pg_cron or admin automation)
+  app.post("/api/builds/cleanup", async (req: Request, res: Response) => {
+    if (await forwardToBoundNextjsService(req, res, "/api/builds/cleanup")) return;
+
+    const secret = process.env.BUILD_WEBHOOK_SECRET;
+    if (!secret) {
+      res.status(500).json({ error: "BUILD_WEBHOOK_SECRET belum dikonfigurasi." });
+      return;
+    }
+
+    const authHeader = req.headers.authorization || "";
+    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    if (!token || !safeCompareSecret(token, secret)) {
+      res.status(401).json({ error: "Unauthorized cleanup request." });
+      return;
+    }
+
+    const rawDays = typeof req.body?.retention_days === "number" ? req.body.retention_days : 7;
+    const retentionDays = Math.min(Math.max(Math.floor(rawDays), 1), 365);
+    const cutoffIso = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000).toISOString();
+
+    const supabase = getServiceSupabase();
+    if (!supabase) {
+      res.json({ ok: true, mode: "local", deletedApkCount: 0 });
+      return;
+    }
+
+    const { data: expiredBuilds, error: fetchError } = await supabase
+      .from("builds")
+      .select("id, output_apk_url")
+      .not("output_apk_url", "is", null)
+      .lt("created_at", cutoffIso)
+      .limit(200);
+
+    if (fetchError) {
+      res.status(500).json({ error: fetchError.message });
+      return;
+    }
+
+    const marker = "/storage/v1/object/public/apk-outputs/";
+    const pathsToDelete: string[] = [];
+    const expiredIds: string[] = [];
+
+    for (const row of expiredBuilds || []) {
+      expiredIds.push(row.id);
+      if (typeof row.output_apk_url === "string" && row.output_apk_url.includes(marker)) {
+        const objPath = decodeURIComponent(row.output_apk_url.split(marker, 2)[1]);
+        if (objPath && !objPath.includes("..")) {
+          pathsToDelete.push(objPath);
+        }
+      }
+    }
+
+    let deletedApkCount = 0;
+    if (pathsToDelete.length > 0) {
+      const { error: rmErr } = await supabase.storage.from("apk-outputs").remove(pathsToDelete);
+      if (!rmErr) deletedApkCount = pathsToDelete.length;
+    }
+    if (expiredIds.length > 0) {
+      await supabase.from("builds").update({ output_apk_url: null }).in("id", expiredIds);
+    }
+
+    res.json({ ok: true, retentionDays, deletedApkCount, clearedBuildRows: expiredIds.length });
   });
 
   // Serve real generated blueprint files from explicit allowlist

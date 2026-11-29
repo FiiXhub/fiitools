@@ -31,6 +31,16 @@ export async function GET() {
       ),
     },
     {
+      id: "supabase-cleanup-cron",
+      title: "Jadwal PG Cron Pembersihan Artefak (> 7 Hari)",
+      filePath: "supabase/cleanup_cron.sql",
+      category: "Supabase",
+      content: readIfExists(
+        path.resolve(repoRoot, "supabase/cleanup_cron.sql"),
+        "-- Lihat berkas supabase/cleanup_cron.sql pada repositori GitHub FiiTools."
+      ),
+    },
+    {
       id: "github-workflow",
       title: "Workflow Runner Android APK",
       filePath: ".github/workflows/build-apk.yml",

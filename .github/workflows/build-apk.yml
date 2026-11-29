@@ -58,12 +58,13 @@ jobs:
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       BUILD_WEBHOOK_SECRET: ${{ secrets.BUILD_WEBHOOK_SECRET }}
       FIITOOLS_CALLBACK_URL: ${{ secrets.FIITOOLS_CALLBACK_URL }}
+      GRADLE_USER_HOME: ${{ runner.temp }}/gradle-user-home
 
     steps:
       - name: Validasi parameter input & secrets
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/fiitools_work/src"
+          mkdir -p "$RUNNER_TEMP/fiitools_work/src" "$GRADLE_USER_HOME"
           ERR_FILE="$RUNNER_TEMP/fiitools_work/gradle_error.log"
 
           if [ -z "$BUILD_ID" ] || [ -z "$INPUT_FILE_PATH" ]; then
@@ -201,21 +202,36 @@ jobs:
           SRC_DIR="$RUNNER_TEMP/fiitools_work/src"
           ERR_FILE="$RUNNER_TEMP/fiitools_work/gradle_error.log"
 
-          GRADLEW_PATH=$(find "$SRC_DIR" -maxdepth 4 -name "gradlew" | head -n 1 || true)
-          if [ -n "$GRADLEW_PATH" ]; then
+          # Prioritaskan ./android-admin-listener jika ada di workspace atau di dalam arsip ekstrak
+          if [ -d "$SRC_DIR/android-admin-listener" ] && ( [ -f "$SRC_DIR/android-admin-listener/gradlew" ] || [ -f "$SRC_DIR/android-admin-listener/settings.gradle.kts" ] || [ -f "$SRC_DIR/android-admin-listener/settings.gradle" ] || [ -f "$SRC_DIR/android-admin-listener/build.gradle.kts" ] || [ -f "$SRC_DIR/android-admin-listener/build.gradle" ] ); then
+            if [ -f "$SRC_DIR/android-admin-listener/gradlew" ]; then
+              GRADLEW_PATH="$SRC_DIR/android-admin-listener/gradlew"
+            else
+              PROJECT_DIR="$SRC_DIR/android-admin-listener"
+            fi
+          fi
+
+          if [ -z "${GRADLEW_PATH:-}" ] && [ -z "${PROJECT_DIR:-}" ]; then
+            GRADLEW_PATH=$(find "$SRC_DIR" -maxdepth 4 -name "gradlew" | head -n 1 || true)
+          fi
+
+          if [ -n "${GRADLEW_PATH:-}" ]; then
             PROJECT_DIR=$(dirname "$GRADLEW_PATH")
             sed -i 's/\r$//' "$PROJECT_DIR/gradlew"
             chmod +x "$PROJECT_DIR/gradlew"
             GRADLE_CMD="./gradlew"
           else
-            # Proyek diekspor tanpa gradlew — cari root Gradle dari settings.gradle(.kts) atau build.gradle(.kts)
-            SETTINGS_PATH=$(find "$SRC_DIR" -maxdepth 4 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) | awk '{ print gsub("/","/"), $0 }' | sort -n | head -n 1 | cut -d' ' -f2- || true)
-            if [ -n "$SETTINGS_PATH" ]; then
-              PROJECT_DIR=$(dirname "$SETTINGS_PATH")
-            else
-              BUILD_GRADLE_PATH=$(find "$SRC_DIR" -maxdepth 4 \( -name "build.gradle.kts" -o -name "build.gradle" \) | awk '{ print gsub("/","/"), $0 }' | sort -n | head -n 1 | cut -d' ' -f2- || true)
-              if [ -n "$BUILD_GRADLE_PATH" ]; then
-                PROJECT_DIR=$(dirname "$BUILD_GRADLE_PATH")
+            if [ -z "${PROJECT_DIR:-}" ]; then
+              SETTINGS_PATH=$(find "$SRC_DIR" -maxdepth 4 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) | awk '{ print gsub("/","/"), $0 }' | sort -n | head -n 1 | cut -d' ' -f2- || true)
+              if [ -n "$SETTINGS_PATH" ]; then
+                PROJECT_DIR=$(dirname "$SETTINGS_PATH")
+              else
+                BUILD_GRADLE_PATH=$(find "$SRC_DIR" -maxdepth 4 \( -name "build.gradle.kts" -o -name "build.gradle" \) | awk '{ print gsub("/","/"), $0 }' | sort -n | head -n 1 | cut -d' ' -f2- || true)
+                if [ -n "$BUILD_GRADLE_PATH" ]; then
+                  PROJECT_DIR=$(dirname "$BUILD_GRADLE_PATH")
+                elif [ -d "./android-admin-listener" ]; then
+                  PROJECT_DIR="$(pwd)/android-admin-listener"
+                fi
               fi
             fi
 
@@ -258,20 +274,21 @@ jobs:
             fi
           fi
 
+          mkdir -p "$GRADLE_USER_HOME"
           echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
           echo "gradle_cmd=$GRADLE_CMD" >> "$GITHUB_OUTPUT"
           echo "sdk.dir=${ANDROID_HOME:-$ANDROID_SDK_ROOT}" > "$PROJECT_DIR/local.properties"
-          echo "Direktori proyek: $PROJECT_DIR (perintah: $GRADLE_CMD)"
+          echo "Direktori proyek: $PROJECT_DIR (perintah: $GRADLE_CMD, GRADLE_USER_HOME: $GRADLE_USER_HOME)"
 
-      - name: Kompilasi Android APK (${{ env.BUILD_TYPE }})
+      - name: Build with Gradle
         id: compile
+        working-directory: ${{ steps.prepare.outputs.project_dir }}
         shell: bash
         run: |
           PROJECT_DIR="${{ steps.prepare.outputs.project_dir }}"
           GRADLE_CMD="${{ steps.prepare.outputs.gradle_cmd }}"
           ERR_FILE="$RUNNER_TEMP/fiitools_work/gradle_error.log"
           BUILD_LOG="$RUNNER_TEMP/fiitools_work/gradle_build.log"
-          cd "$PROJECT_DIR"
 
           if [ "$BUILD_TYPE" = "release" ]; then
             TASK="assembleRelease"
@@ -465,14 +482,21 @@ jobs:
           except Exception as e:
               print("Info pembersihan build-inputs:", e)
 
-          # Simpan hanya 10 APK terbaru di apk-outputs agar kuota Supabase Storage tidak cepat penuh
+          # Hapus APK di apk-outputs yang lebih tua dari 7 hari ATAU melewati 10 APK terbaru
           try:
-              old_builds = req(
+              cutoff_7d = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+              expired_7d = req(
+                  "GET",
+                  f"/rest/v1/builds?select=id,output_apk_url&output_apk_url=not.is.null&created_at=lt.{urllib.parse.quote(cutoff_7d)}&limit=100"
+              ) or []
+              over_limit = req(
                   "GET",
                   "/rest/v1/builds?select=id,output_apk_url&status=eq.success&output_apk_url=not.is.null&order=created_at.desc&offset=10&limit=50"
               ) or []
+              merged = {row["id"]: row for row in (expired_7d + over_limit)}.values()
               marker = "/storage/v1/object/public/apk-outputs/"
-              for row in old_builds:
+              pruned_count = 0
+              for row in merged:
                   url = row.get("output_apk_url") or ""
                   if marker in url:
                       obj_path = urllib.parse.unquote(url.split(marker, 1)[1])
@@ -481,8 +505,9 @@ jobs:
                       except Exception:
                           pass
                   req("PATCH", f"/rest/v1/builds?id=eq.{row['id']}", {"output_apk_url": None})
-              if old_builds:
-                  print(f"Retensi otomatis: {len(old_builds)} APK lama dipangkas dari apk-outputs.")
+                  pruned_count += 1
+              if pruned_count:
+                  print(f"Retensi otomatis: {pruned_count} APK lama (>7 hari / >10 build) dipangkas dari apk-outputs.")
           except Exception as e:
               print("Info retensi apk-outputs:", e)
           PY
