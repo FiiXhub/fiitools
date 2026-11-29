@@ -63,15 +63,19 @@ export interface BuildRecord {
 }
 
 function ensureLocalDirs() {
-  fs.mkdirSync(LOCAL_UPLOADS_DIR, { recursive: true });
-  if (!fs.existsSync(LOCAL_BUILDS_FILE)) {
-    fs.writeFileSync(LOCAL_BUILDS_FILE, "[]", "utf8");
+  try {
+    fs.mkdirSync(LOCAL_UPLOADS_DIR, { recursive: true });
+    if (!fs.existsSync(LOCAL_BUILDS_FILE)) {
+      fs.writeFileSync(LOCAL_BUILDS_FILE, "[]", "utf8");
+    }
+  } catch {
+    // Read-only filesystem fallback
   }
 }
 
 function readLocalBuilds(): BuildRecord[] {
-  ensureLocalDirs();
   try {
+    if (!fs.existsSync(LOCAL_BUILDS_FILE)) return [];
     const raw = fs.readFileSync(LOCAL_BUILDS_FILE, "utf8");
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as BuildRecord[]) : [];
@@ -81,8 +85,12 @@ function readLocalBuilds(): BuildRecord[] {
 }
 
 function writeLocalBuilds(records: BuildRecord[]) {
-  ensureLocalDirs();
-  fs.writeFileSync(LOCAL_BUILDS_FILE, JSON.stringify(records, null, 2), "utf8");
+  try {
+    ensureLocalDirs();
+    fs.writeFileSync(LOCAL_BUILDS_FILE, JSON.stringify(records, null, 2), "utf8");
+  } catch {
+    // Read-only filesystem fallback
+  }
 }
 
 function getSupabaseEnv() {

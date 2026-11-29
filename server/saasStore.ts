@@ -124,13 +124,10 @@ function nextMonthResetIso(): string {
 }
 
 function readLocalStore(): LocalSaasStore {
-  fs.mkdirSync(path.dirname(LOCAL_SAAS_FILE), { recursive: true });
-  if (!fs.existsSync(LOCAL_SAAS_FILE)) {
-    const initial: LocalSaasStore = { users: [], invoices: [], auditLogs: [] };
-    fs.writeFileSync(LOCAL_SAAS_FILE, JSON.stringify(initial, null, 2), "utf8");
-    return initial;
-  }
   try {
+    if (!fs.existsSync(LOCAL_SAAS_FILE)) {
+      return { users: [], invoices: [], auditLogs: [] };
+    }
     const parsed = JSON.parse(fs.readFileSync(LOCAL_SAAS_FILE, "utf8")) as Partial<LocalSaasStore>;
     return {
       users: Array.isArray(parsed.users) ? parsed.users : [],
@@ -143,8 +140,12 @@ function readLocalStore(): LocalSaasStore {
 }
 
 function writeLocalStore(data: LocalSaasStore) {
-  fs.mkdirSync(path.dirname(LOCAL_SAAS_FILE), { recursive: true });
-  fs.writeFileSync(LOCAL_SAAS_FILE, JSON.stringify(data, null, 2), "utf8");
+  try {
+    fs.mkdirSync(path.dirname(LOCAL_SAAS_FILE), { recursive: true });
+    fs.writeFileSync(LOCAL_SAAS_FILE, JSON.stringify(data, null, 2), "utf8");
+  } catch {
+    // Read-only filesystem fallback
+  }
 }
 
 export function getPlanById(planId: string): SaasPlan {
