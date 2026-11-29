@@ -280,8 +280,7 @@ jobs:
           echo "gradle_cmd=$GRADLE_CMD" >> "$GITHUB_OUTPUT"
           echo "sdk.dir=${ANDROID_HOME:-$ANDROID_SDK_ROOT}" > "$PROJECT_DIR/local.properties"
 
-          if [ "$BUILD_TYPE" = "debug" ]; then
-            PROJECT_DIR="$PROJECT_DIR" python3 - <<'PY'
+          PROJECT_DIR="$PROJECT_DIR" python3 - <<'PY'
           import os, re, subprocess
 
           project_dir = os.path.realpath(os.environ["PROJECT_DIR"])
@@ -407,7 +406,6 @@ jobs:
               create_debug_keystore(root_keystore, *fallback_creds)
               generated.add(root_keystore)
           PY
-          fi
 
           echo "Direktori proyek: $PROJECT_DIR (perintah: $GRADLE_CMD, GRADLE_USER_HOME: $GRADLE_USER_HOME)"
 
@@ -428,7 +426,92 @@ jobs:
           fi
 
           set -o pipefail
-          "$GRADLE_CMD" "$TASK" --no-daemon --console=plain 2>&1 | tee "$BUILD_LOG" || {
+          BUILD_OK=true
+          "$GRADLE_CMD" "$TASK" --no-daemon --console=plain 2>&1 | tee "$BUILD_LOG" || BUILD_OK=false
+
+          if [ "$BUILD_OK" = "false" ] && grep -qE "Missing classes detected while running R8|missing_rules\.txt" "$BUILD_LOG"; then
+            echo "R8 mendeteksi kelas compile-only yang hilang; menerapkan aturan -dontwarn otomatis dari missing_rules.txt..."
+            APPLIED_R8=$(PROJECT_DIR="$PROJECT_DIR" python3 - <<'PY'
+          import os, re
+
+          project_dir = os.path.realpath(os.environ["PROJECT_DIR"])
+          rule_pattern = re.compile(r"^-dontwarn\s+[A-Za-z0-9_.$*-]+$")
+          updated_count = 0
+
+          for root, _, files in os.walk(project_dir):
+              for fn in files:
+                  if fn != "missing_rules.txt":
+                      continue
+                  mr_path = os.path.join(root, fn)
+                  try:
+                      raw_lines = open(mr_path, "r", encoding="utf-8", errors="ignore").read().splitlines()
+                  except OSError:
+                      continue
+
+                  safe_rules = []
+                  for line in raw_lines:
+                      s = line.strip()
+                      if not s or s.startswith("#"):
+                          continue
+                      if rule_pattern.match(s):
+                          safe_rules.append(s)
+
+                  if not safe_rules:
+                      continue
+
+                  # Cari direktori modul induk (di atas /build/outputs/mapping/...)
+                  parts = mr_path.split(os.sep)
+                  module_dir = project_dir
+                  if "build" in parts:
+                      b_idx = parts.index("build")
+                      candidate = os.sep.join(parts[:b_idx]) or os.sep
+                      if candidate.startswith(project_dir):
+                          module_dir = candidate
+
+                  # Cari nama file .pro yang direferensikan di build.gradle(.kts) modul
+                  pro_path = None
+                  for g_name in ("build.gradle.kts", "build.gradle"):
+                      g_file = os.path.join(module_dir, g_name)
+                      if os.path.exists(g_file):
+                          g_txt = open(g_file, "r", encoding="utf-8", errors="ignore").read()
+                          pro_matches = re.findall(r'["\']([^"\']+\.pro)["\']', g_txt)
+                          if pro_matches:
+                              candidate_pro = os.path.realpath(os.path.join(module_dir, pro_matches[0]))
+                              if candidate_pro.startswith(project_dir + os.sep):
+                                  pro_path = candidate_pro
+                                  break
+                  if not pro_path:
+                      pro_path = os.path.join(module_dir, "proguard-rules.pro")
+                      if not os.path.exists(pro_path):
+                          alt_pro = os.path.join(project_dir, "app", "proguard-rules.pro")
+                          if os.path.exists(alt_pro):
+                              pro_path = alt_pro
+                  if not os.path.exists(os.path.dirname(pro_path)):
+                      continue
+
+                  existing = ""
+                  if os.path.exists(pro_path):
+                      existing = open(pro_path, "r", encoding="utf-8", errors="ignore").read()
+
+                  existing_lines = {l.strip() for l in existing.splitlines()}
+                  to_add = [r for r in dict.fromkeys(safe_rules) if r not in existing_lines]
+                  if to_add:
+                      with open(pro_path, "a", encoding="utf-8") as f:
+                          f.write("\n# Auto-added by FiiTools CI from R8 missing_rules.txt\n")
+                          f.write("\n".join(to_add) + "\n")
+                      updated_count += len(to_add)
+
+          print(updated_count)
+          PY
+          )
+            if [ "${APPLIED_R8:-0}" -gt 0 ]; then
+              echo "Menambahkan ${APPLIED_R8} aturan -dontwarn ke proguard-rules.pro; menjalankan ulang $TASK..."
+              BUILD_OK=true
+              "$GRADLE_CMD" "$TASK" --no-daemon --console=plain 2>&1 | tee "$BUILD_LOG" || BUILD_OK=false
+            fi
+          fi
+
+          if [ "$BUILD_OK" != "true" ]; then
             {
               echo "=== RINGKASAN ERROR KOMPILASI GRADLE / KOTLIN ==="
               grep -nE "^(e: |ERROR:|FAILURE:|\\* What went wrong:|> Task .* FAILED|> |Execution failed|A failure occurred|Caused by:)" "$BUILD_LOG" | head -n 60 || true
@@ -437,11 +520,14 @@ jobs:
               tail -n 80 "$BUILD_LOG"
             } > "$ERR_FILE"
             exit 1
-          }
+          fi
 
-          APK_FILE=$(find "$PROJECT_DIR" -type f -path "*/build/outputs/apk/${BUILD_TYPE}/*.apk" | head -n 1)
+          APK_FILE=$(find "$PROJECT_DIR" -type f -path "*/build/outputs/apk/${BUILD_TYPE}/*.apk" ! -name "*-unaligned.apk" ! -name "*-unsigned.apk" | head -n 1)
           if [ -z "$APK_FILE" ]; then
-            APK_FILE=$(find "$PROJECT_DIR" -type f -name "*.apk" | head -n 1)
+            APK_FILE=$(find "$PROJECT_DIR" -type f -path "*/build/outputs/apk/${BUILD_TYPE}/*.apk" ! -name "*-unaligned.apk" | head -n 1)
+          fi
+          if [ -z "$APK_FILE" ]; then
+            APK_FILE=$(find "$PROJECT_DIR" -type f -name "*.apk" ! -name "*-unaligned.apk" | head -n 1)
           fi
 
           if [ -z "$APK_FILE" ]; then
@@ -449,8 +535,50 @@ jobs:
             exit 1
           fi
 
+          # Pastikan APK memiliki tanda tangan agar langsung bisa dipasang (termasuk release tanpa keystore)
+          ANDROID_SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER_BIN=$(find "$ANDROID_SDK_DIR/build-tools" -maxdepth 2 -name "apksigner" 2>/dev/null | sort -V | tail -n 1 || true)
+          ZIPALIGN_BIN=$(find "$ANDROID_SDK_DIR/build-tools" -maxdepth 2 -name "zipalign" 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$APKSIGNER_BIN" ]; then
+            if ! "$APKSIGNER_BIN" verify "$APK_FILE" >/dev/null 2>&1; then
+              echo "APK belum memiliki signature; menandatangani otomatis agar siap dipasang di Android..."
+              CI_KS="$RUNNER_TEMP/fiitools_work/ci-autosign.keystore"
+              if [ ! -f "$CI_KS" ]; then
+                keytool -genkeypair -noprompt \
+                  -keystore "$CI_KS" \
+                  -storetype PKCS12 \
+                  -storepass "fiitools_ci" \
+                  -alias "fiitools_ci" \
+                  -keypass "fiitools_ci" \
+                  -keyalg RSA -keysize 2048 -validity 10000 \
+                  -dname "CN=FiiTools CI,O=FiiTools,C=ID"
+              fi
+              WORK_APK="$RUNNER_TEMP/fiitools_work/aligned.apk"
+              if [ -n "$ZIPALIGN_BIN" ]; then
+                "$ZIPALIGN_BIN" -p -f 4 "$APK_FILE" "$WORK_APK"
+              else
+                cp "$APK_FILE" "$WORK_APK"
+              fi
+              SIGNED_APK="${APK_FILE%-unsigned.apk}"
+              if [ "$SIGNED_APK" = "$APK_FILE" ]; then
+                SIGNED_APK="${APK_FILE%.apk}-signed.apk"
+              else
+                SIGNED_APK="${SIGNED_APK}.apk"
+              fi
+              "$APKSIGNER_BIN" sign \
+                --ks "$CI_KS" \
+                --ks-pass "pass:fiitools_ci" \
+                --ks-key-alias "fiitools_ci" \
+                --key-pass "pass:fiitools_ci" \
+                --out "$SIGNED_APK" \
+                "$WORK_APK"
+              APK_FILE="$SIGNED_APK"
+              rm -f "$WORK_APK"
+            fi
+          fi
+
           echo "apk_file=$APK_FILE" >> "$GITHUB_OUTPUT"
-          echo "APK ditemukan: $APK_FILE"
+          echo "APK ditemukan & terverifikasi: $APK_FILE"
 
       - name: Unggah APK hasil build ke Supabase Storage (apk-outputs)
         id: upload_apk
