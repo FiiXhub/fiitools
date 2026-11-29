@@ -286,14 +286,22 @@ jobs:
 
           project_dir = os.path.realpath(os.environ["PROJECT_DIR"])
           gradle_files = []
+          config_texts = []
           for root, dirs, files in os.walk(project_dir):
               rel_depth = os.path.relpath(root, project_dir).count(os.sep)
               if rel_depth > 2:
                   dirs[:] = []
                   continue
               for fn in files:
-                  if fn in ("build.gradle", "build.gradle.kts"):
-                      gradle_files.append(os.path.join(root, fn))
+                  if fn in ("build.gradle", "build.gradle.kts", "gradle.properties", "libs.versions.toml"):
+                      full = os.path.join(root, fn)
+                      try:
+                          txt = open(full, "r", encoding="utf-8", errors="ignore").read()
+                      except OSError:
+                          continue
+                      config_texts.append((full, txt))
+                      if fn in ("build.gradle", "build.gradle.kts"):
+                          gradle_files.append((full, txt))
 
           def extract_field(text, keys, default_val):
               for key in keys:
@@ -302,19 +310,35 @@ jobs:
                       return m.group(1)
               return default_val
 
-          generated = set()
-          for gf in gradle_files:
-              try:
-                  content = open(gf, "r", encoding="utf-8", errors="ignore").read()
-              except OSError:
-                  continue
+          def create_debug_keystore(target_path, store_pass, key_alias, key_pass):
+              os.makedirs(os.path.dirname(target_path), exist_ok=True)
+              subprocess.run(
+                  [
+                      "keytool", "-genkeypair", "-noprompt",
+                      "-keystore", target_path,
+                      "-storetype", "PKCS12",
+                      "-storepass", store_pass,
+                      "-alias", key_alias,
+                      "-keypass", key_pass,
+                      "-keyalg", "RSA",
+                      "-keysize", "2048",
+                      "-validity", "10000",
+                      "-dname", "CN=Android Debug,O=Android,C=US",
+                  ],
+                  check=True,
+              )
+              print(f"Membuat debug.keystore otomatis di: {target_path} (alias: {key_alias})")
 
-              if "debug.keystore" not in content:
+          generated = set()
+          fallback_creds = ("android", "androiddebugkey", "android")
+
+          for gf, content in gradle_files:
+              if "debug.keystore" not in content and "debugConfig" not in content:
                   continue
 
               gf_dir = os.path.dirname(gf)
               for m in re.finditer(r'(?:(rootProject\.)?file\s*\(\s*)?["\']([^"\']*debug\.keystore)["\']', content):
-                  prefix = content[max(0, m.start() - 40):m.start()]
+                  prefix = content[max(0, m.start() - 120):m.start()]
                   is_root_ref = bool(m.group(1)) or ("rootProject" in prefix) or ("rootDir" in prefix)
                   raw_path = m.group(2).replace("\\", "/")
                   raw_path = re.sub(r'^\$\{?(?:rootDir|rootProject\.projectDir)\}?\s*/+', '', raw_path)
@@ -322,34 +346,26 @@ jobs:
                   target = os.path.realpath(os.path.join(base_dir, raw_path))
                   if target != project_dir and not target.startswith(project_dir + os.sep):
                       continue
-                  if os.path.exists(target) or target in generated:
-                      continue
 
-                  window_start = max(0, m.start() - 350)
-                  window_end = min(len(content), m.end() + 500)
+                  window_start = max(0, m.start() - 400)
+                  window_end = min(len(content), m.end() + 600)
                   snippet = content[window_start:window_end]
                   store_pass = extract_field(snippet, ["storePassword"], "android")
                   key_alias = extract_field(snippet, ["keyAlias"], "androiddebugkey")
                   key_pass = extract_field(snippet, ["keyPassword"], store_pass)
+                  fallback_creds = (store_pass, key_alias, key_pass)
 
-                  os.makedirs(os.path.dirname(target), exist_ok=True)
-                  subprocess.run(
-                      [
-                          "keytool", "-genkeypair", "-noprompt",
-                          "-keystore", target,
-                          "-storetype", "PKCS12",
-                          "-storepass", store_pass,
-                          "-alias", key_alias,
-                          "-keypass", key_pass,
-                          "-keyalg", "RSA",
-                          "-keysize", "2048",
-                          "-validity", "10000",
-                          "-dname", "CN=Android Debug,O=Android,C=US",
-                      ],
-                      check=True,
-                  )
-                  generated.add(target)
-                  print(f"Membuat debug.keystore otomatis di: {target} (alias: {key_alias})")
+                  if not os.path.exists(target) and target not in generated:
+                      create_debug_keystore(target, store_pass, key_alias, key_pass)
+                      generated.add(target)
+
+          uses_debug_keystore = any(
+              ("debug.keystore" in txt or "debugConfig" in txt) for _, txt in config_texts
+          )
+          root_keystore = os.path.join(project_dir, "debug.keystore")
+          if uses_debug_keystore and not os.path.exists(root_keystore) and root_keystore not in generated:
+              create_debug_keystore(root_keystore, *fallback_creds)
+              generated.add(root_keystore)
           PY
           fi
 
