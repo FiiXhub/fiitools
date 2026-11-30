@@ -123,12 +123,30 @@ function sendGitHubErrorResponse(res: Response, statusCode: number, message: str
       <head><meta charset="utf-8"><title>Autentikasi GitHub Gagal</title></head>
       <body style="font-family:system-ui,-apple-system,sans-serif;padding:24px;color:#111216;">
         <script>
-          if (window.opener) {
-            window.opener.postMessage(${payload}, "*");
-            window.close();
-          } else {
-            window.location.replace(${redirectTarget});
-          }
+          (function() {
+            var payload = ${payload};
+            try {
+              if (typeof BroadcastChannel !== "undefined") {
+                var bc = new BroadcastChannel("fiitools_oauth");
+                bc.postMessage(payload);
+                bc.close();
+              }
+            } catch (e) {}
+            var handledOpener = false;
+            try {
+              if (window.opener && !window.opener.closed) {
+                window.opener.postMessage(payload, "*");
+                handledOpener = true;
+                window.close();
+              }
+            } catch (e) {}
+            if (!handledOpener) {
+              if (window.name && window.name.indexOf("fiitools_") === 0) {
+                setTimeout(function() { window.close(); }, 150);
+              }
+              window.location.replace(${redirectTarget});
+            }
+          })();
         </script>
         <p>${safeText}</p>
         <p><a href="/">Kembali ke FiiTools</a></p>
@@ -365,14 +383,33 @@ export function registerGitHubRoutes(app: Express) {
         <html lang="id">
           <body style="font-family:system-ui,-apple-system,sans-serif;padding:24px;color:#111216;">
             <script>
-              if (window.opener) {
-                window.opener.postMessage(${postData}, "*");
-                window.close();
-              } else {
-                window.location.replace("/");
-              }
+              (function() {
+                var payload = ${postData};
+                try {
+                  if (typeof BroadcastChannel !== "undefined") {
+                    var bc = new BroadcastChannel("fiitools_oauth");
+                    bc.postMessage(payload);
+                    bc.close();
+                  }
+                } catch (e) {}
+                var handledOpener = false;
+                try {
+                  if (window.opener && !window.opener.closed) {
+                    window.opener.postMessage(payload, "*");
+                    handledOpener = true;
+                    window.close();
+                  }
+                } catch (e) {}
+                if (!handledOpener) {
+                  if (window.name && window.name.indexOf("fiitools_") === 0) {
+                    setTimeout(function() { window.close(); }, 150);
+                  }
+                  window.location.replace("/?auth_login=1");
+                }
+              })();
             </script>
             <p>Akun GitHub berhasil terhubung. Mengalihkan ke workspace FiiTools...</p>
+            <p><a href="/?auth_login=1">Lanjutkan ke Workspace</a></p>
           </body>
         </html>
       `);

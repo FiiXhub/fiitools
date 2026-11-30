@@ -76,8 +76,8 @@ export const LogInspectorBento: React.FC<LogInspectorBentoProps> = ({ build }) =
         </pre>
       ) : (
         <div className="mt-4 rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] px-4 py-6 text-center text-xs text-[#5a606e]">
-          Pilih baris build di atas untuk memeriksa path input Supabase, ID run GitHub Actions,
-          dan ringkasan error log Gradle.
+          Pilih baris build di atas untuk memeriksa detail proyek, ID antrean runner,
+          dan ringkasan log kompilasi Gradle.
         </div>
       )}
     </section>

@@ -780,6 +780,33 @@ async function generateMipmapIcons(
   return results;
 }
 
+function deriveDeepLinkScheme(packageId: string): string {
+  const clean = packageId.trim().toLowerCase();
+  if (clean.includes("fiitools")) return "fiitools";
+  const normalized = clean.replace(/[^a-z0-9.+-]/g, "");
+  return /^[a-z]/.test(normalized) ? normalized : `app.${normalized}`;
+}
+
+function resolveAppLinkHosts(liveUrl: string | null): string[] {
+  if (!liveUrl) return [];
+  try {
+    const parsed = new URL(liveUrl);
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host === "localhost" || /^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+      return [];
+    }
+    const hosts = new Set<string>([host]);
+    if (host.startsWith("www.")) {
+      hosts.add(host.slice(4));
+    } else if (host.split(".").length === 2 || host.endsWith(".web.id") || host.endsWith(".my.id")) {
+      hosts.add(`www.${host}`);
+    }
+    return Array.from(hosts);
+  } catch {
+    return [];
+  }
+}
+
 function buildMainActivityKotlin(
   config: WebToApkConfig,
   resolvedEntryFile: string,
@@ -791,7 +818,11 @@ function buildMainActivityKotlin(
   const safeEntryUrl = escapeKotlinString(
     liveUrl ? liveUrl : `https://appassets.androidplatform.net/assets/www/${cleanEntry}`
   );
-  const appHost = isLiveUrlMode ? escapeKotlinString(new URL(liveUrl!).hostname) : "appassets.androidplatform.net";
+  const parsedLiveHost = isLiveUrlMode ? new URL(liveUrl!).hostname.toLowerCase() : "appassets.androidplatform.net";
+  const rootLiveHost = parsedLiveHost.startsWith("www.") ? parsedLiveHost.slice(4) : parsedLiveHost;
+  const appHost = escapeKotlinString(parsedLiveHost);
+  const appRootHost = escapeKotlinString(rootLiveHost);
+  const deepLinkScheme = escapeKotlinString(deriveDeepLinkScheme(pkg));
 
   const requestedPermissionsList: string[] = [];
   if (config.permissions.camera) {
@@ -861,6 +892,7 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -876,6 +908,8 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val LOCAL_ASSET_HOST = "appassets.androidplatform.net"
         private const val LIVE_HOST = "${appHost}"
+        private const val LIVE_ROOT_HOST = "${appRootHost}"
+        private const val DEEP_LINK_SCHEME = "${deepLinkScheme}"
         private const val IS_LIVE_URL = ${isLiveUrlMode}
         private const val ENTRY_URL = "${safeEntryUrl}"
         private const val FEATURE_FULLSCREEN = ${config.features.fullscreen}
@@ -902,6 +936,7 @@ class MainActivity : AppCompatActivity() {
     private var pendingGeoOrigin: String? = null
     private var pendingGeoCallback: GeolocationPermissions.Callback? = null
     private var lastBackPressedMs: Long = 0L
+    private var pendingCustomTabAuth: Boolean = false
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -1150,7 +1185,10 @@ class MainActivity : AppCompatActivity() {
         registerBackHandler()
 ${runtimePermissionCheck}
 
-        if (savedInstanceState != null) {
+        val initialDeepLink = resolveIncomingAppLink(intent)
+        if (initialDeepLink != null) {
+            webView.loadUrl(initialDeepLink)
+        } else if (savedInstanceState != null) {
             webView.restoreState(savedInstanceState)
         } else {
             webView.clearCache(true)
@@ -1158,6 +1196,46 @@ ${runtimePermissionCheck}
             webView.clearHistory()
             webView.loadUrl(ENTRY_URL)
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingCustomTabAuth = false
+        val incomingUrl = resolveIncomingAppLink(intent)
+        if (incomingUrl != null) {
+            errorOverlay.visibility = View.GONE
+            webView.loadUrl(incomingUrl)
+        }
+    }
+
+    private fun isSameAppHost(host: String): Boolean {
+        val h = host.lowercase()
+        if (h.isBlank()) return false
+        return h == LIVE_HOST.lowercase() ||
+            h == LIVE_ROOT_HOST.lowercase() ||
+            h == "www.\${LIVE_ROOT_HOST.lowercase()}" ||
+            h.endsWith(".\${LIVE_ROOT_HOST.lowercase()}")
+    }
+
+    private fun resolveIncomingAppLink(incoming: Intent?): String? {
+        if (incoming?.action != Intent.ACTION_VIEW) return null
+        val data = incoming.data ?: return null
+        val scheme = data.scheme?.lowercase() ?: ""
+        val host = data.host?.lowercase() ?: ""
+        if (scheme == DEEP_LINK_SCHEME.lowercase()) {
+            return if (IS_LIVE_URL) {
+                Uri.parse(ENTRY_URL).buildUpon().appendQueryParameter("auth_login", "1").build().toString()
+            } else {
+                ENTRY_URL
+            }
+        }
+        if ((scheme == "https" || scheme == "http") &&
+            (LOCAL_ASSET_HOST.equals(host, ignoreCase = true) || (IS_LIVE_URL && isSameAppHost(host)))
+        ) {
+            return data.toString()
+        }
+        return null
     }
 
     private fun configureWindowBars() {
@@ -1224,6 +1302,28 @@ ${runtimePermissionCheck}
             host == "api.whatsapp.com" ||
             host == "t.me" ||
             host == "play.google.com"
+    }
+
+    private fun isOAuthProviderUri(uri: Uri): Boolean {
+        val host = uri.host?.lowercase() ?: return false
+        val path = uri.path?.lowercase() ?: ""
+        if (host == "accounts.google.com" || host == "oauth2.googleapis.com") return true
+        if (host == "github.com" && (path.startsWith("/login") || path.startsWith("/sessions"))) return true
+        if (host.endsWith(".supabase.co") && path.startsWith("/auth/")) return true
+        if (host == "appleid.apple.com" || host == "login.microsoftonline.com") return true
+        return false
+    }
+
+    private fun openCustomTab(uri: Uri) {
+        pendingCustomTabAuth = true
+        try {
+            val customTabsIntent = CustomTabsIntent.Builder()
+                .setShowTitle(true)
+                .build()
+            customTabsIntent.launchUrl(this, uri)
+        } catch (_: Throwable) {
+            openExternalUri(uri)
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -1358,8 +1458,12 @@ ${runtimePermissionCheck}
                 if (LOCAL_ASSET_HOST.equals(host, ignoreCase = true)) {
                     return false
                 }
-                if (IS_LIVE_URL && (host == LIVE_HOST.lowercase() || host.endsWith(".\${LIVE_HOST.lowercase()}"))) {
+                if (IS_LIVE_URL && isSameAppHost(host)) {
                     return false
+                }
+                if (isOAuthProviderUri(uri)) {
+                    openCustomTab(uri)
+                    return true
                 }
                 if (isExternalAppDomain(uri) || scheme == "tel" || scheme == "mailto" ||
                     scheme == "sms" || scheme == "geo" || scheme == "whatsapp" || scheme == "intent"
@@ -1601,6 +1705,13 @@ ${runtimePermissionCheck}
     override fun onResume() {
         super.onResume()
         webView.onResume()
+        if (pendingCustomTabAuth) {
+            pendingCustomTabAuth = false
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new Event('fiitools:oauth-resumed'));",
+                null
+            )
+        }
     }
 
     override fun onDestroy() {
@@ -1614,7 +1725,10 @@ ${runtimePermissionCheck}
 `;
 }
 
-function buildAndroidManifestXml(config: WebToApkConfig): string {
+function buildAndroidManifestXml(
+  config: WebToApkConfig,
+  liveUrl: string | null = null
+): string {
   const permissionLines: string[] = [
     `    <uses-permission android:name="android.permission.INTERNET" />`,
     `    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />`,
@@ -1662,6 +1776,24 @@ function buildAndroidManifestXml(config: WebToApkConfig): string {
       ? `android:screenOrientation="landscape"`
       : `android:screenOrientation="unspecified"`;
 
+  const deepLinkScheme = escapeAndroidXmlText(deriveDeepLinkScheme(config.packageId));
+  const appLinkHosts = resolveAppLinkHosts(liveUrl);
+  const appLinkFilters =
+    appLinkHosts.length > 0
+      ? `
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+${appLinkHosts
+  .map(
+    (h) =>
+      `                <data android:scheme="https" android:host="${escapeAndroidXmlText(h)}" android:pathPrefix="/api/auth/" />\n                <data android:scheme="https" android:host="${escapeAndroidXmlText(h)}" android:pathPrefix="/auth/" />`
+  )
+  .join("\n")}
+            </intent-filter>`
+      : "";
+
   return `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
@@ -1678,6 +1810,9 @@ ${permissionLines.join("\n")}
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
         </intent>
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
     </queries>
 
     <application
@@ -1692,6 +1827,7 @@ ${permissionLines.join("\n")}
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTask"
             android:hardwareAccelerated="true"
             ${orientationAttr}
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|uiMode"
@@ -1699,6 +1835,13 @@ ${permissionLines.join("\n")}
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>${appLinkFilters}
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="${deepLinkScheme}" android:host="auth" />
+                <data android:scheme="${deepLinkScheme}" android:host="oauth" />
             </intent-filter>
         </activity>
     </application>
@@ -1925,6 +2068,7 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.activity:activity-ktx:1.9.3")
+    implementation("androidx.browser:browser:1.8.0")
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
     implementation("com.google.android.material:material:1.12.0")
@@ -1937,6 +2081,7 @@ dependencies {
     `-keepattributes *Annotation*,Signature,InnerClasses
 -keep class ${safePackageId}.** { *; }
 -keep class androidx.webkit.** { *; }
+-keep class androidx.browser.** { *; }
 -keep class androidx.swiperefreshlayout.** { *; }
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
@@ -1945,7 +2090,7 @@ dependencies {
 `
   );
 
-  outZip.file("app/src/main/AndroidManifest.xml", buildAndroidManifestXml(config));
+  outZip.file("app/src/main/AndroidManifest.xml", buildAndroidManifestXml(config, liveUrl));
 
   outZip.file(
     "app/src/main/res/values/strings.xml",

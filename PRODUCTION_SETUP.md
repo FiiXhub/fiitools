@@ -78,3 +78,23 @@ Buka Repository GitHub Anda (`FiiXhub/fiitools`) → **Settings** → **Secrets 
 ## 5. Setup Database Supabase (`supabase/schema.sql`)
 
 Buka SQL Editor di [Supabase Dashboard](https://supabase.com) Anda dan jalankan skrip migrasi dari file `/supabase/schema.sql` di proyek ini untuk membuat tabel `users`, `builds`, `invoices`, `audit_logs`, `oauth_identities`, serta mengaktifkan RLS (*Row Level Security*) multi-tenant isolation.
+
+---
+
+## 6. Android App Links & Deep Linking untuk `.apk` Native (OAuth Kembali ke Aplikasi)
+
+Agar login Google & GitHub di dalam file `.apk` memakai **Chrome Custom Tabs** dan callback otomatis kembali ke aplikasi `.apk` (bukan terbuka di browser Chrome eksternal):
+
+1. **Ambil SHA-256 Fingerprint Keystore APK Anda** (`debug` atau `release`):
+   ```bash
+   keytool -list -v -keystore your-release-key.jks -alias your-alias
+   ```
+   Salin baris `SHA256:` (format `AA:BB:CC:...`).
+2. **Pasang Environment Variable di Vercel**:
+   - `ANDROID_APP_PACKAGE_NAME`: misalnya `id.web.fiitools.app`
+   - `ANDROID_SHA256_CERT_FINGERPRINTS`: tempel SHA-256 fingerprint Anda (pisahkan koma jika lebih dari satu keystore).
+3. **Verifikasi Endpoint Digital Asset Links**:
+   Pastikan `https://fiitools.web.id/.well-known/assetlinks.json` mengembalikan JSON valid dengan `package_name` dan `sha256_cert_fingerprints` Anda (`HTTP 200`, `Content-Type: application/json`).
+4. **Konfigurasi Otomatis di Build `.apk` FiiTools**:
+   Konverter Web ke APK FiiTools secara otomatis menyisipkan `android:launchMode="singleTask"`, `<intent-filter android:autoVerify="true">` untuk `/api/auth/` dan `/auth/`, Chrome Custom Tabs (`androidx.browser:browser`), serta `onNewIntent()` agar sesi login langsung aktif di dalam aplikasi Android.
+

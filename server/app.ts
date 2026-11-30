@@ -538,15 +538,56 @@ export async function createApiApp() {
     };
   });
 
-  // Public runtime capability status (booleans only, never exposes secrets)
-  app.get("/api/config-status", (_req: Request, res: Response) => {
+  // Android Digital Asset Links for Verified App Links (.apk OAuth return without external browser)
+  app.get("/.well-known/assetlinks.json", (_req: Request, res: Response) => {
+    const pkg = (process.env.ANDROID_APP_PACKAGE_NAME || "id.web.fiitools.app").trim();
+    const fingerprints = (process.env.ANDROID_SHA256_CERT_FINGERPRINTS || "")
+      .split(",")
+      .map((s) => s.trim().toUpperCase())
+      .filter((s) => /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(s));
+
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=300");
+
+    if (fingerprints.length === 0) {
+      res.status(200).json([]);
+      return;
+    }
+
+    res.status(200).json([
+      {
+        relation: ["delegate_permission/common.handle_all_urls"],
+        target: {
+          namespace: "android_app",
+          package_name: pkg,
+          sha256_cert_fingerprints: fingerprints,
+        },
+      },
+    ]);
+  });
+
+  // Runtime capability status (never exposes secrets; infra diagnostics scoped to Owner)
+  app.get("/api/config-status", (req: Request, res: Response) => {
     const sb = getSupabaseEnv();
     const gh = getGithubEnv();
+    const session = resolveSaasSession(req);
+    const isOwner = Boolean(
+      session &&
+        session.role === "owner" &&
+        session.email.toLowerCase() === OWNER_ADMIN_EMAIL
+    );
+    const shaList = isOwner
+      ? (process.env.ANDROID_SHA256_CERT_FINGERPRINTS || "")
+          .split(",")
+          .map((s) => s.trim().toUpperCase())
+          .filter((s) => /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(s))
+      : [];
     res.json({
       domain: "fiitools.web.id",
       supabaseConfigured: sb.hasServerSupabase,
       supabaseRealtimeConfigured: sb.hasRealtimeSupabase,
       githubActionsConfigured: gh.configured,
+      ...(isOwner ? { assetLinksConfigured: shaList.length > 0 } : {}),
       publicSupabaseUrl: sb.hasRealtimeSupabase ? sb.url : null,
       publicSupabaseAnonKey: sb.hasRealtimeSupabase ? sb.anonKey : null,
     });
@@ -1073,8 +1114,20 @@ export async function createApiApp() {
     res.json({ ok: true, retentionDays, deletedApkCount, clearedBuildRows: expiredIds.length });
   });
 
-  // Serve real generated blueprint files from explicit allowlist
-  app.get("/api/blueprints", (_req: Request, res: Response) => {
+  // Serve internal infrastructure blueprints strictly to verified Owner Admin
+  app.get("/api/blueprints", (req: Request, res: Response) => {
+    const session = resolveSaasSession(req);
+    if (
+      !session ||
+      session.role !== "owner" ||
+      session.email.toLowerCase() !== OWNER_ADMIN_EMAIL
+    ) {
+      res.status(403).json({
+        error: "Akses ditolak. Halaman Blueprints & Skema SQL hanya tersedia untuk Owner SaaS.",
+      });
+      return;
+    }
+
     const items = BLUEPRINT_ALLOWLIST.map((entry) => {
       let content = "";
       try {

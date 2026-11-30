@@ -83,9 +83,13 @@ export function getAppBaseUrl(req?: Request): string {
   return "http://localhost:3000";
 }
 
+function cleanEnvCredential(raw: string | undefined): string {
+  return (raw || "").trim().replace(/^["']+|["']+$/g, "").trim();
+}
+
 export function getGoogleOAuthConfig(req?: Request) {
-  const clientId = (process.env.GOOGLE_OAUTH_CLIENT_ID || "").trim();
-  const clientSecret = (process.env.GOOGLE_OAUTH_CLIENT_SECRET || "").trim();
+  const clientId = cleanEnvCredential(process.env.GOOGLE_OAUTH_CLIENT_ID);
+  const clientSecret = cleanEnvCredential(process.env.GOOGLE_OAUTH_CLIENT_SECRET);
   return {
     clientId,
     clientSecret,
@@ -95,8 +99,8 @@ export function getGoogleOAuthConfig(req?: Request) {
 }
 
 export function getGitHubOAuthConfig(req?: Request) {
-  const clientId = (process.env.GITHUB_OAUTH_CLIENT_ID || "").trim();
-  const clientSecret = (process.env.GITHUB_OAUTH_CLIENT_SECRET || "").trim();
+  const clientId = cleanEnvCredential(process.env.GITHUB_OAUTH_CLIENT_ID);
+  const clientSecret = cleanEnvCredential(process.env.GITHUB_OAUTH_CLIENT_SECRET);
   return {
     clientId,
     clientSecret,
@@ -157,12 +161,30 @@ function sendOAuthPopupOrRedirectError(
       <head><meta charset="utf-8"><title>Autentikasi Gagal</title></head>
       <body style="font-family:system-ui,-apple-system,sans-serif;padding:24px;color:#111216;">
         <script>
-          if (window.opener) {
-            window.opener.postMessage(${payload}, "*");
-            window.close();
-          } else {
-            window.location.replace(${redirectTarget});
-          }
+          (function() {
+            var payload = ${payload};
+            try {
+              if (typeof BroadcastChannel !== "undefined") {
+                var bc = new BroadcastChannel("fiitools_oauth");
+                bc.postMessage(payload);
+                bc.close();
+              }
+            } catch (e) {}
+            var handledOpener = false;
+            try {
+              if (window.opener && !window.opener.closed) {
+                window.opener.postMessage(payload, "*");
+                handledOpener = true;
+                window.close();
+              }
+            } catch (e) {}
+            if (!handledOpener) {
+              if (window.name && window.name.indexOf("fiitools_") === 0) {
+                setTimeout(function() { window.close(); }, 150);
+              }
+              window.location.replace(${redirectTarget});
+            }
+          })();
         </script>
         <p>${safeText}</p>
         <p><a href="/">Kembali ke FiiTools</a></p>
@@ -172,13 +194,27 @@ function sendOAuthPopupOrRedirectError(
 }
 
 export function registerAuthRoutes(app: Express) {
-  // 1. OAuth Provider availability + exact callback URLs
+  // 1. OAuth Provider availability + callback URLs (clientId strictly restricted to verified Owner)
   app.get("/api/auth/providers", (req: Request, res: Response) => {
     const google = getGoogleOAuthConfig(req);
     const github = getGitHubOAuthConfig(req);
+    const session = resolveSaasSession(req);
+    const isOwner = Boolean(
+      session &&
+        session.role === "owner" &&
+        session.email.toLowerCase() === OWNER_ADMIN_EMAIL
+    );
     res.json({
-      google: { configured: google.configured, callbackUrl: google.callbackUrl },
-      github: { configured: github.configured, callbackUrl: github.callbackUrl },
+      google: {
+        configured: google.configured,
+        callbackUrl: google.callbackUrl,
+        ...(isOwner ? { clientId: google.clientId || null } : {}),
+      },
+      github: {
+        configured: github.configured,
+        callbackUrl: github.callbackUrl,
+        ...(isOwner ? { clientId: github.clientId || null } : {}),
+      },
       emailAuthEnabled: false,
       authRequiredForProduction: true,
     });
@@ -400,14 +436,33 @@ export function registerAuthRoutes(app: Express) {
         <html lang="id">
           <body style="font-family:system-ui,-apple-system,sans-serif;padding:24px;color:#111216;">
             <script>
-              if (window.opener) {
-                window.opener.postMessage(${postData}, "*");
-                window.close();
-              } else {
-                window.location.replace("/");
-              }
+              (function() {
+                var payload = ${postData};
+                try {
+                  if (typeof BroadcastChannel !== "undefined") {
+                    var bc = new BroadcastChannel("fiitools_oauth");
+                    bc.postMessage(payload);
+                    bc.close();
+                  }
+                } catch (e) {}
+                var handledOpener = false;
+                try {
+                  if (window.opener && !window.opener.closed) {
+                    window.opener.postMessage(payload, "*");
+                    handledOpener = true;
+                    window.close();
+                  }
+                } catch (e) {}
+                if (!handledOpener) {
+                  if (window.name && window.name.indexOf("fiitools_") === 0) {
+                    setTimeout(function() { window.close(); }, 150);
+                  }
+                  window.location.replace("/?auth_login=1");
+                }
+              })();
             </script>
             <p>Login Google berhasil. Mengalihkan ke workspace FiiTools...</p>
+            <p><a href="/?auth_login=1">Lanjutkan ke Workspace</a></p>
           </body>
         </html>
       `);

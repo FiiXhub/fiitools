@@ -32,31 +32,59 @@ function formatRupiah(amount: number): string {
   }).format(amount);
 }
 
-const ARCHITECTURE_STEPS = [
+const OWNER_ARCHITECTURE_STEPS = [
   {
     step: "01",
     title: "Dual OAuth Identity & Owner RBAC",
-    desc: "Login resmi 2 opsi (Google OpenID Connect + GitHub OAuth) dengan verifikasi state CSRF, enkripsi sesi AES-256-GCM, serta isolasi hak akses Owner khusus untuk fiihostdev@gmail.com.",
+    desc: "Login resmi Google & GitHub dengan verifikasi state CSRF, enkripsi sesi AES-256-GCM, serta isolasi hak akses Owner Admin.",
   },
   {
     step: "02",
     title: "API Gateway, Rate Limiter & Kuota SaaS",
-    desc: "Setiap permintaan dibatasi rate-limiter jendela geser, header CSP/nosniff ketat, validasi kepemilikan tenant, dan pengurangan kuota build bulanan otomatis per paket.",
+    desc: "Setiap permintaan dibatasi rate-limiter jendela geser, header CSP/nosniff ketat, validasi kepemilikan tenant, dan kuota build bulanan otomatis.",
   },
   {
     step: "03",
     title: "Signed URL Storage & Zip-Slip Sandbox",
-    desc: "Browser mengunggah proyek langsung ke bucket privat build-inputs via Signed URL (tanpa limit payload serverless) disertai pemindaian traversal path sebelum dikompilasi.",
+    desc: "Browser mengunggah proyek langsung ke bucket privat terisolasi via Signed URL disertai pemindaian traversal path sebelum dikompilasi.",
   },
   {
     step: "04",
     title: "CI/CD Node 22 + Gradle JDK 21 Runner",
-    desc: "GitHub Actions mengekstrak arsip, mengompilasi proyek Vite/React/Astro secara otomatis bila diperlukan, membangun Android APK, serta menandatangani APK release.",
+    desc: "Runner cloud mengekstrak arsip, mengompilasi proyek Vite/React secara otomatis bila diperlukan, membangun Android APK, serta menandatangani APK release.",
   },
   {
     step: "05",
-    title: "Real-Time SSE & Supabase Realtime",
-    desc: "Status antrean build, aktivasi paket invoice, dan log keamanan tersiar instan ke dashboard tanpa perlu memuat ulang halaman.",
+    title: "Real-Time SSE & Sinkronisasi Live",
+    desc: "Status antrean build, aktivasi paket invoice, dan log tersiar instan ke dashboard tanpa perlu memuat ulang halaman.",
+  },
+];
+
+const USER_WORKFLOW_STEPS = [
+  {
+    step: "01",
+    title: "Masuk Instan Google / GitHub",
+    desc: "Satu klik masuk atau daftar akun pribadi. Setiap pengguna memiliki workspace, kuota, dan riwayat APK terisolasi.",
+  },
+  {
+    step: "02",
+    title: "Build File .APK Langsung",
+    desc: "Unggah arsip .zip proyek Android (Gradle/Kotlin/Flutter) untuk dikompilasi langsung menjadi file aplikasi .apk siap pasang.",
+  },
+  {
+    step: "03",
+    title: "Konverter Web ke .APK",
+    desc: "Ubah URL website live, repositori GitHub, kode HTML, atau proyek Vite/React menjadi aplikasi Android .apk lengkap dengan ikon.",
+  },
+  {
+    step: "04",
+    title: "Kompilasi Cloud & Notifikasi",
+    desc: "Pantau progres build secara real-time. Dapatkan tautan unduhan APK, QR instalasi HP, dan opsi pasang via kabel USB.",
+  },
+  {
+    step: "05",
+    title: "Upgrade Paket & Aktivasi Cepat",
+    desc: "Buat invoice upgrade Pro atau Studio Enterprise kapan saja saat membutuhkan kapasitas arsip dan kuota build lebih besar.",
   },
 ];
 
@@ -450,18 +478,21 @@ export const SaasBillingView: React.FC<SaasBillingViewProps> = ({
         </section>
       )}
 
-      {/* Complete Full-Stack SaaS Flow Architecture */}
+      {/* Workflow / Architecture Section (Owner sees internal infra; SaaS users see clean workflow) */}
       <section className="bento-card p-6 lg:col-span-12">
         <h2 className="font-display text-lg font-bold text-[#111216]">
-          Arsitektur &amp; Alur Kerja Full-Stack SaaS (End-to-End)
+          {currentUser?.isOwner
+            ? "Arsitektur & Alur Kerja Full-Stack SaaS (Owner View)"
+            : "Alur Kerja Workspace FiiTools SaaS"}
         </h2>
         <p className="mt-1 text-xs text-[#5a606e]">
-          Struktur produksi FiiTools dari gerbang autentikasi hingga keamanan data &amp; distribusi
-          APK secara real-time.
+          {currentUser?.isOwner
+            ? "Struktur produksi FiiTools dari gerbang autentikasi hingga keamanan data & distribusi APK secara real-time."
+            : "Lima langkah cepat mengubah proyek Android atau website Anda menjadi file .apk siap pasang."}
         </p>
 
         <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-5">
-          {ARCHITECTURE_STEPS.map((item) => (
+          {(currentUser?.isOwner ? OWNER_ARCHITECTURE_STEPS : USER_WORKFLOW_STEPS).map((item) => (
             <div
               key={item.step}
               className="border-t border-[#e2e4ea] pt-3"

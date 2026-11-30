@@ -7,6 +7,7 @@ export interface OAuthLaunchHandlers {
   prefetchedUrls?: Partial<Record<OAuthProvider, string>>;
   onStartLoading: (provider: OAuthProvider) => void;
   onStopLoading: () => void;
+  onSessionRefresh?: () => void;
   onError: (message: string) => void;
 }
 
@@ -17,6 +18,13 @@ export function isEmbeddedIframe(): boolean {
   } catch {
     return true;
   }
+}
+
+export function isAndroidApkWebView(): boolean {
+  if (typeof window === "undefined") return false;
+  const hasBridge = typeof (window as unknown as { AndroidBlobBridge?: unknown }).AndroidBlobBridge !== "undefined";
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent || "" : "";
+  return hasBridge || /; wv\)/i.test(ua);
 }
 
 export function getAllowedOAuthOrigin(origin: string): boolean {
@@ -53,50 +61,104 @@ export async function prefetchOAuthUrls(): Promise<Partial<Record<OAuthProvider,
   return out;
 }
 
+function isOAuthResultEventType(t: unknown): boolean {
+  return (
+    t === "SAAS_OAUTH_SUCCESS" ||
+    t === "GITHUB_OAUTH_SUCCESS" ||
+    t === "SAAS_OAUTH_ERROR" ||
+    t === "GITHUB_OAUTH_ERROR"
+  );
+}
+
 function watchPopupClosure(
-  popup: Window,
-  onClosed: () => void
+  onClosed: () => void,
+  onSessionRefresh?: () => void
 ): () => void {
   let active = true;
+  let channel: BroadcastChannel | null = null;
+  let focusDebounceTimer: number | null = null;
+
   const cleanup = () => {
     if (!active) return;
     active = false;
-    window.clearInterval(pollTimer);
+    if (focusDebounceTimer !== null) {
+      window.clearTimeout(focusDebounceTimer);
+      focusDebounceTimer = null;
+    }
     window.clearTimeout(safetyTimer);
     window.removeEventListener("message", onMessage);
+    window.removeEventListener("fiitools:oauth-resumed", onApkResume);
+    window.removeEventListener("focus", onWindowFocus);
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+    try {
+      channel?.close();
+    } catch {
+      // ignore
+    }
+  };
+
+  const finishFromPopup = (needsRefresh: boolean) => {
+    cleanup();
+    onClosed();
+    if (needsRefresh) {
+      onSessionRefresh?.();
+    }
   };
 
   const onMessage = (event: MessageEvent) => {
     if (!getAllowedOAuthOrigin(event.origin || "")) return;
     const t = event.data && typeof event.data === "object" ? event.data.type : null;
-    if (
-      t === "SAAS_OAUTH_SUCCESS" ||
-      t === "GITHUB_OAUTH_SUCCESS" ||
-      t === "SAAS_OAUTH_ERROR" ||
-      t === "GITHUB_OAUTH_ERROR"
-    ) {
-      cleanup();
-      onClosed();
+    if (isOAuthResultEventType(t)) {
+      finishFromPopup(false);
+    }
+  };
+
+  const onApkResume = () => {
+    finishFromPopup(true);
+  };
+
+  const scheduleFocusRecovery = () => {
+    if (!active || focusDebounceTimer !== null) return;
+    // Wait briefly for BroadcastChannel / postMessage before checking session on focus return
+    focusDebounceTimer = window.setTimeout(() => {
+      if (active) {
+        finishFromPopup(true);
+      }
+    }, 650);
+  };
+
+  const onWindowFocus = () => {
+    scheduleFocusRecovery();
+  };
+
+  const onVisibilityChange = () => {
+    if (document.visibilityState === "visible") {
+      scheduleFocusRecovery();
     }
   };
 
   window.addEventListener("message", onMessage);
+  window.addEventListener("fiitools:oauth-resumed", onApkResume);
+  window.addEventListener("focus", onWindowFocus);
+  document.addEventListener("visibilitychange", onVisibilityChange);
 
-  const pollTimer = window.setInterval(() => {
-    try {
-      if (popup.closed) {
-        cleanup();
-        onClosed();
-      }
-    } catch {
-      // Ignore cross-origin frame access checks while navigating provider pages
+  try {
+    if (typeof BroadcastChannel !== "undefined") {
+      channel = new BroadcastChannel("fiitools_oauth");
+      channel.onmessage = (ev: MessageEvent) => {
+        const t = ev.data && typeof ev.data === "object" ? ev.data.type : null;
+        if (isOAuthResultEventType(t)) {
+          finishFromPopup(true);
+        }
+      };
     }
-  }, 400);
+  } catch {
+    // BroadcastChannel optional
+  }
 
   const safetyTimer = window.setTimeout(() => {
-    cleanup();
-    onClosed();
-  }, 180000);
+    finishFromPopup(true);
+  }, 120000);
 
   return cleanup;
 }
@@ -105,7 +167,8 @@ export async function launchOAuthLogin(
   provider: OAuthProvider,
   handlers: OAuthLaunchHandlers
 ): Promise<(() => void) | undefined> {
-  const { providers, prefetchedUrls, onStartLoading, onStopLoading, onError } = handlers;
+  const { providers, prefetchedUrls, onStartLoading, onStopLoading, onSessionRefresh, onError } =
+    handlers;
   const label = provider === "google" ? "Google" : "GitHub";
   const expectedCallback = `${window.location.origin}/api/auth/${provider}/callback`;
 
@@ -120,25 +183,37 @@ export async function launchOAuthLogin(
     return undefined;
   }
 
-  // Top-level browser (production fiitools.web.id / localhost): open /api/auth/<provider> synchronously inside click gesture
-  if (!isEmbeddedIframe()) {
+  // Native .apk WebView: always navigate directly in-frame so MainActivity intercepts OAuth to Chrome Custom Tabs
+  // and delivers the App Link callback back to WebView with HttpOnly cookies preserved.
+  if (!isEmbeddedIframe() && isAndroidApkWebView()) {
     onStartLoading(provider);
-    const popup = window.open(
-      `/api/auth/${provider}`,
-      `fiitools_${provider}_oauth`,
-      "width=560,height=680"
-    );
-
-    if (!popup || popup.closed || typeof popup.closed === "undefined") {
-      // Fallback seamlessly to full-page redirect when popup blockers block popups
-      window.location.assign(`/api/auth/${provider}`);
-      return undefined;
-    }
-
-    return watchPopupClosure(popup, onStopLoading);
+    const onApkResumed = () => {
+      window.removeEventListener("fiitools:oauth-resumed", onApkResumed);
+      window.clearTimeout(apkSafetyTimer);
+      onStopLoading();
+      onSessionRefresh?.();
+    };
+    window.addEventListener("fiitools:oauth-resumed", onApkResumed);
+    const apkSafetyTimer = window.setTimeout(() => {
+      window.removeEventListener("fiitools:oauth-resumed", onApkResumed);
+      onStopLoading();
+    }, 20000);
+    window.location.assign(`/api/auth/${provider}`);
+    return () => {
+      window.removeEventListener("fiitools:oauth-resumed", onApkResumed);
+      window.clearTimeout(apkSafetyTimer);
+    };
   }
 
-  // Iframe preview context: open provider authorization URL directly (never container route)
+  // Top-level browser (production fiitools.web.id / localhost): use full same-tab OAuth redirect.
+  // Eliminates popup blockers and Cross-Origin-Opener-Policy (COOP) window.closed console errors completely.
+  if (!isEmbeddedIframe()) {
+    onStartLoading(provider);
+    window.location.assign(`/api/auth/${provider}`);
+    return undefined;
+  }
+
+  // Iframe preview context: open provider authorization URL in popup without polling popup.closed
   let targetUrl = prefetchedUrls?.[provider] || null;
   if (!targetUrl) {
     onStartLoading(provider);
@@ -180,7 +255,7 @@ export async function launchOAuthLogin(
     `fiitools_${provider}_oauth`,
     "width=560,height=680"
   );
-  if (!popup || popup.closed || typeof popup.closed === "undefined") {
+  if (!popup) {
     onStopLoading();
     onError(
       `Popup ${label} diblokir oleh browser. Izinkan popup untuk situs ini lalu klik tombol masuk lagi.`
@@ -188,5 +263,5 @@ export async function launchOAuthLogin(
     return undefined;
   }
 
-  return watchPopupClosure(popup, onStopLoading);
+  return watchPopupClosure(onStopLoading, onSessionRefresh);
 }

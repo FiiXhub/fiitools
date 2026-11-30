@@ -21,8 +21,8 @@ export interface SaasUser {
 }
 
 export interface AuthProvidersStatus {
-  google: { configured: boolean; callbackUrl: string };
-  github: { configured: boolean; callbackUrl: string };
+  google: { configured: boolean; callbackUrl: string; clientId?: string | null };
+  github: { configured: boolean; callbackUrl: string; clientId?: string | null };
   emailAuthEnabled?: boolean;
   authRequiredForProduction: boolean;
 }

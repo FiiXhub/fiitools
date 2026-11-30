@@ -2,22 +2,34 @@ import React, { useEffect, useState } from "react";
 import { Check, Copy, Download, FileCode2 } from "lucide-react";
 import type { BlueprintItem } from "../types/build";
 
-export const BlueprintsView: React.FC = () => {
+interface BlueprintsViewProps {
+  authHeaders?: () => Record<string, string>;
+}
+
+export const BlueprintsView: React.FC<BlueprintsViewProps> = ({ authHeaders }) => {
   const [items, setItems] = useState<BlueprintItem[]>([]);
   const [selectedId, setSelectedId] = useState<string>("");
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   useEffect(() => {
-    fetch("/api/blueprints")
-      .then((res) => res.json())
-      .then((data) => {
+    setErrorMsg(null);
+    fetch("/api/blueprints", { headers: authHeaders ? authHeaders() : {} })
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || `HTTP ${res.status}`);
+        }
         const list = Array.isArray(data.blueprints) ? (data.blueprints as BlueprintItem[]) : [];
         setItems(list);
         if (list.length > 0) setSelectedId(list[0].id);
       })
+      .catch((err) => {
+        setErrorMsg(err instanceof Error ? err.message : "Gagal memuat blueprint.");
+      })
       .finally(() => setLoading(false));
-  }, []);
+  }, [authHeaders]);
 
   const activeItem = items.find((item) => item.id === selectedId) || items[0] || null;
 
@@ -51,6 +63,8 @@ export const BlueprintsView: React.FC = () => {
         <div className="mt-5 divide-y divide-[#e2e4ea]">
           {loading ? (
             <p className="py-6 text-xs text-[#5a606e]">Memuat berkas blueprint...</p>
+          ) : errorMsg ? (
+            <p className="py-6 text-xs font-medium text-[#dc2626]">{errorMsg}</p>
           ) : (
             items.map((item) => {
               const active = activeItem?.id === item.id;

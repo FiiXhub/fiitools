@@ -27,6 +27,8 @@ export const DomainSetupView: React.FC<DomainSetupViewProps> = ({
     { key: "GITHUB_OWNER", scope: "Server Only", desc: "Username / organisasi pemilik repositori CI" },
     { key: "GITHUB_REPO", scope: "Server Only", desc: "Nama repositori yang memuat build-apk.yml" },
     { key: "BUILD_WEBHOOK_SECRET", scope: "Server Only", desc: "Token Bearer verifikasi callback GitHub Actions" },
+    { key: "ANDROID_APP_PACKAGE_NAME", scope: "Server Only", desc: "Package ID APK untuk App Links (/.well-known/assetlinks.json)" },
+    { key: "ANDROID_SHA256_CERT_FINGERPRINTS", scope: "Server Only", desc: "SHA-256 keystore APK agar OAuth kembali ke app native" },
   ];
 
   const githubSecrets = [
@@ -73,8 +75,16 @@ export const DomainSetupView: React.FC<DomainSetupViewProps> = ({
         </h2>
         <div className="mt-2 space-y-2 rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] p-3 text-[11px]">
           <p className="font-mono-tabular break-all text-[#111216]">
-            <strong>Google Callback:</strong> https://fiitools.web.id/api/auth/google/callback
+            <strong>Google Callback (Apex):</strong> https://fiitools.web.id/api/auth/google/callback
           </p>
+          <p className="font-mono-tabular break-all text-[#111216]">
+            <strong>Google Callback (WWW):</strong> https://www.fiitools.web.id/api/auth/google/callback
+          </p>
+          {providers?.google.clientId && (
+            <p className="font-mono-tabular break-all text-[#111216]">
+              <strong>Google Client ID Aktif di Server:</strong> {providers.google.clientId}
+            </p>
+          )}
           <p className="font-mono-tabular break-all text-[#111216]">
             <strong>GitHub Callback:</strong> https://fiitools.web.id/api/auth/github/callback
           </p>
@@ -121,6 +131,11 @@ export const DomainSetupView: React.FC<DomainSetupViewProps> = ({
               label: "GitHub Actions Workflow Dispatch",
               ok: Boolean(configStatus?.githubActionsConfigured),
               fallback: "Belum Disetel",
+            },
+            {
+              label: "Android App Links (/.well-known/assetlinks.json)",
+              ok: Boolean(configStatus?.assetLinksConfigured),
+              fallback: "Opsional (Untuk .APK Native)",
             },
           ].map((row) => (
             <div key={row.label} className="flex items-center justify-between py-2.5 text-xs">

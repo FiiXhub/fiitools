@@ -35,13 +35,16 @@ export const BentoHeader: React.FC<BentoHeaderProps> = ({
   }, [activeView, currentUser?.id]);
 
   const workspaceNavItems: Array<{ id: ActiveView; label: string }> = [
-    { id: "console", label: "Build Console" },
-    { id: "web2apk", label: "Web ke APK" },
+    { id: "console", label: "Build File .APK" },
+    { id: "web2apk", label: "Web ke .APK" },
     { id: "saas", label: "Paket & Kuota" },
-    { id: "blueprints", label: "Blueprints" },
     ...(currentUser?.isOwner
-      ? [{ id: "admin" as ActiveView, label: "Owner Admin" }]
-      : [{ id: "setup" as ActiveView, label: "Domain & Setup" }]),
+      ? [
+          { id: "blueprints" as ActiveView, label: "Blueprints" },
+          { id: "setup" as ActiveView, label: "Domain & Setup" },
+          { id: "admin" as ActiveView, label: "Owner Admin" },
+        ]
+      : []),
   ];
 
   const scrollToLandingSection = (href: string) => {
@@ -191,28 +194,40 @@ export const BentoHeader: React.FC<BentoHeaderProps> = ({
                     >
                       Paket, Kuota &amp; Invoice
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDesktopAccountOpen(false);
-                        onChangeView("setup");
-                      }}
-                      className="block w-full rounded-lg px-2.5 py-1.5 text-left font-medium text-[#111216] hover:bg-[#f4f5f7]"
-                    >
-                      Domain &amp; Konfigurasi OAuth
-                    </button>
                     {currentUser.isOwner && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDesktopAccountOpen(false);
-                          onChangeView("admin");
-                        }}
-                        className="flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left font-semibold text-[#b91c1c] hover:bg-red-50"
-                      >
-                        <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Owner Command Center</span>
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDesktopAccountOpen(false);
+                            onChangeView("blueprints");
+                          }}
+                          className="block w-full rounded-lg px-2.5 py-1.5 text-left font-medium text-[#111216] hover:bg-[#f4f5f7]"
+                        >
+                          Blueprints &amp; Skema SQL
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDesktopAccountOpen(false);
+                            onChangeView("setup");
+                          }}
+                          className="block w-full rounded-lg px-2.5 py-1.5 text-left font-medium text-[#111216] hover:bg-[#f4f5f7]"
+                        >
+                          Domain &amp; Konfigurasi OAuth
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDesktopAccountOpen(false);
+                            onChangeView("admin");
+                          }}
+                          className="flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left font-semibold text-[#b91c1c] hover:bg-red-50"
+                        >
+                          <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Owner Command Center</span>
+                        </button>
+                      </>
                     )}
                     <button
                       type="button"
@@ -382,28 +397,40 @@ export const BentoHeader: React.FC<BentoHeaderProps> = ({
                 >
                   Paket, Kuota &amp; Invoice
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileMenuOpen(false);
-                    onChangeView("setup");
-                  }}
-                  className="flex min-h-[44px] w-full items-center rounded-xl px-3 text-left text-xs font-semibold text-[#111216] hover:bg-[#f4f5f7]"
-                >
-                  Domain &amp; Konfigurasi OAuth
-                </button>
                 {currentUser.isOwner && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMobileMenuOpen(false);
-                      onChangeView("admin");
-                    }}
-                    className="flex min-h-[44px] w-full items-center gap-2 rounded-xl px-3 text-left text-xs font-semibold text-[#b91c1c] hover:bg-red-50"
-                  >
-                    <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-                    <span>Owner Command Center</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        onChangeView("blueprints");
+                      }}
+                      className="flex min-h-[44px] w-full items-center rounded-xl px-3 text-left text-xs font-semibold text-[#111216] hover:bg-[#f4f5f7]"
+                    >
+                      Blueprints &amp; Skema SQL
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        onChangeView("setup");
+                      }}
+                      className="flex min-h-[44px] w-full items-center rounded-xl px-3 text-left text-xs font-semibold text-[#111216] hover:bg-[#f4f5f7]"
+                    >
+                      Domain &amp; Konfigurasi OAuth
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        onChangeView("admin");
+                      }}
+                      className="flex min-h-[44px] w-full items-center gap-2 rounded-xl px-3 text-left text-xs font-semibold text-[#b91c1c] hover:bg-red-50"
+                    >
+                      <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                      <span>Owner Command Center</span>
+                    </button>
+                  </>
                 )}
                 <button
                   type="button"

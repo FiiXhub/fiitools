@@ -21,6 +21,8 @@ interface AuthModalProps {
   defaultMode?: "login" | "register";
   authError?: string | null;
   onClearAuthError?: () => void;
+  onRefreshSession?: () => void;
+  onRefreshProviders?: () => void;
 }
 
 export const AuthModal: React.FC<AuthModalProps> = ({
@@ -29,6 +31,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   providers,
   authError,
   onClearAuthError,
+  onRefreshSession,
+  onRefreshProviders,
 }) => {
   const [loadingProvider, setLoadingProvider] = useState<OAuthProvider | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -39,6 +43,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     if (open) {
       setErrorMsg(null);
       setLoadingProvider(null);
+      if (!providers) {
+        onRefreshProviders?.();
+      }
       if (isEmbeddedIframe()) {
         prefetchOAuthUrls().then(setPrefetchedUrls);
       }
@@ -48,11 +55,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     return () => {
       cleanupRef.current?.();
     };
-  }, [open]);
+  }, [open, providers, onRefreshProviders]);
 
   if (!open) return null;
 
   const displayedError = errorMsg || authError || null;
+  const activeGoogleCallback =
+    providers?.google.callbackUrl ||
+    (typeof window !== "undefined"
+      ? `${window.location.origin}/api/auth/google/callback`
+      : "https://fiitools.web.id/api/auth/google/callback");
+  const activeGithubCallback =
+    providers?.github.callbackUrl ||
+    (typeof window !== "undefined"
+      ? `${window.location.origin}/api/auth/github/callback`
+      : "https://fiitools.web.id/api/auth/github/callback");
 
   const startOAuth = async (provider: OAuthProvider) => {
     setErrorMsg(null);
@@ -63,6 +80,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       prefetchedUrls,
       onStartLoading: (p) => setLoadingProvider(p),
       onStopLoading: () => setLoadingProvider(null),
+      onSessionRefresh: () => onRefreshSession?.(),
       onError: (msg) => {
         setLoadingProvider(null);
         setErrorMsg(msg);
@@ -83,6 +101,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       : providers.github.configured
       ? "+ Baca Repo"
       : "Belum Aktif";
+
+  const showCallbackCard =
+    Boolean(displayedError) ||
+    (providers !== null && (!providers.google.configured || !providers.github.configured));
 
   return (
     <div
@@ -176,21 +198,26 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             verifikasi state CSRF. Pendaftaran akun baru otomatis memperoleh paket Starter dan
             workspace terisolasi.
           </p>
-          {providers && (!providers.google.configured || !providers.github.configured) && (
+          {showCallbackCard && (
             <div className="rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] p-3">
               <div className="flex items-center gap-1.5 font-semibold text-[#111216]">
                 <KeyRound className="h-3.5 w-3.5 text-[#b91c1c]" aria-hidden="true" />
-                <span>Callback URL untuk OAuth Console:</span>
+                <span>Callback URL &amp; Client ID Aktif:</span>
               </div>
+              {providers?.google.clientId && (
+                <p className="font-mono-tabular mt-1 break-all text-[10px]">
+                  Google Client ID: {providers.google.clientId}
+                </p>
+              )}
               <p className="font-mono-tabular mt-1 break-all text-[10px]">
-                Google: {providers.google.callbackUrl}
+                Google Callback: {activeGoogleCallback}
               </p>
               <p className="font-mono-tabular mt-0.5 break-all text-[10px]">
-                GitHub: {providers.github.callbackUrl}
+                GitHub Callback: {activeGithubCallback}
               </p>
             </div>
           )}
-          {providers?.google.configured && providers?.github.configured && (
+          {providers?.google.configured && providers?.github.configured && !displayedError && (
             <div className="flex items-center gap-1.5 text-[#16a34a]">
               <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Google OAuth &amp; GitHub OAuth aktif siap digunakan.</span>

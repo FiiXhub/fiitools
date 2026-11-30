@@ -109,10 +109,10 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
       <div className="flex items-start justify-between gap-4">
         <div>
           <h2 id="upload-bento-heading" className="font-display text-lg font-bold text-[#111216]">
-            Konfigurasi & Unggah Proyek
+            Build File .APK Langsung (.ZIP Proyek)
           </h2>
           <p className="mt-1 text-xs leading-relaxed text-[#5a606e]">
-            Unggah langsung ke <span className="font-mono-tabular">build-inputs</span> · Cache{" "}
+            Unggah terenkripsi ke cloud pribadi akun · Cache{" "}
             <span className="font-mono-tabular">.gradle/</span> &amp;{" "}
             <span className="font-mono-tabular">build/</span> dipangkas otomatis bila &gt; 45 MB
           </p>

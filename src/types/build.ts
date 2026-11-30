@@ -23,6 +23,7 @@ export interface ConfigStatus {
   supabaseConfigured: boolean;
   supabaseRealtimeConfigured: boolean;
   githubActionsConfigured: boolean;
+  assetLinksConfigured?: boolean;
   publicSupabaseUrl: string | null;
   publicSupabaseAnonKey: string | null;
 }

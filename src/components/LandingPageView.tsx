@@ -23,6 +23,7 @@ interface LandingPageViewProps {
   providers: AuthProvidersStatus | null;
   authError?: string | null;
   onClearAuthError?: () => void;
+  onRefreshSession?: () => void;
   onOpenAuthModal: (mode?: "login" | "register") => void;
 }
 
@@ -80,6 +81,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
   providers,
   authError,
   onClearAuthError,
+  onRefreshSession,
   onOpenAuthModal,
 }) => {
   const [loadingProvider, setLoadingProvider] = useState<OAuthProvider | null>(null);
@@ -126,6 +128,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
       prefetchedUrls,
       onStartLoading: (p) => setLoadingProvider(p),
       onStopLoading: () => setLoadingProvider(null),
+      onSessionRefresh: () => onRefreshSession?.(),
       onError: (msg) => {
         setLoadingProvider(null);
         setErrorMsg(msg);

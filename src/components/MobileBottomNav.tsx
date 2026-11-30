@@ -1,10 +1,9 @@
 import React from "react";
 import {
-  Code2,
   CreditCard,
+  FileArchive,
   Globe,
   ShieldCheck,
-  Terminal,
   Wrench,
 } from "lucide-react";
 import type { ActiveView } from "./BentoHeader";
@@ -26,21 +25,25 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
     label: string;
     icon: React.FC<{ className?: string }>;
   }> = [
-    { id: "console", label: "Console", icon: Terminal },
-    { id: "web2apk", label: "Web2APK", icon: Globe },
+    { id: "console", label: "Build .APK", icon: FileArchive },
+    { id: "web2apk", label: "Web ke .APK", icon: Globe },
     { id: "saas", label: "Paket", icon: CreditCard },
-    { id: "blueprints", label: "Kode", icon: Code2 },
-    currentUser.isOwner
-      ? { id: "admin", label: "Owner", icon: ShieldCheck }
-      : { id: "setup", label: "Setup", icon: Wrench },
+    ...(currentUser.isOwner
+      ? [
+          { id: "setup" as ActiveView, label: "Setup", icon: Wrench },
+          { id: "admin" as ActiveView, label: "Owner", icon: ShieldCheck },
+        ]
+      : []),
   ];
+
+  const gridColsClass = currentUser.isOwner ? "grid-cols-5" : "grid-cols-3";
 
   return (
     <nav
       aria-label="Navigasi bawah mobile"
       className="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-[#e2e4ea] bg-white/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_20px_rgba(17,18,22,0.06)]"
     >
-      <div className="mx-auto grid max-w-md grid-cols-5">
+      <div className={`mx-auto grid max-w-md ${gridColsClass}`}>
         {items.map((item) => {
           const Icon = item.icon;
           const active = activeView === item.id;
