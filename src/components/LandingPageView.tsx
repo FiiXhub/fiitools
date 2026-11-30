@@ -71,6 +71,7 @@ function formatRupiah(amount: number): string {
 }
 
 export const LandingPageView: React.FC<LandingPageViewProps> = ({
+  onAuthSuccess,
   onOpenAuthModal,
 }) => {
   const [loadingProvider, setLoadingProvider] = useState<"google" | "github" | null>(null);
@@ -110,7 +111,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
       };
       if (!data.configured || !data.url) {
         setErrorMsg(
-          `OAuth ${provider === "google" ? "Google" : "GitHub"} belum dikonfigurasi di server. Periksa konfigurasi kredensial OAuth Anda.`
+          `OAuth ${provider === "google" ? "Google" : "GitHub"} belum dikonfigurasi di server. Gunakan tombol Akses Instan di bawah untuk masuk sebagai Owner atau User.`
         );
         return;
       }
@@ -120,12 +121,30 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
         "width=560,height=680"
       );
       if (!popup) {
-        setErrorMsg("Popup browser diblokir. Izinkan popup untuk melanjutkan login.");
+        setErrorMsg("Popup browser diblokir. Izinkan popup atau gunakan tombol Akses Instan di bawah.");
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Gagal memulai autentikasi OAuth.");
     } finally {
       setLoadingProvider(null);
+    }
+  };
+
+  const handleDemoLogin = async (email: string) => {
+    setErrorMsg(null);
+    try {
+      const res = await fetch("/api/auth/demo-login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Gagal masuk.");
+      if (data.authenticated && data.sessionToken && data.user) {
+        onAuthSuccess(data.sessionToken, data.user);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Gagal demo login.");
     }
   };
 
@@ -257,6 +276,30 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                 </span>
                 <span className="text-xs font-semibold text-white/75">+ Repo Access</span>
               </button>
+
+              <div className="mt-4 border-t border-[#e2e4ea] pt-3.5">
+                <p className="text-[11px] font-semibold text-[#5a606e] mb-2">
+                  Akses Cepat (Instant Testing):
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleDemoLogin("fiihostdev@gmail.com")}
+                    className="flex flex-col items-center justify-center rounded-xl border border-[#b91c1c] bg-red-50 p-2 text-center text-xs font-bold text-[#b91c1c] hover:bg-red-100 transition-colors"
+                  >
+                    <span>⚡ Owner Admin</span>
+                    <span className="font-mono-tabular text-[10px] font-normal text-[#5a606e] truncate max-w-full">fiihostdev@gmail.com</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDemoLogin("developer@fiitools.web.id")}
+                    className="flex flex-col items-center justify-center rounded-xl border border-[#111216] bg-[#111216] p-2 text-center text-xs font-bold text-white hover:bg-[#1f2229] transition-colors"
+                  >
+                    <span>👤 User Workspace</span>
+                    <span className="font-mono-tabular text-[10px] font-normal text-white/75 truncate max-w-full">User Standar</span>
+                  </button>
+                </div>
+              </div>
             </div>
 
             {errorMsg && (

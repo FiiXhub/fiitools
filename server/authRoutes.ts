@@ -431,6 +431,55 @@ export function registerAuthRoutes(app: Express) {
     }
   });
 
+  // Demo Login Route for Instant Testing & Owner Access (fiihostdev@gmail.com = Owner Admin)
+  app.post("/api/auth/demo-login", async (req: Request, res: Response) => {
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : OWNER_ADMIN_EMAIL;
+    const name = email === OWNER_ADMIN_EMAIL ? "FiiHost Owner" : "Developer Penguji";
+    const isOwner = email === OWNER_ADMIN_EMAIL;
+
+    try {
+      const saasUser = await upsertOAuthUser({
+        email,
+        name,
+        avatarUrl: null,
+        provider: "google",
+        providerSubject: `demo-${email}`,
+      });
+
+      const sessionToken = sealSaasSession({
+        userId: saasUser.id,
+        email: saasUser.email,
+        name: saasUser.name,
+        avatarUrl: saasUser.avatar_url,
+        provider: "google",
+        role: saasUser.role,
+        exp: Date.now() + 24 * 60 * 60 * 1000,
+      });
+
+      await recordAuditLog({
+        userId: saasUser.id,
+        actorEmail: saasUser.email,
+        action: "auth.login.demo",
+        ipHash: hashIpForAudit(getClientIp(req)),
+        userAgent: req.headers["user-agent"],
+        severity: isOwner ? "warn" : "info",
+        metadata: { role: saasUser.role },
+      });
+
+      res.setHeader(
+        "Set-Cookie",
+        `${SAAS_COOKIE_NAME}=${encodeURIComponent(sessionToken)}; Path=/; Max-Age=86400; HttpOnly; Secure; SameSite=None; Partitioned`
+      );
+      res.json({
+        authenticated: true,
+        sessionToken,
+        user: buildPublicUserView(saasUser, false),
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : "Gagal demo login." });
+    }
+  });
+
   // 7. Logout unified SaaS + GitHub sessions
   app.post("/api/auth/logout", async (req: Request, res: Response) => {
     const session = resolveSaasSession(req);
