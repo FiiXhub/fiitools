@@ -1,4 +1,4 @@
-# Panduan Setup & Deployment FiiTools (`fiitols.web.id`)
+# Panduan Setup & Deployment FiiTools (`fiitools.web.id`)
 
 ## 1. Struktur Folder Proyek Next.js (Vercel)
 Salin isi folder `deploy/nextjs-vercel/` ke repositori GitHub Anda (bersama `.github/workflows/build-apk.yml` dan logo `public/assets/aistudio/20261024_132559_326aee7b.png`):
@@ -36,7 +36,7 @@ fiitools/
 1. Buka **Supabase Dashboard → SQL Editor**, jalankan seluruh isi `supabase/schema.sql`.
 2. Pastikan tabel `public.builds` muncul pada **Database → Replication → supabase_realtime**.
 3. Konfigurasi **Storage CORS** (Supabase Dashboard → Storage → Settings atau via Management API) untuk mengizinkan origin:
-   - `https://fiitols.web.id`
+   - `https://fiitools.web.id`
    - `http://localhost:3000`
    Metode yang diizinkan: `GET, POST, PUT, HEAD, OPTIONS` dengan header `authorization, x-client-info, apikey, content-type, x-upsert`.
 
@@ -66,13 +66,13 @@ Tambahkan variabel berikut di **Vercel → Project → Settings → Environment 
 | `SUPABASE_URL` | URL project Supabase |
 | `SUPABASE_SERVICE_ROLE_KEY` | Service role key untuk update status & upload `.apk` ke `apk-outputs` |
 | `BUILD_WEBHOOK_SECRET` | Sama persis dengan `BUILD_WEBHOOK_SECRET` di Vercel |
-| `FIITOOLS_CALLBACK_URL` | `https://fiitols.web.id/api/builds/callback` |
+| `FIITOOLS_CALLBACK_URL` | `https://fiitools.web.id/api/builds/callback` |
 
 ---
 
-## 5. Menghubungkan Domain `fiitols.web.id` di Vercel
+## 5. Menghubungkan Domain `fiitools.web.id` di Vercel
 1. Deploy project Next.js di Vercel.
-2. Masuk ke **Vercel Project → Settings → Domains**, tambahkan `fiitols.web.id` dan `www.fiitols.web.id` (redirect `www` ke apex `fiitols.web.id`).
+2. Masuk ke **Vercel Project → Settings → Domains**, tambahkan `fiitools.web.id` dan `www.fiitools.web.id` (redirect `www` ke apex `fiitools.web.id`).
 3. Pada panel DNS registrar domain `.web.id` Anda (Cloudflare / Niagahoster / Rumahweb / IDwebhost):
    - Tambahkan **A Record**: Host `@` → Value `76.76.21.21`
    - Tambahkan **CNAME Record**: Host `www` → Value `cname.vercel-dns.com`

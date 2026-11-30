@@ -409,7 +409,7 @@ export default function FiiToolsDashboard() {
         <main className="grid grid-cols-1 gap-4 lg:grid-cols-12">
           <section className="rounded-3xl border border-[#e2e4ea] bg-white p-6 lg:col-span-8">
             <p className="text-xs font-medium text-[#5a606e]">
-              fiitols.web.id · Vercel App Router · Supabase Realtime · GitHub Actions
+              fiitools.web.id · Vercel App Router · Supabase Realtime · GitHub Actions
             </p>
             <h1 className="font-display mt-2 max-w-2xl text-3xl font-bold tracking-tight text-[#111216] text-balance">
               Kompilasi Android APK otomatis dari arsip proyek dalam satu grid terpadu.

@@ -674,7 +674,7 @@ jobs:
           name: "${{ env.PROJECT_NAME }} v${{ env.VERSION_NAME }} (${{ env.BUILD_TYPE }})"
           files: ${{ steps.compile.outputs.apk_file }}
 
-      - name: Finalisasi status sukses di Supabase & Callback fiitols.web.id
+      - name: Finalisasi status sukses di Supabase & Callback fiitools.web.id
         if: success()
         shell: bash
         run: |

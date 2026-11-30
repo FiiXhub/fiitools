@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -6,72 +6,83 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
-import type { AuthProvidersStatus, SaasUser } from "../types/saas";
+import {
+  isEmbeddedIframe,
+  launchOAuthLogin,
+  prefetchOAuthUrls,
+  type OAuthProvider,
+} from "../lib/oauthClient";
+import type { AuthProvidersStatus } from "../types/saas";
 
 interface AuthModalProps {
   open: boolean;
   onClose: () => void;
   providers: AuthProvidersStatus | null;
   defaultMode?: "login" | "register";
-  onAuthSuccess?: (sessionToken: string, user: SaasUser) => void;
+  authError?: string | null;
+  onClearAuthError?: () => void;
 }
 
 export const AuthModal: React.FC<AuthModalProps> = ({
   open,
   onClose,
   providers,
+  authError,
+  onClearAuthError,
 }) => {
-  const [loadingProvider, setLoadingProvider] = useState<"google" | "github" | null>(null);
+  const [loadingProvider, setLoadingProvider] = useState<OAuthProvider | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [prefetchedUrls, setPrefetchedUrls] = useState<Partial<Record<OAuthProvider, string>>>({});
+  const cleanupRef = useRef<(() => void) | undefined>(undefined);
 
   useEffect(() => {
     if (open) {
       setErrorMsg(null);
+      setLoadingProvider(null);
+      if (isEmbeddedIframe()) {
+        prefetchOAuthUrls().then(setPrefetchedUrls);
+      }
+    } else {
+      cleanupRef.current?.();
     }
+    return () => {
+      cleanupRef.current?.();
+    };
   }, [open]);
 
   if (!open) return null;
 
-  const startOAuth = async (provider: "google" | "github") => {
+  const displayedError = errorMsg || authError || null;
+
+  const startOAuth = async (provider: OAuthProvider) => {
     setErrorMsg(null);
-    setLoadingProvider(provider);
-    try {
-      const endpoint =
-        provider === "google" ? "/api/auth/google/url" : "/api/auth/github/url";
-      const res = await fetch(endpoint);
-      const data = (await res.json()) as {
-        configured?: boolean;
-        url?: string | null;
-        callbackUrl?: string;
-      };
-
-      if (!data.configured || !data.url) {
-        const missingEnv =
-          provider === "google"
-            ? "GOOGLE_OAUTH_CLIENT_ID & GOOGLE_OAUTH_CLIENT_SECRET"
-            : "GITHUB_OAUTH_CLIENT_ID & GITHUB_OAUTH_CLIENT_SECRET";
-        setErrorMsg(
-          `Login ${provider === "google" ? "Google" : "GitHub"} belum aktif di server. Setel ${missingEnv} dengan Callback URL: ${data.callbackUrl || ""}`
-        );
-        return;
-      }
-
-      const popup = window.open(
-        data.url,
-        `fiitools_${provider}_oauth`,
-        "width=560,height=680"
-      );
-      if (!popup) {
-        setErrorMsg("Popup browser diblokir. Izinkan popup lalu coba login kembali.");
-      }
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : "Gagal memulai proses autentikasi OAuth."
-      );
-    } finally {
-      setLoadingProvider(null);
-    }
+    onClearAuthError?.();
+    cleanupRef.current?.();
+    cleanupRef.current = await launchOAuthLogin(provider, {
+      providers,
+      prefetchedUrls,
+      onStartLoading: (p) => setLoadingProvider(p),
+      onStopLoading: () => setLoadingProvider(null),
+      onError: (msg) => {
+        setLoadingProvider(null);
+        setErrorMsg(msg);
+      },
+    });
   };
+
+  const googleBadge =
+    providers === null
+      ? "OAuth 2.0"
+      : providers.google.configured
+      ? "Siap"
+      : "Belum Aktif";
+
+  const githubBadge =
+    providers === null
+      ? "+ Baca Repo"
+      : providers.github.configured
+      ? "+ Baca Repo"
+      : "Belum Aktif";
 
   return (
     <div
@@ -121,13 +132,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </svg>
               <span>
                 {loadingProvider === "google"
-                  ? "Menghubungkan Google..."
+                  ? "Membuka Login Google..."
                   : "Lanjutkan dengan Google"}
               </span>
             </span>
-            <span className="text-[11px] font-medium text-[#5a606e]">
-              {providers?.google.configured ? "Siap" : "Perlu Config"}
-            </span>
+            <span className="text-[11px] font-medium text-[#5a606e]">{googleBadge}</span>
           </button>
 
           <button
@@ -142,20 +151,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </svg>
               <span>
                 {loadingProvider === "github"
-                  ? "Menghubungkan GitHub..."
+                  ? "Membuka Login GitHub..."
                   : "Lanjutkan dengan GitHub"}
               </span>
             </span>
-            <span className="text-[11px] font-medium text-white/75">
-              {providers?.github.configured ? "+ Baca Repo" : "Perlu Config"}
-            </span>
+            <span className="text-[11px] font-medium text-white/75">{githubBadge}</span>
           </button>
         </div>
 
-        {errorMsg && (
+        {displayedError && (
           <div className="mt-4 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-[#dc2626]">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            <span className="break-words">{errorMsg}</span>
+            <span className="break-words">{displayedError}</span>
           </div>
         )}
 
@@ -166,11 +173,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </div>
           <p className="leading-relaxed">
             Sesi login dikelola lewat cookie <span className="font-mono-tabular">HttpOnly</span> &amp;
-            verifikasi state CSRF. Akses Administrator otomatis aktif untuk akun terverifikasi{" "}
-            <span className="font-mono-tabular font-semibold text-[#111216]">
-              fiihostdev@gmail.com
-            </span>
-            .
+            verifikasi state CSRF. Pendaftaran akun baru otomatis memperoleh paket Starter dan
+            workspace terisolasi.
           </p>
           {providers && (!providers.google.configured || !providers.github.configured) && (
             <div className="rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] p-3">

@@ -11,7 +11,7 @@ export async function GET() {
   const ghRepo = process.env.GITHUB_REPO || "";
 
   return NextResponse.json({
-    domain: "fiitols.web.id",
+    domain: "fiitools.web.id",
     supabaseConfigured: Boolean(url && serviceKey),
     supabaseRealtimeConfigured: Boolean(url && anonKey),
     githubActionsConfigured: Boolean(ghToken && ghOwner && ghRepo),

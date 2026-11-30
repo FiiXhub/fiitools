@@ -43,7 +43,7 @@ export function getAppBaseUrl(): string {
   if (configured && /^https?:\/\//i.test(configured)) {
     return configured;
   }
-  return "https://fiitols.web.id";
+  return "https://fiitools.web.id";
 }
 
 export function getOAuthCredentials() {

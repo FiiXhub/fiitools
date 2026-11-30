@@ -1,5 +1,5 @@
 -- ============================================================================
--- FiiTools SaaS (fiitols.web.id) — Full-Stack Supabase PostgreSQL, Auth, Billing & RLS Schema
+-- FiiTools SaaS (fiitools.web.id) — Full-Stack Supabase PostgreSQL, Auth, Billing & RLS Schema
 -- ============================================================================
 
 create extension if not exists "pgcrypto";

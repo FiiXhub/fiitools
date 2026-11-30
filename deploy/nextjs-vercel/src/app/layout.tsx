@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "FiiTools — Android APK CI/CD Build Console | fiitols.web.id",
+  title: "FiiTools — Android APK CI/CD Build Console | fiitools.web.id",
   description:
-    "Platform CI/CD Android APK bergaya Full Bento Grid untuk fiitols.web.id dengan Vercel, Supabase Storage & Realtime, serta GitHub Actions.",
+    "Platform CI/CD Android APK bergaya Full Bento Grid untuk fiitools.web.id dengan Vercel, Supabase Storage & Realtime, serta GitHub Actions.",
   icons: {
     icon: "/fiitools-logo.png",
   },

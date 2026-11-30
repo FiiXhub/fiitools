@@ -192,7 +192,7 @@ export function securityHeadersMiddleware(
   );
   res.setHeader(
     "Content-Security-Policy",
-    "frame-ancestors 'self' https://aistudio.google.com https://*.google.com https://*.googleusercontent.com https://fiitols.web.id https://*.fiitols.web.id"
+    "frame-ancestors 'self' https://aistudio.google.com https://*.google.com https://*.googleusercontent.com https://fiitools.web.id https://*.fiitools.web.id"
   );
   if (process.env.NODE_ENV === "production") {
     res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");

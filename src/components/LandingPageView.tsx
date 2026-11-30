@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowRight,
@@ -7,16 +7,22 @@ import {
   MessageCircle,
   ShieldCheck,
 } from "lucide-react";
+import {
+  isEmbeddedIframe,
+  launchOAuthLogin,
+  prefetchOAuthUrls,
+  type OAuthProvider,
+} from "../lib/oauthClient";
 import type {
   AuthProvidersStatus,
   OwnerContactInfo,
   SaasPlanInfo,
-  SaasUser,
 } from "../types/saas";
 
 interface LandingPageViewProps {
   providers: AuthProvidersStatus | null;
-  onAuthSuccess: (sessionToken: string, user: SaasUser) => void;
+  authError?: string | null;
+  onClearAuthError?: () => void;
   onOpenAuthModal: (mode?: "login" | "register") => void;
 }
 
@@ -47,7 +53,7 @@ const WORKFLOW_STEPS = [
   {
     step: "01",
     title: "Masuk via Google atau GitHub",
-    desc: "Masuk cepat lewat Google atau GitHub untuk membuka workspace pribadi Anda dengan aman.",
+    desc: "Daftar & masuk otomatis lewat Google atau GitHub untuk membuka workspace pribadi Anda dengan aman.",
   },
   {
     step: "02",
@@ -71,11 +77,14 @@ function formatRupiah(amount: number): string {
 }
 
 export const LandingPageView: React.FC<LandingPageViewProps> = ({
-  onAuthSuccess,
+  providers,
+  authError,
+  onClearAuthError,
   onOpenAuthModal,
 }) => {
-  const [loadingProvider, setLoadingProvider] = useState<"google" | "github" | null>(null);
+  const [loadingProvider, setLoadingProvider] = useState<OAuthProvider | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [prefetchedUrls, setPrefetchedUrls] = useState<Partial<Record<OAuthProvider, string>>>({});
   const [plans, setPlans] = useState<SaasPlanInfo[]>([]);
   const [ownerContact, setOwnerContact] = useState<OwnerContactInfo>({
     email: "fiihostdev@gmail.com",
@@ -86,66 +95,42 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
     instagram: "fiicruzh",
     instagramUrl: "https://www.instagram.com/fiicruzh",
   });
+  const cleanupRef = useRef<(() => void) | undefined>(undefined);
 
   useEffect(() => {
     fetch("/api/saas/plans")
-      .then((res) => res.json())
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error("HTTP " + res.status))))
       .then((data: { plans?: SaasPlanInfo[]; ownerContact?: OwnerContactInfo }) => {
         if (Array.isArray(data.plans)) setPlans(data.plans);
         if (data.ownerContact) setOwnerContact(data.ownerContact);
       })
       .catch(() => {});
+
+    if (isEmbeddedIframe()) {
+      prefetchOAuthUrls().then(setPrefetchedUrls);
+    }
+
+    return () => {
+      cleanupRef.current?.();
+    };
   }, []);
 
-  const startOAuth = async (provider: "google" | "github") => {
-    setErrorMsg(null);
-    setLoadingProvider(provider);
-    try {
-      const endpoint =
-        provider === "google" ? "/api/auth/google/url" : "/api/auth/github/url";
-      const res = await fetch(endpoint);
-      const data = (await res.json()) as {
-        configured?: boolean;
-        url?: string | null;
-        callbackUrl?: string;
-      };
-      if (!data.configured || !data.url) {
-        setErrorMsg(
-          `OAuth ${provider === "google" ? "Google" : "GitHub"} belum dikonfigurasi di server. Gunakan tombol Akses Instan di bawah untuk masuk sebagai Owner atau User.`
-        );
-        return;
-      }
-      const popup = window.open(
-        data.url,
-        `fiitools_${provider}_oauth`,
-        "width=560,height=680"
-      );
-      if (!popup) {
-        setErrorMsg("Popup browser diblokir. Izinkan popup atau gunakan tombol Akses Instan di bawah.");
-      }
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Gagal memulai autentikasi OAuth.");
-    } finally {
-      setLoadingProvider(null);
-    }
-  };
+  const displayedError = errorMsg || authError || null;
 
-  const handleDemoLogin = async (email: string) => {
+  const startOAuth = async (provider: OAuthProvider) => {
     setErrorMsg(null);
-    try {
-      const res = await fetch("/api/auth/demo-login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Gagal masuk.");
-      if (data.authenticated && data.sessionToken && data.user) {
-        onAuthSuccess(data.sessionToken, data.user);
-      }
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Gagal demo login.");
-    }
+    onClearAuthError?.();
+    cleanupRef.current?.();
+    cleanupRef.current = await launchOAuthLogin(provider, {
+      providers,
+      prefetchedUrls,
+      onStartLoading: (p) => setLoadingProvider(p),
+      onStopLoading: () => setLoadingProvider(null),
+      onError: (msg) => {
+        setLoadingProvider(null);
+        setErrorMsg(msg);
+      },
+    });
   };
 
   return (
@@ -156,7 +141,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
         <div className="bento-card flex flex-col justify-between p-6 sm:p-8 lg:col-span-7">
           <div>
             <p className="font-mono-tabular text-xs font-semibold text-[#b91c1c]">
-              fiitols.web.id · Platform SaaS CI/CD &amp; Konversi Web ke Android .APK
+              fiitools.web.id · Platform SaaS CI/CD &amp; Konversi Web ke Android .APK
             </p>
             <h1 className="font-display mt-3 text-3xl font-bold tracking-tight text-[#111216] text-balance sm:text-4xl lg:text-[42px] lg:leading-[1.12]">
               Ubah Website, HTML, &amp; Repository GitHub Menjadi Android .APK Siap Rilis.
@@ -217,7 +202,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
           </div>
         </div>
 
-        {/* Right: Embedded OAuth Card (Google & GitHub Only) */}
+        {/* Right: Embedded OAuth Card (Production Google & GitHub Only) */}
         <div
           id="auth-gate-card"
           className="bento-card flex flex-col justify-between p-6 sm:p-8 lg:col-span-5"
@@ -229,7 +214,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                   Masuk / Daftar ke Workspace
                 </h2>
                 <p className="mt-0.5 text-xs text-[#5a606e]">
-                  Pilih autentikasi aman dengan Google atau GitHub
+                  Pendaftaran akun baru otomatis dengan paket Starter gratis
                 </p>
               </div>
               <ShieldCheck className="h-5 w-5 shrink-0 text-[#16a34a]" aria-hidden="true" />
@@ -251,7 +236,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                   </svg>
                   <span>
                     {loadingProvider === "google"
-                      ? "Menghubungkan Google..."
+                      ? "Membuka Login Google..."
                       : "Lanjutkan dengan Google"}
                   </span>
                 </span>
@@ -270,49 +255,25 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                   </svg>
                   <span>
                     {loadingProvider === "github"
-                      ? "Menghubungkan GitHub..."
+                      ? "Membuka Login GitHub..."
                       : "Lanjutkan dengan GitHub"}
                   </span>
                 </span>
                 <span className="text-xs font-semibold text-white/75">+ Repo Access</span>
               </button>
-
-              <div className="mt-4 border-t border-[#e2e4ea] pt-3.5">
-                <p className="text-[11px] font-semibold text-[#5a606e] mb-2">
-                  Akses Cepat (Instant Testing):
-                </p>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleDemoLogin("fiihostdev@gmail.com")}
-                    className="flex flex-col items-center justify-center rounded-xl border border-[#b91c1c] bg-red-50 p-2 text-center text-xs font-bold text-[#b91c1c] hover:bg-red-100 transition-colors"
-                  >
-                    <span>⚡ Owner Admin</span>
-                    <span className="font-mono-tabular text-[10px] font-normal text-[#5a606e] truncate max-w-full">fiihostdev@gmail.com</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDemoLogin("developer@fiitools.web.id")}
-                    className="flex flex-col items-center justify-center rounded-xl border border-[#111216] bg-[#111216] p-2 text-center text-xs font-bold text-white hover:bg-[#1f2229] transition-colors"
-                  >
-                    <span>👤 User Workspace</span>
-                    <span className="font-mono-tabular text-[10px] font-normal text-white/75 truncate max-w-full">User Standar</span>
-                  </button>
-                </div>
-              </div>
             </div>
 
-            {errorMsg && (
+            {displayedError && (
               <div className="mt-4 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-[#dc2626]">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                <span className="break-words">{errorMsg}</span>
+                <span className="break-words">{displayedError}</span>
               </div>
             )}
           </div>
 
           <p className="mt-6 border-t border-[#e2e4ea] pt-4 text-xs leading-relaxed text-[#5a606e]">
-            Autentikasi eksklusif dengan Google &amp; GitHub. Sesi aman terenkripsi AES-256-GCM.
-            Owner SaaS: <strong className="text-[#111216]">fiihostdev@gmail.com</strong>.
+            Autentikasi eksklusif dengan Google &amp; GitHub. Sesi aman terenkripsi AES-256-GCM
+            dengan isolasi data multi-tenant di Supabase.
           </p>
         </div>
       </section>

@@ -215,7 +215,6 @@ export const WebToApkPanel: React.FC<WebToApkPanelProps> = ({ onBuildCreated }) 
       const allowedOrigin =
         origin.endsWith(".run.app") ||
         origin.includes("localhost") ||
-        origin.includes("fiitols.web.id") ||
         origin.includes("fiitools.web.id") ||
         origin === window.location.origin;
 

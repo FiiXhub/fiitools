@@ -33,7 +33,7 @@ export const DomainSetupView: React.FC<DomainSetupViewProps> = ({
     { key: "SUPABASE_URL", desc: "URL project Supabase untuk PATCH status & upload Storage" },
     { key: "SUPABASE_SERVICE_ROLE_KEY", desc: "Service role key untuk mengunduh build-inputs & mengunggah apk-outputs" },
     { key: "BUILD_WEBHOOK_SECRET", desc: "Harus sama dengan secret di Vercel" },
-    { key: "FIITOOLS_CALLBACK_URL", desc: "https://fiitols.web.id/api/builds/callback" },
+    { key: "FIITOOLS_CALLBACK_URL", desc: "https://fiitools.web.id/api/builds/callback" },
   ];
 
   return (
@@ -42,11 +42,11 @@ export const DomainSetupView: React.FC<DomainSetupViewProps> = ({
         <div className="flex items-center gap-2.5">
           <Globe className="h-4 w-4 text-[#b91c1c]" aria-hidden="true" />
           <h1 className="font-display text-lg font-bold text-[#111216]">
-            Konfigurasi Domain fiitols.web.id &amp; OAuth Callbacks
+            Konfigurasi Domain fiitools.web.id &amp; OAuth Callbacks
           </h1>
         </div>
         <p className="mt-2 text-xs leading-relaxed text-[#5a606e]">
-          Hubungkan domain apex <span className="font-mono-tabular">fiitols.web.id</span> pada
+          Hubungkan domain apex <span className="font-mono-tabular">fiitools.web.id</span> pada
           dashboard Vercel Project → Settings → Domains, serta daftarkan Redirect URI resmi untuk
           Login Google &amp; GitHub.
         </p>
@@ -54,14 +54,14 @@ export const DomainSetupView: React.FC<DomainSetupViewProps> = ({
         <div className="mt-4 divide-y divide-[#e2e4ea] border-t border-b border-[#e2e4ea]">
           <div className="grid grid-cols-3 py-3 text-xs">
             <span className="font-semibold text-[#111216]">A Record (@)</span>
-            <span className="font-mono-tabular text-[#5a606e]">fiitols.web.id</span>
+            <span className="font-mono-tabular text-[#5a606e]">fiitools.web.id</span>
             <span className="font-mono-tabular text-right font-semibold text-[#111216]">
               76.76.21.21
             </span>
           </div>
           <div className="grid grid-cols-3 py-3 text-xs">
             <span className="font-semibold text-[#111216]">CNAME (www)</span>
-            <span className="font-mono-tabular text-[#5a606e]">www.fiitols.web.id</span>
+            <span className="font-mono-tabular text-[#5a606e]">www.fiitools.web.id</span>
             <span className="font-mono-tabular text-right font-semibold text-[#111216]">
               cname.vercel-dns.com
             </span>
@@ -69,14 +69,14 @@ export const DomainSetupView: React.FC<DomainSetupViewProps> = ({
         </div>
 
         <h2 className="font-display mt-5 text-sm font-bold text-[#111216]">
-          Callback URL Produksi (fiitols.web.id) &amp; Owner Admin
+          Callback URL Produksi (fiitools.web.id) &amp; Owner Admin
         </h2>
         <div className="mt-2 space-y-2 rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] p-3 text-[11px]">
           <p className="font-mono-tabular break-all text-[#111216]">
-            <strong>Google Callback:</strong> https://fiitols.web.id/api/auth/google/callback
+            <strong>Google Callback:</strong> https://fiitools.web.id/api/auth/google/callback
           </p>
           <p className="font-mono-tabular break-all text-[#111216]">
-            <strong>GitHub Callback:</strong> https://fiitols.web.id/api/auth/github/callback
+            <strong>GitHub Callback:</strong> https://fiitools.web.id/api/auth/github/callback
           </p>
           <p className="font-mono-tabular break-all text-[#b91c1c]">
             <strong>Owner Admin Email:</strong> fiihostdev@gmail.com

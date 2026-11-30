@@ -81,7 +81,7 @@ export const BentoHeader: React.FC<BentoHeaderProps> = ({
               FiiTools
             </span>
             <span className="font-mono-tabular text-[10px] font-medium text-[#5a606e]">
-              fiitols.web.id
+              fiitools.web.id
             </span>
           </div>
         </a>

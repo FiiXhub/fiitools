@@ -92,7 +92,7 @@ export async function GET() {
     },
     {
       id: "deployment-guide",
-      title: "Panduan Vercel, Secrets & Domain fiitols.web.id",
+      title: "Panduan Vercel, Secrets & Domain fiitools.web.id",
       filePath: "DEPLOYMENT.md",
       category: "Deployment",
       content: readIfExists(

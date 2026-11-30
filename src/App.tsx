@@ -15,6 +15,7 @@ import { SaasBillingView } from "./components/SaasBillingView";
 import { AdminSaasView } from "./components/AdminSaasView";
 import type { BuildRecord, BuildStatus, ConfigStatus } from "./types/build";
 import type { AuthProvidersStatus, SaasUser } from "./types/saas";
+import { getAllowedOAuthOrigin } from "./lib/oauthClient";
 
 const NOTIFICATION_PREF_KEY = "fiitools_notifications_enabled";
 
@@ -39,6 +40,7 @@ export default function App() {
   const [providersStatus, setProvidersStatus] = useState<AuthProvidersStatus | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<"login" | "register">("login");
+  const [authError, setAuthError] = useState<string | null>(null);
   const [notificationPermission, setNotificationPermission] = useState<
     NotificationPermission | "unsupported"
   >(getInitialPermission);
@@ -54,6 +56,11 @@ export default function App() {
   const projectInputRef = useRef<HTMLInputElement | null>(null);
   const prevStatusMapRef = useRef<Map<string, BuildStatus>>(new Map());
   const hasSeededStatusMapRef = useRef(false);
+  const sessionTokenRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    sessionTokenRef.current = saasSessionToken;
+  }, [saasSessionToken]);
 
   const saasAuthHeaders = useCallback((): Record<string, string> => {
     if (!saasSessionToken) return {};
@@ -159,30 +166,33 @@ export default function App() {
     }
   };
 
-  const refreshCurrentUser = useCallback(
-    async (tokenOverride?: string | null) => {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 6000);
-      try {
-        const tok = tokenOverride !== undefined ? tokenOverride : saasSessionToken;
-        const headers: Record<string, string> = tok
-          ? { Authorization: `Bearer ${tok}` }
-          : {};
-        const res = await fetch("/api/auth/me", { headers, signal: controller.signal });
-        clearTimeout(timeoutId);
-        const data = (await res.json()) as {
-          authenticated?: boolean;
-          user?: SaasUser | null;
-        };
-        setCurrentUser(data.authenticated && data.user ? data.user : null);
-      } catch {
+  const refreshCurrentUser = useCallback(async (tokenOverride?: string | null) => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 7000);
+    try {
+      const tok =
+        tokenOverride !== undefined ? tokenOverride : sessionTokenRef.current;
+      const headers: Record<string, string> = tok
+        ? { Authorization: `Bearer ${tok}` }
+        : {};
+      const res = await fetch("/api/auth/me", { headers, signal: controller.signal });
+      clearTimeout(timeoutId);
+      if (!res.ok) {
         setCurrentUser(null);
-      } finally {
-        setAuthLoading(false);
+        return;
       }
-    },
-    [saasSessionToken]
-  );
+      const data = (await res.json()) as {
+        authenticated?: boolean;
+        user?: SaasUser | null;
+      };
+      setCurrentUser(data.authenticated && data.user ? data.user : null);
+    } catch {
+      clearTimeout(timeoutId);
+      setCurrentUser(null);
+    } finally {
+      setAuthLoading(false);
+    }
+  }, []);
 
   const loadBuilds = useCallback(async () => {
     if (!currentUser) {
@@ -214,15 +224,30 @@ export default function App() {
     }
   }, [currentUser, saasAuthHeaders]);
 
-  // Initial config, providers & current session bootstrap
+  // Initial config, providers, OAuth redirect error & current session bootstrap (runs once)
   useEffect(() => {
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      const errParam = params.get("auth_error");
+      if (errParam) {
+        setAuthError(errParam);
+        params.delete("auth_error");
+        const remaining = params.toString();
+        const nextUrl =
+          window.location.pathname +
+          (remaining ? `?${remaining}` : "") +
+          window.location.hash;
+        window.history.replaceState({}, "", nextUrl);
+      }
+    }
+
     fetch("/api/config-status")
-      .then((res) => res.json())
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error("HTTP " + res.status))))
       .then((data: ConfigStatus) => setConfigStatus(data))
       .catch(() => setConfigStatus(null));
 
     fetch("/api/auth/providers")
-      .then((res) => res.json())
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error("HTTP " + res.status))))
       .then((data: AuthProvidersStatus) => setProvidersStatus(data))
       .catch(() => setProvidersStatus(null));
 
@@ -246,8 +271,10 @@ export default function App() {
   const handleAuthSuccess = useCallback((token: string, user: SaasUser) => {
     prevStatusMapRef.current.clear();
     hasSeededStatusMapRef.current = false;
+    sessionTokenRef.current = token;
     setBuilds([]);
     setSelectedId(null);
+    setAuthError(null);
     setSaasSessionToken(token);
     setCurrentUser(user);
     setAuthLoading(false);
@@ -258,15 +285,8 @@ export default function App() {
   // Listen to unified Google + GitHub OAuth popup messages
   useEffect(() => {
     const onOAuthMessage = (event: MessageEvent) => {
-      const origin = event.origin || "";
-      const allowed =
-        origin.endsWith(".run.app") ||
-        origin.includes("localhost") ||
-        origin.includes("fiitols.web.id") ||
-        origin.includes("fiitools.web.id") ||
-        origin === window.location.origin;
-
-      if (!allowed || !event.data || typeof event.data !== "object") return;
+      if (!getAllowedOAuthOrigin(event.origin || "")) return;
+      if (!event.data || typeof event.data !== "object") return;
 
       if (
         event.data.type === "SAAS_OAUTH_SUCCESS" ||
@@ -283,11 +303,24 @@ export default function App() {
         if (token && incomingUser) {
           handleAuthSuccess(token, incomingUser);
         } else {
-          if (token) setSaasSessionToken(token);
+          setAuthError(null);
+          if (token) {
+            sessionTokenRef.current = token;
+            setSaasSessionToken(token);
+          }
           if (incomingUser) setCurrentUser(incomingUser);
           else if (token) refreshCurrentUser(token);
           setAuthModalOpen(false);
         }
+      } else if (
+        event.data.type === "SAAS_OAUTH_ERROR" ||
+        event.data.type === "GITHUB_OAUTH_ERROR"
+      ) {
+        const msg =
+          typeof event.data.error === "string" && event.data.error.trim()
+            ? event.data.error.trim()
+            : "Autentikasi OAuth gagal. Silakan coba lagi.";
+        setAuthError(msg);
       }
     };
 
@@ -493,7 +526,8 @@ export default function App() {
           <main id="landing">
             <LandingPageView
               providers={providersStatus}
-              onAuthSuccess={handleAuthSuccess}
+              authError={authError}
+              onClearAuthError={() => setAuthError(null)}
               onOpenAuthModal={openAuthModal}
             />
           </main>
@@ -630,7 +664,7 @@ export default function App() {
 
         <footer className="flex flex-wrap items-center justify-between gap-4 border-t border-[#e2e4ea] px-2 pt-4 pb-2 text-xs text-[#5a606e]">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-            <span className="font-semibold text-[#111216]">FiiTools SaaS · fiitols.web.id</span>
+            <span className="font-semibold text-[#111216]">FiiTools SaaS · fiitools.web.id</span>
             <a
               href="https://wa.me/62895386427676"
               target="_blank"
@@ -700,7 +734,8 @@ export default function App() {
         onClose={() => setAuthModalOpen(false)}
         providers={providersStatus}
         defaultMode={authModalMode}
-        onAuthSuccess={handleAuthSuccess}
+        authError={authError}
+        onClearAuthError={() => setAuthError(null)}
       />
 
       <UsbInstallModal

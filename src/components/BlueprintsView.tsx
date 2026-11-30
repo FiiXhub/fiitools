@@ -45,7 +45,7 @@ export const BlueprintsView: React.FC = () => {
         </h1>
         <p className="mt-1.5 text-xs leading-relaxed text-[#5a606e]">
           Seluruh skema SQL Supabase, workflow GitHub Actions, dan kode Next.js App Router untuk
-          deployment <span className="font-mono-tabular">fiitols.web.id</span> di Vercel.
+          deployment <span className="font-mono-tabular">fiitools.web.id</span> di Vercel.
         </p>
 
         <div className="mt-5 divide-y divide-[#e2e4ea]">

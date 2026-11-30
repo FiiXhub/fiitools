@@ -1,16 +1,16 @@
-# Panduan Migrasi Penuh FiiTools SaaS ke Domain Sendiri (`fiitols.web.id`) & Gmail Anda
+# Panduan Migrasi Penuh FiiTools SaaS ke Domain Sendiri (`fiitools.web.id`) & Gmail Anda
 
-Dokumen ini berisi panduan teknis langkah demi langkah secara lengkap dan profesional untuk melepaskan FiiTools SaaS dari domain uji coba AI Studio (`*.run.app`) dan menghubungkannya langsung ke domain Anda **`fiitols.web.id`**, menggunakan akun Gmail utama **`fiihostdev@gmail.com`**, serta mengkonfigurasi Vercel, Supabase, dan OAuth tanpa dependensi luar.
+Dokumen ini berisi panduan teknis langkah demi langkah secara lengkap dan profesional untuk melepaskan FiiTools SaaS dari domain uji coba AI Studio (`*.run.app`) dan menghubungkannya langsung ke domain Anda **`fiitools.web.id`**, menggunakan akun Gmail utama **`fiihostdev@gmail.com`**, serta mengkonfigurasi Vercel, Supabase, dan OAuth tanpa dependensi luar.
 
 ---
 
-## 1. Konfigurasi Domain Utama (`fiitols.web.id`) di Vercel
+## 1. Konfigurasi Domain Utama (`fiitools.web.id`) di Vercel
 
 1. Buka dashboard proyek Anda di [Vercel](https://vercel.com) → Pilih Project FiiTools.
 2. Masuk ke **Settings** → **Domains**.
 3. Tambahkan domain utama Anda:
-   - Ketik: `fiitols.web.id` (pilih *Redirect www to apex* atau sebaliknya).
-   - Ketik: `www.fiitols.web.id`.
+   - Ketik: `fiitools.web.id` (pilih *Redirect www to apex* atau sebaliknya).
+   - Ketik: `www.fiitools.web.id`.
 4. Atur DNS di penyedia domain Anda (Cloudflare, Niagahoster, Rumahweb, dll.):
    - **A Record**: `@` → `76.76.21.21` (atau IP Vercel Anda)
    - **CNAME Record**: `www` → `cname.vercel-dns.com`
@@ -24,7 +24,7 @@ Masuk ke Vercel Project → **Settings** → **Environment Variables**, lalu tam
 
 | Variable Key | Nilai / Contoh | Keterangan |
 |---|---|---|
-| `APP_URL` | `https://fiitols.web.id` | **Wajib**: URL utama aplikasi untuk callback OAuth & redirect |
+| `APP_URL` | `https://fiitools.web.id` | **Wajib**: URL utama aplikasi untuk callback OAuth & redirect |
 | `OWNER_ADMIN_EMAIL` | `fiihostdev@gmail.com` | **Wajib**: Email admin utama dengan hak akses Command Center Owner |
 | `SAAS_SESSION_SECRET` | *(string acak 64 karakter hex)* | Kunci AES-256-GCM enkripsi cookie sesi & state OAuth |
 | `BUILD_WEBHOOK_SECRET` | *(string acak 32 karakter hex)* | Token Bearer verifikasi callback dari GitHub Actions runner |
@@ -48,11 +48,11 @@ Masuk ke Vercel Project → **Settings** → **Environment Variables**, lalu tam
 2. Masuk ke **APIs & Services** → **OAuth consent screen** (atur tipe *External*, isi nama app `FiiTools`, email support `fiihostdev@gmail.com`).
 3. Masuk ke **Credentials** → **Create Credentials** → **OAuth client ID** (Pilih *Web application*).
 4. Tambahkan **Authorized JavaScript Origins**:
-   - `https://fiitols.web.id`
-   - `https://www.fiitols.web.id`
+   - `https://fiitools.web.id`
+   - `https://www.fiitools.web.id`
 5. Tambahkan **Authorized redirect URIs**:
-   - `https://fiitols.web.id/api/auth/google/callback`
-   - `https://www.fiitols.web.id/api/auth/google/callback`
+   - `https://fiitools.web.id/api/auth/google/callback`
+   - `https://www.fiitools.web.id/api/auth/google/callback`
 6. Salin **Client ID** dan **Client Secret** ke variabel Vercel.
 
 ---
@@ -62,8 +62,8 @@ Masuk ke Vercel Project → **Settings** → **Environment Variables**, lalu tam
 ### A. GitHub OAuth App (Untuk Login & Baca Repository Pengguna)
 1. Buka [GitHub Developer Settings](https://github.com/settings/developers) → **OAuth Apps** → **New OAuth App**.
 2. **Application name**: `FiiTools SaaS`
-3. **Homepage URL**: `https://fiitols.web.id`
-4. **Authorization callback URL**: `https://fiitols.web.id/api/auth/github/callback`
+3. **Homepage URL**: `https://fiitools.web.id`
+4. **Authorization callback URL**: `https://fiitools.web.id/api/auth/github/callback`
 5. Salin *Client ID* dan buat *Client Secret*, masukkan ke Vercel.
 
 ### B. Repository Secrets (Untuk Runner GitHub Actions Kompilasi APK)
@@ -71,7 +71,7 @@ Buka Repository GitHub Anda (`FiiXhub/fiitools`) → **Settings** → **Secrets 
 - `SUPABASE_URL`: URL project Supabase Anda
 - `SUPABASE_SERVICE_ROLE_KEY`: Service Role Key Supabase
 - `BUILD_WEBHOOK_SECRET`: Token rahasia yang sama persis dengan di Vercel
-- `FIITOOLS_CALLBACK_URL`: `https://fiitols.web.id/api/builds/callback`
+- `FIITOOLS_CALLBACK_URL`: `https://fiitools.web.id/api/builds/callback`
 
 ---
 

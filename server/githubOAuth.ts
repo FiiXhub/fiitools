@@ -12,7 +12,11 @@ import {
   unsealSaasSession,
   verifyOAuthState,
 } from "./security.ts";
-import { buildPublicUserView, getGitHubOAuthConfig } from "./authRoutes.ts";
+import {
+  buildPublicUserView,
+  buildSessionCookie,
+  getGitHubOAuthConfig,
+} from "./authRoutes.ts";
 import { recordAuditLog, upsertOAuthUser } from "./saasStore.ts";
 
 export interface GitHubUserSummary {
@@ -105,10 +109,66 @@ async function fetchGitHubArchiveSafe(
   throw new Error("Terlalu banyak pengalihan saat mengunduh arsip GitHub.");
 }
 
+function sendGitHubErrorResponse(res: Response, statusCode: number, message: string) {
+  const payload = escapeJsonForInlineScript({
+    type: "GITHUB_OAUTH_ERROR",
+    provider: "github",
+    error: message,
+  });
+  const redirectTarget = escapeJsonForInlineScript(`/?auth_error=${encodeURIComponent(message)}`);
+  const safeText = message.replace(/[<>&]/g, "");
+  res.status(statusCode).setHeader("Content-Type", "text/html; charset=utf-8").send(`
+    <!DOCTYPE html>
+    <html lang="id">
+      <head><meta charset="utf-8"><title>Autentikasi GitHub Gagal</title></head>
+      <body style="font-family:system-ui,-apple-system,sans-serif;padding:24px;color:#111216;">
+        <script>
+          if (window.opener) {
+            window.opener.postMessage(${payload}, "*");
+            window.close();
+          } else {
+            window.location.replace(${redirectTarget});
+          }
+        </script>
+        <p>${safeText}</p>
+        <p><a href="/">Kembali ke FiiTools</a></p>
+      </body>
+    </html>
+  `);
+}
+
 export function registerGitHubRoutes(app: Express) {
-  // 1. Provide OAuth authorization URL & callback details
-  app.get("/api/auth/github/url", (_req: Request, res: Response) => {
-    const github = getGitHubOAuthConfig();
+  // 1a. Direct GitHub OAuth initiation (302 redirect — immune to popup blockers)
+  app.get("/api/auth/github", (req: Request, res: Response) => {
+    const github = getGitHubOAuthConfig(req);
+    if (!github.configured) {
+      sendGitHubErrorResponse(
+        res,
+        500,
+        `Login GitHub belum aktif di server. Pastikan GITHUB_OAUTH_CLIENT_ID & GITHUB_OAUTH_CLIENT_SECRET terpasang dengan Callback URL: ${github.callbackUrl}`
+      );
+      return;
+    }
+
+    const state = signOAuthState(
+      "github",
+      crypto.randomBytes(16).toString("hex"),
+      Date.now() + 10 * 60 * 1000
+    );
+
+    const params = new URLSearchParams({
+      client_id: github.clientId,
+      redirect_uri: github.callbackUrl,
+      scope: "repo read:user user:email",
+      state,
+    });
+
+    res.redirect(302, `https://github.com/login/oauth/authorize?${params.toString()}`);
+  });
+
+  // 1b. Provide OAuth authorization URL & callback details (JSON API)
+  app.get("/api/auth/github/url", (req: Request, res: Response) => {
+    const github = getGitHubOAuthConfig(req);
     if (!github.configured) {
       res.json({
         configured: false,
@@ -121,7 +181,7 @@ export function registerGitHubRoutes(app: Express) {
     const state = signOAuthState(
       "github",
       crypto.randomBytes(16).toString("hex"),
-      Date.now() + 5 * 60 * 1000
+      Date.now() + 10 * 60 * 1000
     );
 
     const params = new URLSearchParams({
@@ -138,43 +198,31 @@ export function registerGitHubRoutes(app: Express) {
     });
   });
 
-  // 2. OAuth popup callback handler (issues unified SaaS + GitHub session)
+  // 2. OAuth popup / redirect callback handler (issues unified SaaS + GitHub session)
   const handleOAuthCallback = async (req: Request, res: Response) => {
     const code = typeof req.query.code === "string" ? req.query.code.trim() : "";
     const state = typeof req.query.state === "string" ? req.query.state.trim() : "";
     const oauthErr = typeof req.query.error === "string" ? req.query.error.trim() : "";
 
     if (oauthErr) {
-      const payload = escapeJsonForInlineScript({
-        type: "GITHUB_OAUTH_ERROR",
-        provider: "github",
-        error: `Otorisasi GitHub dibatalkan: ${oauthErr}`,
-      });
-      res.status(400).setHeader("Content-Type", "text/html; charset=utf-8").send(`
-        <!DOCTYPE html><html><body><script>
-          if (window.opener) { window.opener.postMessage(${payload}, "*"); window.close(); }
-        </script><p>Otorisasi dibatalkan. Anda dapat menutup jendela ini.</p></body></html>
-      `);
+      sendGitHubErrorResponse(res, 400, `Otorisasi GitHub dibatalkan: ${oauthErr}`);
       return;
     }
 
     if (!code || !state || !verifyOAuthState(state, "github")) {
-      const payload = escapeJsonForInlineScript({
-        type: "GITHUB_OAUTH_ERROR",
-        provider: "github",
-        error: "Sesi otorisasi OAuth GitHub tidak valid atau telah kedaluwarsa.",
-      });
-      res.status(400).setHeader("Content-Type", "text/html; charset=utf-8").send(`
-        <!DOCTYPE html><html><body><script>
-          if (window.opener) { window.opener.postMessage(${payload}, "*"); window.close(); }
-        </script><p>Sesi OAuth kedaluwarsa. Silakan ulangi koneksi GitHub.</p></body></html>
-      `);
+      sendGitHubErrorResponse(
+        res,
+        400,
+        "Sesi otorisasi OAuth GitHub tidak valid atau telah kedaluwarsa. Silakan coba lagi."
+      );
       return;
     }
 
-    const github = getGitHubOAuthConfig();
+    const github = getGitHubOAuthConfig(req);
     if (!github.configured) {
-      res.status(500).setHeader("Content-Type", "text/plain; charset=utf-8").send(
+      sendGitHubErrorResponse(
+        res,
+        500,
         "GITHUB_OAUTH_CLIENT_ID atau GITHUB_OAUTH_CLIENT_SECRET belum disetel di server."
       );
       return;
@@ -202,7 +250,11 @@ export function registerGitHubRoutes(app: Express) {
       };
 
       if (!tokenRes.ok || !tokenJson.access_token) {
-        throw new Error(tokenJson.error_description || tokenJson.error || "Gagal menukar kode OAuth.");
+        throw new Error(
+          tokenJson.error_description ||
+            tokenJson.error ||
+            `Gagal menukar kode OAuth GitHub (callback: ${github.callbackUrl}).`
+        );
       }
 
       const userRes = await fetch("https://api.github.com/user", {
@@ -296,8 +348,8 @@ export function registerGitHubRoutes(app: Express) {
       });
 
       res.setHeader("Set-Cookie", [
-        `${SAAS_COOKIE_NAME}=${encodeURIComponent(sealedToken)}; Path=/; Max-Age=86400; HttpOnly; Secure; SameSite=None; Partitioned`,
-        `fiitools_gh_session=${encodeURIComponent(sealedToken)}; Path=/; Max-Age=86400; HttpOnly; Secure; SameSite=None; Partitioned`,
+        buildSessionCookie(req, SAAS_COOKIE_NAME, sealedToken),
+        buildSessionCookie(req, "fiitools_gh_session", sealedToken),
       ]);
 
       const postData = escapeJsonForInlineScript({
@@ -310,32 +362,23 @@ export function registerGitHubRoutes(app: Express) {
 
       res.status(200).setHeader("Content-Type", "text/html; charset=utf-8").send(`
         <!DOCTYPE html>
-        <html>
-          <body style="font-family:system-ui,sans-serif;padding:24px;color:#111216;">
+        <html lang="id">
+          <body style="font-family:system-ui,-apple-system,sans-serif;padding:24px;color:#111216;">
             <script>
               if (window.opener) {
                 window.opener.postMessage(${postData}, "*");
                 window.close();
               } else {
-                window.location.href = "/";
+                window.location.replace("/");
               }
             </script>
-            <p>Akun GitHub berhasil terhubung. Jendela ini akan tertutup otomatis.</p>
+            <p>Akun GitHub berhasil terhubung. Mengalihkan ke workspace FiiTools...</p>
           </body>
         </html>
       `);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Gagal menghubungkan akun GitHub.";
-      const errData = escapeJsonForInlineScript({
-        type: "GITHUB_OAUTH_ERROR",
-        provider: "github",
-        error: msg,
-      });
-      res.status(500).setHeader("Content-Type", "text/html; charset=utf-8").send(`
-        <!DOCTYPE html><html><body><script>
-          if (window.opener) { window.opener.postMessage(${errData}, "*"); window.close(); }
-        </script><p>${msg.replace(/[<>&]/g, "")}</p></body></html>
-      `);
+      sendGitHubErrorResponse(res, 500, msg);
     }
   };
 
@@ -361,11 +404,8 @@ export function registerGitHubRoutes(app: Express) {
   });
 
   // 4. Disconnect GitHub OAuth session cookie
-  app.post("/api/github/logout", (_req: Request, res: Response) => {
-    res.setHeader(
-      "Set-Cookie",
-      "fiitools_gh_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned"
-    );
+  app.post("/api/github/logout", (req: Request, res: Response) => {
+    res.setHeader("Set-Cookie", buildSessionCookie(req, "fiitools_gh_session", "", 0));
     res.json({ ok: true });
   });
 

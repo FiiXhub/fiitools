@@ -12,41 +12,96 @@ import {
   verifyOAuthState,
 } from "./security.ts";
 import {
-  authenticateEmailUser,
   getPlanById,
   getUserById,
   recordAuditLog,
-  registerEmailUser,
   upsertOAuthUser,
 } from "./saasStore.ts";
 
-export function getAppBaseUrl(): string {
+export function isHttpsRequest(req?: Request): boolean {
+  if (!req) {
+    return process.env.NODE_ENV === "production" || Boolean(process.env.VERCEL);
+  }
+  const xfProto = req.headers["x-forwarded-proto"];
+  const proto =
+    typeof xfProto === "string"
+      ? xfProto.split(",")[0].trim().toLowerCase()
+      : req.protocol?.toLowerCase();
+  if (proto === "https") return true;
+  if (req.secure) return true;
+  const host = getRequestHost(req);
+  if (host && !host.startsWith("localhost") && !host.startsWith("127.0.0.1")) {
+    return process.env.NODE_ENV === "production" || Boolean(process.env.VERCEL);
+  }
+  return false;
+}
+
+function getRequestHost(req?: Request): string {
+  if (!req) return "";
+  const xfHost = req.headers["x-forwarded-host"];
+  const raw =
+    typeof xfHost === "string"
+      ? xfHost.split(",")[0].trim()
+      : Array.isArray(xfHost) && xfHost.length > 0
+      ? xfHost[0].trim()
+      : req.headers.host || "";
+  return raw.replace(/\/+$/, "");
+}
+
+export function buildSessionCookie(
+  req: Request,
+  name: string,
+  value: string,
+  maxAgeSeconds = 86400
+): string {
+  const encoded = `${name}=${encodeURIComponent(value)}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly`;
+  if (isHttpsRequest(req)) {
+    return `${encoded}; Secure; SameSite=None; Partitioned`;
+  }
+  return `${encoded}; SameSite=Lax`;
+}
+
+export function getAppBaseUrl(req?: Request): string {
+  const reqHost = getRequestHost(req);
+  if (reqHost) {
+    const proto = isHttpsRequest(req) ? "https" : "http";
+    return `${proto}://${reqHost}`;
+  }
+
   const configured = (process.env.APP_URL || "").trim().replace(/\/+$/, "");
   if (configured && /^https?:\/\//i.test(configured)) {
     return configured;
   }
+
+  if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
+    return `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`;
+  }
+  if (process.env.VERCEL_URL) {
+    return `https://${process.env.VERCEL_URL}`;
+  }
+
   return "http://localhost:3000";
 }
 
-export function getGoogleOAuthConfig() {
+export function getGoogleOAuthConfig(req?: Request) {
   const clientId = (process.env.GOOGLE_OAUTH_CLIENT_ID || "").trim();
   const clientSecret = (process.env.GOOGLE_OAUTH_CLIENT_SECRET || "").trim();
   return {
     clientId,
     clientSecret,
     configured: Boolean(clientId && clientSecret),
-    callbackUrl: `${getAppBaseUrl()}/api/auth/google/callback`,
+    callbackUrl: `${getAppBaseUrl(req)}/api/auth/google/callback`,
   };
 }
 
-export function getGitHubOAuthConfig() {
+export function getGitHubOAuthConfig(req?: Request) {
   const clientId = (process.env.GITHUB_OAUTH_CLIENT_ID || "").trim();
   const clientSecret = (process.env.GITHUB_OAUTH_CLIENT_SECRET || "").trim();
   return {
     clientId,
     clientSecret,
     configured: Boolean(clientId && clientSecret),
-    callbackUrl: `${getAppBaseUrl()}/api/auth/github/callback`,
+    callbackUrl: `${getAppBaseUrl(req)}/api/auth/github/callback`,
   };
 }
 
@@ -81,16 +136,51 @@ export function buildPublicUserView(
   };
 }
 
+function sendOAuthPopupOrRedirectError(
+  res: Response,
+  statusCode: number,
+  provider: "google" | "github",
+  message: string
+) {
+  const eventType = provider === "google" ? "SAAS_OAUTH_ERROR" : "GITHUB_OAUTH_ERROR";
+  const payload = escapeJsonForInlineScript({
+    type: eventType,
+    provider,
+    error: message,
+  });
+  const redirectTarget = escapeJsonForInlineScript(`/?auth_error=${encodeURIComponent(message)}`);
+  const safeText = message.replace(/[<>&]/g, "");
+
+  res.status(statusCode).setHeader("Content-Type", "text/html; charset=utf-8").send(`
+    <!DOCTYPE html>
+    <html lang="id">
+      <head><meta charset="utf-8"><title>Autentikasi Gagal</title></head>
+      <body style="font-family:system-ui,-apple-system,sans-serif;padding:24px;color:#111216;">
+        <script>
+          if (window.opener) {
+            window.opener.postMessage(${payload}, "*");
+            window.close();
+          } else {
+            window.location.replace(${redirectTarget});
+          }
+        </script>
+        <p>${safeText}</p>
+        <p><a href="/">Kembali ke FiiTools</a></p>
+      </body>
+    </html>
+  `);
+}
+
 export function registerAuthRoutes(app: Express) {
   // 1. OAuth Provider availability + exact callback URLs
-  app.get("/api/auth/providers", (_req: Request, res: Response) => {
-    const google = getGoogleOAuthConfig();
-    const github = getGitHubOAuthConfig();
+  app.get("/api/auth/providers", (req: Request, res: Response) => {
+    const google = getGoogleOAuthConfig(req);
+    const github = getGitHubOAuthConfig(req);
     res.json({
       google: { configured: google.configured, callbackUrl: google.callbackUrl },
       github: { configured: github.configured, callbackUrl: github.callbackUrl },
-      emailAuthEnabled: true,
-      authRequiredForProduction: google.configured || github.configured,
+      emailAuthEnabled: false,
+      authRequiredForProduction: true,
     });
   });
 
@@ -102,21 +192,57 @@ export function registerAuthRoutes(app: Express) {
       return;
     }
 
-    const dbUser = await getUserById(session.userId);
-    if (!dbUser || dbUser.is_banned) {
+    try {
+      const dbUser = await getUserById(session.userId);
+      if (!dbUser || dbUser.is_banned) {
+        res.json({ authenticated: false, user: null });
+        return;
+      }
+
+      res.json({
+        authenticated: true,
+        user: buildPublicUserView(dbUser, Boolean(session.githubAccessToken)),
+      });
+    } catch {
       res.json({ authenticated: false, user: null });
+    }
+  });
+
+  // 3a. Direct Google OAuth initiation (302 redirect — immune to popup blockers)
+  app.get("/api/auth/google", (req: Request, res: Response) => {
+    const google = getGoogleOAuthConfig(req);
+    if (!google.configured) {
+      sendOAuthPopupOrRedirectError(
+        res,
+        500,
+        "google",
+        `Login Google belum aktif di server. Pastikan GOOGLE_OAUTH_CLIENT_ID & GOOGLE_OAUTH_CLIENT_SECRET terpasang dan Callback URL: ${google.callbackUrl}`
+      );
       return;
     }
 
-    res.json({
-      authenticated: true,
-      user: buildPublicUserView(dbUser, Boolean(session.githubAccessToken)),
+    const state = signOAuthState(
+      "google",
+      crypto.randomBytes(16).toString("hex"),
+      Date.now() + 10 * 60 * 1000
+    );
+
+    const params = new URLSearchParams({
+      client_id: google.clientId,
+      redirect_uri: google.callbackUrl,
+      response_type: "code",
+      scope: "openid email profile",
+      access_type: "online",
+      prompt: "select_account",
+      state,
     });
+
+    res.redirect(302, `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
   });
 
-  // 3. Google OAuth URL generator
-  app.get("/api/auth/google/url", (_req: Request, res: Response) => {
-    const google = getGoogleOAuthConfig();
+  // 3b. Google OAuth URL generator (JSON API)
+  app.get("/api/auth/google/url", (req: Request, res: Response) => {
+    const google = getGoogleOAuthConfig(req);
     if (!google.configured) {
       res.json({
         configured: false,
@@ -129,7 +255,7 @@ export function registerAuthRoutes(app: Express) {
     const state = signOAuthState(
       "google",
       crypto.randomBytes(16).toString("hex"),
-      Date.now() + 5 * 60 * 1000
+      Date.now() + 10 * 60 * 1000
     );
 
     const params = new URLSearchParams({
@@ -156,37 +282,27 @@ export function registerAuthRoutes(app: Express) {
     const oauthErr = typeof req.query.error === "string" ? req.query.error.trim() : "";
 
     if (oauthErr) {
-      const payload = escapeJsonForInlineScript({
-        type: "SAAS_OAUTH_ERROR",
-        provider: "google",
-        error: `Login Google dibatalkan: ${oauthErr}`,
-      });
-      res.status(400).setHeader("Content-Type", "text/html; charset=utf-8").send(`
-        <!DOCTYPE html><html><body><script>
-          if (window.opener) { window.opener.postMessage(${payload}, "*"); window.close(); }
-        </script><p>Login Google dibatalkan.</p></body></html>
-      `);
+      sendOAuthPopupOrRedirectError(res, 400, "google", `Login Google dibatalkan: ${oauthErr}`);
       return;
     }
 
     if (!code || !state || !verifyOAuthState(state, "google")) {
-      const payload = escapeJsonForInlineScript({
-        type: "SAAS_OAUTH_ERROR",
-        provider: "google",
-        error: "Sesi otorisasi Google OAuth tidak valid atau telah kedaluwarsa.",
-      });
-      res.status(400).setHeader("Content-Type", "text/html; charset=utf-8").send(`
-        <!DOCTYPE html><html><body><script>
-          if (window.opener) { window.opener.postMessage(${payload}, "*"); window.close(); }
-        </script><p>Sesi OAuth kedaluwarsa. Silakan ulangi login.</p></body></html>
-      `);
+      sendOAuthPopupOrRedirectError(
+        res,
+        400,
+        "google",
+        "Sesi otorisasi Google OAuth tidak valid atau telah kedaluwarsa. Silakan coba lagi."
+      );
       return;
     }
 
-    const google = getGoogleOAuthConfig();
+    const google = getGoogleOAuthConfig(req);
     if (!google.configured) {
-      res.status(500).setHeader("Content-Type", "text/plain; charset=utf-8").send(
-        "GOOGLE_OAUTH_CLIENT_ID atau GOOGLE_OAUTH_CLIENT_SECRET belum dikonfigurasi."
+      sendOAuthPopupOrRedirectError(
+        res,
+        500,
+        "google",
+        "GOOGLE_OAUTH_CLIENT_ID atau GOOGLE_OAUTH_CLIENT_SECRET belum dikonfigurasi di server."
       );
       return;
     }
@@ -212,7 +328,9 @@ export function registerAuthRoutes(app: Express) {
 
       if (!tokenRes.ok || !tokenJson.access_token) {
         throw new Error(
-          tokenJson.error_description || tokenJson.error || "Gagal menukar kode OAuth Google."
+          tokenJson.error_description ||
+            tokenJson.error ||
+            `Gagal menukar kode OAuth Google (callback: ${google.callbackUrl}).`
         );
       }
 
@@ -268,10 +386,7 @@ export function registerAuthRoutes(app: Express) {
         metadata: { role: saasUser.role },
       });
 
-      res.setHeader(
-        "Set-Cookie",
-        `${SAAS_COOKIE_NAME}=${encodeURIComponent(sessionToken)}; Path=/; Max-Age=86400; HttpOnly; Secure; SameSite=None; Partitioned`
-      );
+      res.setHeader("Set-Cookie", buildSessionCookie(req, SAAS_COOKIE_NAME, sessionToken));
 
       const postData = escapeJsonForInlineScript({
         type: "SAAS_OAUTH_SUCCESS",
@@ -282,205 +397,29 @@ export function registerAuthRoutes(app: Express) {
 
       res.status(200).setHeader("Content-Type", "text/html; charset=utf-8").send(`
         <!DOCTYPE html>
-        <html>
-          <body style="font-family:system-ui,sans-serif;padding:24px;color:#111216;">
+        <html lang="id">
+          <body style="font-family:system-ui,-apple-system,sans-serif;padding:24px;color:#111216;">
             <script>
               if (window.opener) {
                 window.opener.postMessage(${postData}, "*");
                 window.close();
               } else {
-                window.location.href = "/";
+                window.location.replace("/");
               }
             </script>
-            <p>Login Google berhasil. Jendela ini akan tertutup otomatis.</p>
+            <p>Login Google berhasil. Mengalihkan ke workspace FiiTools...</p>
           </body>
         </html>
       `);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Gagal masuk menggunakan Google.";
-      const errData = escapeJsonForInlineScript({
-        type: "SAAS_OAUTH_ERROR",
-        provider: "google",
-        error: msg,
-      });
-      res.status(500).setHeader("Content-Type", "text/html; charset=utf-8").send(`
-        <!DOCTYPE html><html><body><script>
-          if (window.opener) { window.opener.postMessage(${errData}, "*"); window.close(); }
-        </script><p>${msg.replace(/[<>&]/g, "")}</p></body></html>
-      `);
+      sendOAuthPopupOrRedirectError(res, 500, "google", msg);
     }
   };
 
   app.get(["/api/auth/google/callback", "/api/auth/google/callback/"], handleGoogleCallback);
 
-  // 5. Email & Password Account Registration (creates isolated tenant workspace)
-  app.post("/api/auth/register", async (req: Request, res: Response) => {
-    const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
-    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
-    const password = typeof req.body?.password === "string" ? req.body.password : "";
-
-    if (name.length < 2 || name.length > 64) {
-      res.status(400).json({ error: "Nama lengkap minimal 2 karakter (maks 64 karakter)." });
-      return;
-    }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      res.status(400).json({ error: "Format alamat email tidak valid." });
-      return;
-    }
-    if (password.length < 8 || password.length > 128) {
-      res.status(400).json({ error: "Kata sandi minimal 8 karakter." });
-      return;
-    }
-
-    try {
-      const saasUser = await registerEmailUser({ name, email, password });
-      const sessionToken = sealSaasSession({
-        userId: saasUser.id,
-        email: saasUser.email,
-        name: saasUser.name,
-        avatarUrl: null,
-        provider: "email",
-        role: saasUser.role,
-        exp: Date.now() + 24 * 60 * 60 * 1000,
-      });
-
-      await recordAuditLog({
-        userId: saasUser.id,
-        actorEmail: saasUser.email,
-        action: "auth.register.email",
-        ipHash: hashIpForAudit(getClientIp(req)),
-        userAgent: req.headers["user-agent"],
-        severity: "info",
-      });
-
-      res.setHeader(
-        "Set-Cookie",
-        `${SAAS_COOKIE_NAME}=${encodeURIComponent(sessionToken)}; Path=/; Max-Age=86400; HttpOnly; Secure; SameSite=None; Partitioned`
-      );
-      res.status(201).json({
-        authenticated: true,
-        sessionToken,
-        user: buildPublicUserView(saasUser, false),
-      });
-    } catch (err) {
-      res.status(400).json({
-        error: err instanceof Error ? err.message : "Gagal mendaftar akun.",
-      });
-    }
-  });
-
-  // 6. Email & Password Login
-  app.post("/api/auth/login", async (req: Request, res: Response) => {
-    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
-    const password = typeof req.body?.password === "string" ? req.body.password : "";
-
-    if (!email || !password) {
-      res.status(400).json({ error: "Masukkan email dan kata sandi." });
-      return;
-    }
-
-    try {
-      const saasUser = await authenticateEmailUser({ email, password });
-      if (!saasUser) {
-        await recordAuditLog({
-          actorEmail: email,
-          action: "auth.login_failed.email",
-          ipHash: hashIpForAudit(getClientIp(req)),
-          userAgent: req.headers["user-agent"],
-          severity: "warn",
-        });
-        res.status(401).json({ error: "Email atau kata sandi salah." });
-        return;
-      }
-
-      const existingSession = resolveSaasSession(req);
-      const sessionToken = sealSaasSession({
-        userId: saasUser.id,
-        email: saasUser.email,
-        name: saasUser.name,
-        avatarUrl: saasUser.avatar_url,
-        provider: "email",
-        role: saasUser.role,
-        githubAccessToken: existingSession?.githubAccessToken || null,
-        githubLogin: existingSession?.githubLogin || saasUser.github_login,
-        exp: Date.now() + 24 * 60 * 60 * 1000,
-      });
-
-      await recordAuditLog({
-        userId: saasUser.id,
-        actorEmail: saasUser.email,
-        action: "auth.login.email",
-        ipHash: hashIpForAudit(getClientIp(req)),
-        userAgent: req.headers["user-agent"],
-        severity: "info",
-      });
-
-      res.setHeader(
-        "Set-Cookie",
-        `${SAAS_COOKIE_NAME}=${encodeURIComponent(sessionToken)}; Path=/; Max-Age=86400; HttpOnly; Secure; SameSite=None; Partitioned`
-      );
-      res.json({
-        authenticated: true,
-        sessionToken,
-        user: buildPublicUserView(saasUser, Boolean(existingSession?.githubAccessToken)),
-      });
-    } catch (err) {
-      res.status(403).json({
-        error: err instanceof Error ? err.message : "Gagal masuk ke akun.",
-      });
-    }
-  });
-
-  // Demo Login Route for Instant Testing & Owner Access (fiihostdev@gmail.com = Owner Admin)
-  app.post("/api/auth/demo-login", async (req: Request, res: Response) => {
-    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : OWNER_ADMIN_EMAIL;
-    const name = email === OWNER_ADMIN_EMAIL ? "FiiHost Owner" : "Developer Penguji";
-    const isOwner = email === OWNER_ADMIN_EMAIL;
-
-    try {
-      const saasUser = await upsertOAuthUser({
-        email,
-        name,
-        avatarUrl: null,
-        provider: "google",
-        providerSubject: `demo-${email}`,
-      });
-
-      const sessionToken = sealSaasSession({
-        userId: saasUser.id,
-        email: saasUser.email,
-        name: saasUser.name,
-        avatarUrl: saasUser.avatar_url,
-        provider: "google",
-        role: saasUser.role,
-        exp: Date.now() + 24 * 60 * 60 * 1000,
-      });
-
-      await recordAuditLog({
-        userId: saasUser.id,
-        actorEmail: saasUser.email,
-        action: "auth.login.demo",
-        ipHash: hashIpForAudit(getClientIp(req)),
-        userAgent: req.headers["user-agent"],
-        severity: isOwner ? "warn" : "info",
-        metadata: { role: saasUser.role },
-      });
-
-      res.setHeader(
-        "Set-Cookie",
-        `${SAAS_COOKIE_NAME}=${encodeURIComponent(sessionToken)}; Path=/; Max-Age=86400; HttpOnly; Secure; SameSite=None; Partitioned`
-      );
-      res.json({
-        authenticated: true,
-        sessionToken,
-        user: buildPublicUserView(saasUser, false),
-      });
-    } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : "Gagal demo login." });
-    }
-  });
-
-  // 7. Logout unified SaaS + GitHub sessions
+  // 5. Logout unified SaaS + GitHub sessions
   app.post("/api/auth/logout", async (req: Request, res: Response) => {
     const session = resolveSaasSession(req);
     if (session) {
@@ -494,8 +433,8 @@ export function registerAuthRoutes(app: Express) {
       });
     }
     res.setHeader("Set-Cookie", [
-      `${SAAS_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`,
-      `fiitools_gh_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`,
+      buildSessionCookie(req, SAAS_COOKIE_NAME, "", 0),
+      buildSessionCookie(req, "fiitools_gh_session", "", 0),
     ]);
     res.json({ ok: true });
   });
