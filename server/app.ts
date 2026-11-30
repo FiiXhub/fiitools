@@ -191,19 +191,21 @@ interface ArchiveInspectionResult {
   entryCount: number;
   hasGradleWrapper: boolean;
   hasBuildGradle: boolean;
+  hasGradleProperties: boolean;
   hasManifest: boolean;
   blockedEntry: string | null;
   summary: string;
 }
 
-function inspectZipArchive(filePath: string): ArchiveInspectionResult {
+function inspectZipArchive(fileOrBuffer: string | Buffer): ArchiveInspectionResult {
   try {
-    const zip = new AdmZip(filePath);
+    const zip = new AdmZip(fileOrBuffer);
     const entries = zip.getEntries();
     const virtualRoot = "/sandbox-extract";
 
     let hasGradleWrapper = false;
     let hasBuildGradle = false;
+    let hasGradleProperties = false;
     let hasManifest = false;
 
     for (const entry of entries) {
@@ -214,6 +216,7 @@ function inspectZipArchive(filePath: string): ArchiveInspectionResult {
           entryCount: entries.length,
           hasGradleWrapper: false,
           hasBuildGradle: false,
+          hasGradleProperties: false,
           hasManifest: false,
           blockedEntry: entry.entryName,
           summary: `Arsip ditolak: terdeteksi potensi Zip Slip path traversal pada entri "${entry.entryName}".`,
@@ -227,6 +230,7 @@ function inspectZipArchive(filePath: string): ArchiveInspectionResult {
           entryCount: entries.length,
           hasGradleWrapper: false,
           hasBuildGradle: false,
+          hasGradleProperties: false,
           hasManifest: false,
           blockedEntry: entry.entryName,
           summary: `Arsip ditolak: path keluar dari direktori isolasi pada "${entry.entryName}".`,
@@ -234,17 +238,22 @@ function inspectZipArchive(filePath: string): ArchiveInspectionResult {
       }
 
       const lower = normalized.toLowerCase();
-      if (lower === "gradlew" || lower.endsWith("/gradlew")) hasGradleWrapper = true;
-      if (lower.endsWith("build.gradle") || lower.endsWith("build.gradle.kts")) {
+      const baseName = lower.split("/").pop() || lower;
+      if (baseName === "gradlew") hasGradleWrapper = true;
+      if (baseName === "build.gradle" || baseName === "build.gradle.kts") {
         hasBuildGradle = true;
       }
-      if (lower.endsWith("androidmanifest.xml")) hasManifest = true;
+      if (baseName === "gradle.properties") {
+        hasGradleProperties = true;
+      }
+      if (baseName === "androidmanifest.xml") hasManifest = true;
     }
 
     const parts = [
-      `Verifikasi arsip selesai (${entries.length} entri, bebas Zip Slip).`,
-      `gradlew: ${hasGradleWrapper ? "ditemukan" : "tidak ditemukan"}`,
+      `Verifikasi pra-build selesai (${entries.length} entri, bebas Zip-Slip).`,
       `build.gradle: ${hasBuildGradle ? "ditemukan" : "tidak ditemukan"}`,
+      `gradle.properties: ${hasGradleProperties ? "ditemukan" : "tidak ditemukan"}`,
+      `gradlew: ${hasGradleWrapper ? "ditemukan" : "runner otomatis"}`,
       `AndroidManifest.xml: ${hasManifest ? "ditemukan" : "tidak ditemukan"}`,
     ];
 
@@ -253,6 +262,7 @@ function inspectZipArchive(filePath: string): ArchiveInspectionResult {
       entryCount: entries.length,
       hasGradleWrapper,
       hasBuildGradle,
+      hasGradleProperties,
       hasManifest,
       blockedEntry: null,
       summary: parts.join(" · "),
@@ -263,6 +273,7 @@ function inspectZipArchive(filePath: string): ArchiveInspectionResult {
       entryCount: 0,
       hasGradleWrapper: false,
       hasBuildGradle: false,
+      hasGradleProperties: false,
       hasManifest: false,
       blockedEntry: null,
       summary:
@@ -271,6 +282,25 @@ function inspectZipArchive(filePath: string): ArchiveInspectionResult {
           : "File .zip tidak valid.",
     };
   }
+}
+
+function validatePrebuildInspection(
+  inspection: ArchiveInspectionResult,
+  sourceType: string
+): string | null {
+  if (!inspection.valid) {
+    return inspection.summary;
+  }
+  if (!inspection.hasBuildGradle && !inspection.hasGradleProperties) {
+    return "Validasi Pra-Build Gagal: Arsip .zip tidak memiliki file build.gradle(.kts) maupun gradle.properties. Pastikan Anda mengunggah folder proyek Android Gradle yang lengkap (atau gunakan menu Web ke .APK jika proyek berbentuk HTML/Vite/React).";
+  }
+  if (!inspection.hasBuildGradle) {
+    return "Validasi Pra-Build Gagal: File gradle.properties ditemukan, tetapi build.gradle / build.gradle.kts tidak ada di dalam arsip .zip sehingga kompilasi APK tidak dapat dijalankan.";
+  }
+  if (sourceType === "gradle_zip" && !inspection.hasManifest) {
+    return "Validasi Pra-Build Gagal: File AndroidManifest.xml tidak ditemukan di dalam arsip proyek Android (biasanya berada di app/src/main/AndroidManifest.xml).";
+  }
+  return null;
 }
 
 const BLUEPRINT_ALLOWLIST: Array<{
@@ -812,16 +842,49 @@ export async function createApiApp() {
       return;
     }
 
-    const quota = await checkAndConsumeBuildQuota(session.userId);
-    if (!quota.allowed) {
-      res.status(402).json({ error: quota.reason || "Kuota build paket Anda telah habis." });
-      return;
-    }
-
     const supabase = getServiceSupabase();
     const gh = getGithubEnv();
 
     if (supabase) {
+      // Server-side pre-build inspection for uploaded ZIP before consuming quota
+      if (inputFilePath.endsWith(".zip")) {
+        try {
+          const { data: zipBlob, error: dlErr } = await supabase.storage
+            .from("build-inputs")
+            .download(inputFilePath);
+          if (dlErr || !zipBlob) {
+            res.status(400).json({
+              error:
+                "Arsip proyek tidak ditemukan di cloud storage. Silakan ulangi proses unggah sebelum memicu build.",
+            });
+            return;
+          }
+          if (zipBlob.size <= 80 * 1024 * 1024) {
+            const buf = Buffer.from(await zipBlob.arrayBuffer());
+            const inspection = inspectZipArchive(buf);
+            const prebuildErr = validatePrebuildInspection(inspection, sourceType);
+            if (prebuildErr) {
+              res.status(400).json({ error: prebuildErr });
+              return;
+            }
+          }
+        } catch (err) {
+          res.status(400).json({
+            error:
+              err instanceof Error
+                ? `Gagal memverifikasi arsip pra-build: ${err.message}`
+                : "Gagal memverifikasi arsip pra-build.",
+          });
+          return;
+        }
+      }
+
+      const quota = await checkAndConsumeBuildQuota(session.userId);
+      if (!quota.allowed) {
+        res.status(402).json({ error: quota.reason || "Kuota build paket Anda telah habis." });
+        return;
+      }
+
       const baseInsertPayload = {
         user_id: session?.userId || null,
         user_email: session?.email || null,
@@ -970,6 +1033,19 @@ export async function createApiApp() {
     if (assembledTempPath && fs.existsSync(assembledTempPath)) {
       fs.unlinkSync(assembledTempPath);
     }
+
+    const prebuildError = validatePrebuildInspection(inspection, sourceType);
+    if (prebuildError) {
+      res.status(400).json({ error: prebuildError });
+      return;
+    }
+
+    const quota = await checkAndConsumeBuildQuota(session.userId);
+    if (!quota.allowed) {
+      res.status(402).json({ error: quota.reason || "Kuota build paket Anda telah habis." });
+      return;
+    }
+
     const now = new Date().toISOString();
     const record: BuildRecord = {
       id: crypto.randomUUID(),
@@ -982,12 +1058,10 @@ export async function createApiApp() {
       input_file_path: inputFilePath,
       output_apk_url: null,
       github_run_id: null,
-      status: inspection.valid && (inspection.hasGradleWrapper || inspection.hasBuildGradle) ? "queued" : "failed",
+      status: "queued",
       error_log: [
         inspection.summary,
-        inspection.hasGradleWrapper || inspection.hasBuildGradle
-          ? "Mode Pratinjau Lokal: arsip siap dikirim ke runner GitHub Actions. Setel SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, dan GITHUB_TOKEN di Secrets untuk menjalankan kompilasi Gradle JDK 21 jarak jauh."
-          : "Arsip tidak memiliki skrip gradlew maupun build.gradle(.kts) di dalam paket .zip, sehingga kompilasi Android Gradle tidak dapat dijalankan.",
+        "Mode Pratinjau Lokal: arsip lulus verifikasi pra-build (build.gradle & struktur proyek valid) dan siap dikirim ke runner GitHub Actions JDK 21.",
       ].join("\n"),
       created_at: now,
       updated_at: now,

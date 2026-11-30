@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
-  AlertTriangle,
   CheckCircle2,
   Code2,
   Eye,
@@ -41,13 +40,16 @@ import {
   validateWebsiteUrl,
   type AndroidPermissionsConfig,
   type ScreenOrientation,
+  type StatusBarIconStyle,
   type WebSourceMode,
   type WebViewFeaturesConfig,
+  type WebViewUserAgentMode,
   type ZipAnalysisResult,
 } from "../lib/webToApkGenerator";
 import { PreBuildValidationCard } from "./PreBuildValidationCard";
 import { BuildHistoryBento } from "./BuildHistoryBento";
 import { LogInspectorBento } from "./LogInspectorBento";
+import { ModernSelect } from "./ModernSelect";
 
 const MAX_WEBSITE_ZIP_BYTES = 200 * 1024 * 1024;
 
@@ -96,11 +98,33 @@ interface WebToApkViewProps {
   onSwitchToDirectApk?: () => void;
 }
 
-function parseGitHubRepoUrl(input: string): { owner: string; repo: string } | null {
-  const trimmed = input.trim().replace(/\.git$/i, "");
-  const m = trimmed.match(/^(?:https?:\/\/github\.com\/)?([a-zA-Z0-9-]{1,39})\/([a-zA-Z0-9._-]{1,100})(?:\/.*)?$/);
-  if (!m) return null;
-  return { owner: m[1], repo: m[2] };
+function parseGitHubRepoUrl(
+  input: string
+): { owner: string; repo: string; branch?: string; subfolder?: string } | null {
+  const cleaned = input
+    .trim()
+    .replace(/^https?:\/\/(www\.)?github\.com\//i, "")
+    .replace(/^github\.com\//i, "")
+    .replace(/\/+$/, "");
+  if (!cleaned) return null;
+  const parts = cleaned.split("/").filter(Boolean);
+  if (parts.length < 2) return null;
+  const owner = parts[0];
+  const repo = parts[1].replace(/\.git$/i, "");
+  if (!/^[a-zA-Z0-9-]{1,39}$/.test(owner) || !/^[a-zA-Z0-9._-]{1,100}$/.test(repo)) {
+    return null;
+  }
+  if (parts[2] === "tree" && parts[3]) {
+    const branch = parts[3];
+    const subfolder = parts.slice(4).join("/");
+    return {
+      owner,
+      repo,
+      branch,
+      subfolder: subfolder || undefined,
+    };
+  }
+  return { owner, repo };
 }
 
 export const WebToApkView: React.FC<WebToApkViewProps> = ({
@@ -148,6 +172,7 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
   const [ghPublicUrlInput, setGhPublicUrlInput] = useState<string>("");
   const [ghPublicBranch, setGhPublicBranch] = useState<string>("main");
   const [ghPublicFolders, setGhPublicFolders] = useState<GitHubFolderOption[]>([]);
+  const [ghPublicUrlError, setGhPublicUrlError] = useState<string | null>(null);
   const [ghFetchingArchive, setGhFetchingArchive] = useState<boolean>(false);
   const [ghOAuthNotice, setGhOAuthNotice] = useState<{
     configured: boolean;
@@ -180,18 +205,31 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
   const [iconPreviewUrl, setIconPreviewUrl] = useState<string>("");
 
   const [orientation, setOrientation] = useState<ScreenOrientation>("sensor");
+  const [minSdk, setMinSdk] = useState<24 | 26 | 29>(24);
+  const [deepLinkScheme, setDeepLinkScheme] = useState<string>("");
+  const [themeColor, setThemeColor] = useState<string>("#B91C1C");
+  const [statusBarStyle, setStatusBarStyle] = useState<StatusBarIconStyle>("light");
+  const [enableSplashScreen, setEnableSplashScreen] = useState<boolean>(true);
   const [features, setFeatures] = useState<WebViewFeaturesConfig>({
     fullscreen: false,
     pullToRefresh: true,
     backNavigation: true,
     fileUpload: true,
     openExternalLinksExternally: true,
+    enableZoom: false,
+    offlineCacheMode: true,
+    keepScreenOn: false,
+    blockScreenshots: false,
+    userAgentMode: "mobile",
+    customUserAgent: "",
   });
   const [permissions, setPermissions] = useState<AndroidPermissionsConfig>({
     camera: false,
     location: false,
     microphone: false,
     storage: true,
+    notifications: false,
+    vibrate: false,
   });
 
   const [submitting, setSubmitting] = useState<boolean>(false);
@@ -256,7 +294,7 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
       })
       .catch(() => {});
 
-    fetch("/api/auth/github/url")
+    fetch("/api/auth/github/url?intent=connect_github", { headers: hdrs })
       .then((r) => r.json())
       .then((data: { configured?: boolean; callbackUrl?: string }) => {
         if (typeof data.callbackUrl === "string") {
@@ -378,8 +416,12 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
 
   const handleConnectGitHub = async () => {
     setErrorMsg(null);
+    setGhPublicUrlError(null);
     try {
-      const res = await fetch("/api/auth/github/url");
+      const hdrs = saasAuthHeaders ? saasAuthHeaders() : {};
+      const res = await fetch("/api/auth/github/url?intent=connect_github", {
+        headers: hdrs,
+      });
       const data = (await res.json()) as {
         configured?: boolean;
         url?: string | null;
@@ -713,6 +755,11 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
           createRelease,
           iconFile,
           orientation,
+          minSdk,
+          deepLinkScheme: deepLinkScheme.trim() || undefined,
+          themeColor,
+          statusBarStyle,
+          enableSplashScreen,
           features,
           permissions,
         },
@@ -856,18 +903,19 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
                 >
                   Halaman Awal (Entry Point)
                 </label>
-                <select
+                <ModernSelect
                   id="web2apk-entry-select"
+                  ariaLabel="Halaman Awal (Entry Point)"
+                  mono
+                  className="mt-1.5"
+                  triggerClassName="bg-white"
                   value={entryFile}
-                  onChange={(e) => setEntryFile(e.target.value)}
-                  className="font-mono-tabular mt-1.5 w-full rounded-xl border border-[#e2e4ea] bg-white px-3 py-2 text-xs text-[#111216] focus:border-[#b91c1c] focus:outline-none"
-                >
-                  {zipAnalysis.htmlCandidates.map((cand) => (
-                    <option key={cand} value={cand}>
-                      {cand}
-                    </option>
-                  ))}
-                </select>
+                  options={zipAnalysis.htmlCandidates.map((cand) => ({
+                    value: cand,
+                    label: cand,
+                  }))}
+                  onChange={setEntryFile}
+                />
               </div>
             )}
 
@@ -1009,6 +1057,7 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
                   onClick={() => {
                     setSourceMode(opt.id);
                     setErrorMsg(null);
+                    setGhPublicUrlError(null);
                   }}
                   className={`flex items-start gap-3 rounded-2xl border p-3.5 text-left transition-colors ${
                     active
@@ -1236,11 +1285,14 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
                         <GitBranch className="h-3.5 w-3.5 text-[#b91c1c]" />
                         <span>Branch ({ghSelectedRepo.name})</span>
                       </label>
-                      <select
+                      <ModernSelect
                         id="gh-branch-select"
+                        ariaLabel="Branch GitHub"
+                        mono
+                        className="mt-1.5"
                         value={ghBranch}
-                        onChange={(e) => {
-                          const nextBranch = e.target.value;
+                        options={ghBranches.map((br) => ({ value: br, label: br }))}
+                        onChange={(nextBranch) => {
                           setGhBranch(nextBranch);
                           loadGitHubFolders(
                             ghSelectedRepo.owner,
@@ -1249,14 +1301,7 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
                             false
                           );
                         }}
-                        className="font-mono-tabular mt-1.5 w-full rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] px-3 py-2 text-xs text-[#111216]"
-                      >
-                        {ghBranches.map((br) => (
-                          <option key={br} value={br}>
-                            {br}
-                          </option>
-                        ))}
-                      </select>
+                      />
                     </div>
 
                     <div className="sm:col-span-4">
@@ -1264,13 +1309,13 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
                         <FolderOpen className="h-3.5 w-3.5 text-[#b91c1c]" />
                         <span>Folder Target {ghLoadingFolders ? "(memindai...)" : ""}</span>
                       </label>
-                      <select
+                      <ModernSelect
                         id="gh-folder-select"
+                        ariaLabel="Folder Target GitHub"
+                        mono
+                        className="mt-1.5"
                         value={ghTargetSubfolder}
-                        onChange={(e) => handleSubfolderSelectionChange(e.target.value)}
-                        className="font-mono-tabular mt-1.5 w-full rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] px-3 py-2 text-xs text-[#111216]"
-                      >
-                        {ghFolders.map((folder) => {
+                        options={ghFolders.map((folder) => {
                           const hints = [
                             folder.hasPackageJson ? "package.json" : "",
                             folder.hasIndexHtml ? "index.html" : "",
@@ -1278,13 +1323,16 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
                             .filter(Boolean)
                             .join(", ");
                           const label = folder.path === "" ? "/ (Root Repo)" : `/${folder.path}`;
-                          return (
-                            <option key={folder.path || "__root__"} value={folder.path}>
-                              {hints ? `${label} (${hints})` : label}
-                            </option>
-                          );
+                          return {
+                            value: folder.path,
+                            label,
+                            hint: hints || undefined,
+                          };
                         })}
-                      </select>
+                        onChange={(val) => {
+                          void handleSubfolderSelectionChange(val);
+                        }}
+                      />
                     </div>
 
                     <div className="sm:col-span-4">
@@ -1324,7 +1372,10 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
                 <input
                   type="text"
                   value={ghPublicUrlInput}
-                  onChange={(e) => setGhPublicUrlInput(e.target.value)}
+                  onChange={(e) => {
+                    setGhPublicUrlInput(e.target.value);
+                    if (ghPublicUrlError) setGhPublicUrlError(null);
+                  }}
                   placeholder="https://github.com/username/nama-repo"
                   className="font-mono-tabular min-w-[210px] flex-1 rounded-xl border border-[#e2e4ea] bg-white px-3 py-2 text-xs text-[#111216] focus:border-[#b91c1c] focus:outline-none"
                 />
@@ -1342,16 +1393,15 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
                   onClick={() => {
                     const parsed = parseGitHubRepoUrl(ghPublicUrlInput);
                     if (!parsed) {
-                      setErrorMsg("Format repo tidak valid. Contoh: https://github.com/user/repo");
+                      setGhPublicUrlError("Format repo tidak valid. Contoh: https://github.com/user/repo");
                       return;
                     }
+                    setGhPublicUrlError(null);
                     setErrorMsg(null);
-                    loadGitHubFolders(
-                      parsed.owner,
-                      parsed.repo,
-                      ghPublicBranch.trim() || "main",
-                      true
-                    );
+                    const targetBr = parsed.branch || ghPublicBranch.trim() || "main";
+                    if (parsed.branch) setGhPublicBranch(parsed.branch);
+                    if (parsed.subfolder) setGhTargetSubfolder(parsed.subfolder);
+                    void loadGitHubFolders(parsed.owner, parsed.repo, targetBr, true);
                   }}
                   className="bento-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold whitespace-nowrap disabled:opacity-50"
                 >
@@ -1364,14 +1414,20 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
                   onClick={() => {
                     const parsed = parseGitHubRepoUrl(ghPublicUrlInput);
                     if (!parsed) {
-                      setErrorMsg("Format repo tidak valid. Contoh: https://github.com/user/repo");
+                      setGhPublicUrlError("Format repo tidak valid. Contoh: https://github.com/user/repo");
                       return;
                     }
-                    fetchAndInspectRepoArchive(
+                    setGhPublicUrlError(null);
+                    setErrorMsg(null);
+                    const targetBr = parsed.branch || ghPublicBranch.trim() || "main";
+                    const targetFolder = parsed.subfolder ?? ghTargetSubfolder;
+                    if (parsed.branch) setGhPublicBranch(parsed.branch);
+                    if (parsed.subfolder) setGhTargetSubfolder(parsed.subfolder);
+                    void fetchAndInspectRepoArchive(
                       parsed.owner,
                       parsed.repo,
-                      ghPublicBranch.trim() || "main",
-                      ghTargetSubfolder,
+                      targetBr,
+                      targetFolder,
                       true
                     );
                   }}
@@ -1385,18 +1441,24 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
                   <span>Ambil Repo</span>
                 </button>
               </div>
+              {ghPublicUrlError && (
+                <p role="alert" className="mt-2 text-xs font-medium text-[#dc2626]">
+                  {ghPublicUrlError}
+                </p>
+              )}
               {ghPublicFolders.length > 0 && (
                 <div className="mt-3">
                   <label htmlFor="gh-public-folder-select" className="block text-[11px] font-semibold text-[#111216]">
                     Pilih Folder Proyek di Repository Publik
                   </label>
-                  <select
+                  <ModernSelect
                     id="gh-public-folder-select"
+                    ariaLabel="Pilih Folder Proyek di Repository Publik"
+                    mono
+                    className="mt-1"
+                    triggerClassName="bg-white"
                     value={ghTargetSubfolder}
-                    onChange={(e) => handleSubfolderSelectionChange(e.target.value)}
-                    className="font-mono-tabular mt-1 w-full rounded-xl border border-[#e2e4ea] bg-white px-3 py-2 text-xs text-[#111216]"
-                  >
-                    {ghPublicFolders.map((folder) => {
+                    options={ghPublicFolders.map((folder) => {
                       const hints = [
                         folder.hasPackageJson ? "package.json" : "",
                         folder.hasIndexHtml ? "index.html" : "",
@@ -1404,13 +1466,16 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
                         .filter(Boolean)
                         .join(", ");
                       const label = folder.path === "" ? "/ (Root Repo)" : `/${folder.path}`;
-                      return (
-                        <option key={folder.path || "__pub_root__"} value={folder.path}>
-                          {hints ? `${label} (${hints})` : label}
-                        </option>
-                      );
+                      return {
+                        value: folder.path,
+                        label,
+                        hint: hints || undefined,
+                      };
                     })}
-                  </select>
+                    onChange={(val) => {
+                      void handleSubfolderSelectionChange(val);
+                    }}
+                  />
                 </div>
               )}
             </div>
@@ -1813,33 +1878,141 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
             </div>
           </div>
 
-          <div>
-            <span className="block text-xs font-semibold text-[#111216]">Orientasi Layar</span>
-            <div className="mt-1.5 grid grid-cols-3 rounded-xl bg-[#f4f5f7] p-1">
-              {(
-                [
-                  { id: "sensor", label: "Otomatis" },
-                  { id: "portrait", label: "Potret" },
-                  { id: "landscape", label: "Lanskap" },
-                ] as const
-              ).map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setOrientation(item.id)}
-                  className={`rounded-lg py-1.5 text-xs font-semibold transition-colors ${
-                    orientation === item.id
-                      ? "bg-white text-[#111216] shadow-xs"
-                      : "text-[#5a606e] hover:text-[#111216]"
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
+          <div className="space-y-3 border-t border-[#e2e4ea] pt-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <span className="block text-xs font-semibold text-[#111216]">Orientasi Layar</span>
+                <div className="mt-1.5 grid grid-cols-3 rounded-xl bg-[#f4f5f7] p-1">
+                  {(
+                    [
+                      { id: "sensor", label: "Otomatis" },
+                      { id: "portrait", label: "Potret" },
+                      { id: "landscape", label: "Lanskap" },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setOrientation(item.id)}
+                      className={`rounded-lg py-1.5 text-xs font-semibold transition-colors ${
+                        orientation === item.id
+                          ? "bg-white text-[#111216] shadow-xs"
+                          : "text-[#5a606e] hover:text-[#111216]"
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="web2apk-min-sdk" className="block text-xs font-semibold text-[#111216]">
+                  Kompatibilitas Android (minSdk)
+                </label>
+                <ModernSelect
+                  id="web2apk-min-sdk"
+                  ariaLabel="Kompatibilitas Android (minSdk)"
+                  className="mt-1.5"
+                  value={String(minSdk) as "24" | "26" | "29"}
+                  options={[
+                    { value: "24", label: "Android 7.0+ (API 24)", hint: "Standar" },
+                    { value: "26", label: "Android 8.0+ (API 26)", hint: "Modern" },
+                    { value: "29", label: "Android 10+ (API 29)", hint: "Ketat" },
+                  ]}
+                  onChange={(val) => setMinSdk(Number(val) as 24 | 26 | 29)}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <span className="block text-xs font-semibold text-[#111216]">
+                  Warna Tema &amp; Status Bar
+                </span>
+                <div className="mt-1.5 flex items-center gap-1.5">
+                  {["#B91C1C", "#111216", "#2563EB", "#059669", "#7C3AED", "#EA580C"].map((hex) => {
+                    const active = themeColor.toUpperCase() === hex;
+                    return (
+                      <button
+                        key={hex}
+                        type="button"
+                        aria-label={`Pilih warna tema ${hex}`}
+                        onClick={() => setThemeColor(hex)}
+                        className={`h-7 w-7 shrink-0 rounded-lg border transition-transform ${
+                          active ? "scale-105 border-[#111216] ring-2 ring-[#111216]/20" : "border-[#e2e4ea]"
+                        }`}
+                        style={{ backgroundColor: hex }}
+                      />
+                    );
+                  })}
+                  <input
+                    type="color"
+                    aria-label="Warna tema kustom"
+                    value={themeColor}
+                    onChange={(e) => setThemeColor(e.target.value.toUpperCase())}
+                    className="h-7 w-8 cursor-pointer rounded-lg border border-[#e2e4ea] bg-white p-0.5"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <span className="block text-xs font-semibold text-[#111216]">
+                  Gaya Ikon Status Bar
+                </span>
+                <div className="mt-1.5 grid grid-cols-2 rounded-xl bg-[#f4f5f7] p-1">
+                  {(
+                    [
+                      { id: "light", label: "Ikon Putih" },
+                      { id: "dark", label: "Ikon Gelap" },
+                    ] as const
+                  ).map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => setStatusBarStyle(st.id)}
+                      className={`rounded-lg py-1.5 text-xs font-semibold transition-colors ${
+                        statusBarStyle === st.id
+                          ? "bg-white text-[#111216] shadow-xs"
+                          : "text-[#5a606e] hover:text-[#111216]"
+                      }`}
+                    >
+                      {st.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:items-end">
+              <div>
+                <label htmlFor="web2apk-deeplink" className="block text-xs font-semibold text-[#111216]">
+                  Skema Deep Link / OAuth Native
+                </label>
+                <input
+                  id="web2apk-deeplink"
+                  type="text"
+                  maxLength={32}
+                  value={deepLinkScheme}
+                  onChange={(e) => setDeepLinkScheme(e.target.value.toLowerCase().replace(/[^a-z0-9.-]/g, ""))}
+                  placeholder={`${(packageId.split(".").pop() || "fiitools").replace(/[^a-z0-9]/g, "")}://auth`}
+                  className="font-mono-tabular mt-1.5 w-full rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] px-3 py-2 text-xs text-[#111216] placeholder:text-[#8b92a1] focus:border-[#b91c1c] focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] px-3 py-2 text-xs font-medium text-[#111216]">
+                <input
+                  type="checkbox"
+                  checked={enableSplashScreen}
+                  onChange={(e) => setEnableSplashScreen(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-[#cfd4de] accent-[#b91c1c]"
+                />
+                <span>Layar Splash Awal (Splash Screen)</span>
+              </label>
             </div>
           </div>
 
-          <div className="rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] p-3.5 space-y-2">
+          <div className="space-y-3 border-t border-[#e2e4ea] pt-4">
             <span className="block text-xs font-semibold text-[#111216]">
               Fitur WebView Bawaan
             </span>
@@ -1851,6 +2024,10 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
                   { key: "backNavigation", label: "Navigasi Tombol Back" },
                   { key: "fileUpload", label: "Upload File (<input>)" },
                   { key: "openExternalLinksExternally", label: "Buka Link Luar di Browser" },
+                  { key: "enableZoom", label: "Pinch-to-Zoom Halaman" },
+                  { key: "offlineCacheMode", label: "Cache Offline WebView" },
+                  { key: "keepScreenOn", label: "Jaga Layar Tetap Menyala" },
+                  { key: "blockScreenshots", label: "Blokir Screenshot (FLAG_SECURE)" },
                 ] as const
               ).map((item) => (
                 <label
@@ -1859,7 +2036,7 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
                 >
                   <input
                     type="checkbox"
-                    checked={features[item.key]}
+                    checked={Boolean(features[item.key])}
                     onChange={(e) =>
                       setFeatures((prev) => ({ ...prev, [item.key]: e.target.checked }))
                     }
@@ -1869,9 +2046,52 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
                 </label>
               ))}
             </div>
+
+            <div className="pt-1">
+              <label htmlFor="web2apk-ua-mode" className="block text-xs font-semibold text-[#111216]">
+                Mode User-Agent Browser Android
+              </label>
+              <ModernSelect
+                id="web2apk-ua-mode"
+                ariaLabel="Mode User-Agent Browser Android"
+                className="mt-1.5"
+                value={(features.userAgentMode || "mobile") as WebViewUserAgentMode}
+                options={[
+                  {
+                    value: "mobile",
+                    label: "Mobile Android WebView (Default)",
+                    description: "Optimal untuk tampilan responsif & mobile web",
+                  },
+                  {
+                    value: "desktop",
+                    label: "Desktop Chrome (Tampilan PC)",
+                    description: "Memaksa website merender layout desktop",
+                  },
+                  {
+                    value: "custom",
+                    label: "User-Agent Kustom",
+                    description: "Gunakan string User-Agent buatan Anda sendiri",
+                  },
+                ]}
+                onChange={(mode) =>
+                  setFeatures((prev) => ({ ...prev, userAgentMode: mode }))
+                }
+              />
+              {features.userAgentMode === "custom" && (
+                <input
+                  type="text"
+                  value={features.customUserAgent || ""}
+                  onChange={(e) =>
+                    setFeatures((prev) => ({ ...prev, customUserAgent: e.target.value }))
+                  }
+                  placeholder="Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 ..."
+                  className="font-mono-tabular mt-2 w-full rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] px-3 py-2 text-xs text-[#111216] focus:border-[#b91c1c] focus:bg-white focus:outline-none"
+                />
+              )}
+            </div>
           </div>
 
-          <div className="rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] p-3.5 space-y-2">
+          <div className="space-y-2.5 border-t border-[#e2e4ea] pt-4">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-[#111216]">Izin Android</span>
               <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#16a34a]">
@@ -1886,6 +2106,8 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
                   { key: "location", label: "Lokasi (GPS)" },
                   { key: "microphone", label: "Mikrofon" },
                   { key: "storage", label: "Penyimpanan / Unduhan" },
+                  { key: "notifications", label: "Notifikasi (Android 13+)" },
+                  { key: "vibrate", label: "Getar / Haptic" },
                 ] as const
               ).map((item) => (
                 <label
@@ -1894,7 +2116,7 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
                 >
                   <input
                     type="checkbox"
-                    checked={permissions[item.key]}
+                    checked={Boolean(permissions[item.key])}
                     onChange={(e) =>
                       setPermissions((prev) => ({ ...prev, [item.key]: e.target.checked }))
                     }

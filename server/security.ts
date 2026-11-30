@@ -8,6 +8,7 @@ export const OWNER_ADMIN_EMAIL = (
   .toLowerCase();
 
 export const SAAS_COOKIE_NAME = "fiitools_saas_session";
+export const DEVICE_COOKIE_NAME = "fiitools_did";
 
 const EPHEMERAL_SAAS_KEY = crypto.randomBytes(32);
 
@@ -145,8 +146,15 @@ export function resolveSaasSession(req: Request): SaasSessionPayload | null {
   return null;
 }
 
-export function signOAuthState(provider: "google" | "github", nonce: string, exp: number): string {
-  const payload = `${provider}.${nonce}.${exp}`;
+export type OAuthFlowIntent = "login" | "connect_github";
+
+export function signOAuthState(
+  provider: "google" | "github",
+  nonce: string,
+  exp: number,
+  intent: OAuthFlowIntent = "login"
+): string {
+  const payload = `${provider}.${intent}.${nonce}.${exp}`;
   const sig = crypto
     .createHmac("sha256", getSaasCryptoKey())
     .update(payload)
@@ -154,21 +162,100 @@ export function signOAuthState(provider: "google" | "github", nonce: string, exp
   return `${payload}.${sig}`;
 }
 
+export function verifyOAuthStateDetails(
+  state: string,
+  expectedProvider: "google" | "github"
+): { valid: boolean; intent: OAuthFlowIntent } {
+  const parts = state.split(".");
+  if (parts.length === 4) {
+    const [provider, nonce, expStr, sig] = parts;
+    if (provider !== expectedProvider || !nonce || !expStr || !sig) {
+      return { valid: false, intent: "login" };
+    }
+    const exp = Number(expStr);
+    if (!Number.isFinite(exp) || Date.now() > exp) {
+      return { valid: false, intent: "login" };
+    }
+    const legacyPayload = `${provider}.${nonce}.${exp}`;
+    const expectedSig = crypto
+      .createHmac("sha256", getSaasCryptoKey())
+      .update(legacyPayload)
+      .digest("base64url");
+    const a = Buffer.from(sig, "utf8");
+    const b = Buffer.from(expectedSig, "utf8");
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return { valid: false, intent: "login" };
+    }
+    return { valid: true, intent: "login" };
+  }
+
+  if (parts.length !== 5) return { valid: false, intent: "login" };
+  const [provider, intentRaw, nonce, expStr, sig] = parts;
+  const intent: OAuthFlowIntent =
+    intentRaw === "connect_github" ? "connect_github" : intentRaw === "login" ? "login" : ("" as OAuthFlowIntent);
+  if (provider !== expectedProvider || !intent || !nonce || !expStr || !sig) {
+    return { valid: false, intent: "login" };
+  }
+  const exp = Number(expStr);
+  if (!Number.isFinite(exp) || Date.now() > exp) {
+    return { valid: false, intent: "login" };
+  }
+  const expected = signOAuthState(expectedProvider, nonce, exp, intent);
+  const a = Buffer.from(state, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return { valid: false, intent: "login" };
+  }
+  return { valid: true, intent };
+}
+
 export function verifyOAuthState(
   state: string,
   expectedProvider: "google" | "github"
 ): boolean {
-  const parts = state.split(".");
-  if (parts.length !== 4) return false;
-  const [provider, nonce, expStr, sig] = parts;
-  if (provider !== expectedProvider || !nonce || !expStr || !sig) return false;
-  const exp = Number(expStr);
-  if (!Number.isFinite(exp) || Date.now() > exp) return false;
-  const expected = signOAuthState(expectedProvider, nonce, exp);
-  const a = Buffer.from(state, "utf8");
-  const b = Buffer.from(expected, "utf8");
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
+  return verifyOAuthStateDetails(state, expectedProvider).valid;
+}
+
+export function resolveOrMintDeviceId(req: Request): {
+  deviceCookieToken: string;
+  deviceHash: string;
+  isNew: boolean;
+} {
+  const cookies = parseCookieMap(req.headers.cookie);
+  const raw = cookies[DEVICE_COOKIE_NAME];
+  if (raw) {
+    const dotIdx = raw.indexOf(".");
+    if (dotIdx > 0) {
+      const id = raw.slice(0, dotIdx);
+      const sig = raw.slice(dotIdx + 1);
+      if (/^[a-f0-9-]{16,64}$/i.test(id)) {
+        const expectedSig = crypto
+          .createHmac("sha256", getSaasCryptoKey())
+          .update(`did:${id}`)
+          .digest("base64url");
+        const a = Buffer.from(sig, "utf8");
+        const b = Buffer.from(expectedSig, "utf8");
+        if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+          return {
+            deviceCookieToken: raw,
+            deviceHash: hashIpForAudit(`did:${id}`),
+            isNew: false,
+          };
+        }
+      }
+    }
+  }
+
+  const freshId = crypto.randomUUID();
+  const sig = crypto
+    .createHmac("sha256", getSaasCryptoKey())
+    .update(`did:${freshId}`)
+    .digest("base64url");
+  return {
+    deviceCookieToken: `${freshId}.${sig}`,
+    deviceHash: hashIpForAudit(`did:${freshId}`),
+    isNew: true,
+  };
 }
 
 export function escapeJsonForInlineScript(data: unknown): string {

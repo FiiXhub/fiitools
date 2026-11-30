@@ -5,6 +5,8 @@ import type { ValidationCheck } from "./projectValidator";
 export type WebSourceMode = "url" | "github" | "html" | "zip";
 export type ScreenOrientation = "sensor" | "portrait" | "landscape";
 export type DetectedProjectKind = "static" | "node-web" | "android-gradle";
+export type WebViewUserAgentMode = "mobile" | "desktop" | "custom";
+export type StatusBarIconStyle = "dark" | "light";
 
 export interface WebViewFeaturesConfig {
   fullscreen: boolean;
@@ -12,6 +14,12 @@ export interface WebViewFeaturesConfig {
   backNavigation: boolean;
   fileUpload: boolean;
   openExternalLinksExternally: boolean;
+  enableZoom?: boolean;
+  offlineCacheMode?: boolean;
+  keepScreenOn?: boolean;
+  blockScreenshots?: boolean;
+  userAgentMode?: WebViewUserAgentMode;
+  customUserAgent?: string;
 }
 
 export interface AndroidPermissionsConfig {
@@ -19,6 +27,8 @@ export interface AndroidPermissionsConfig {
   location: boolean;
   microphone: boolean;
   storage: boolean;
+  notifications?: boolean;
+  vibrate?: boolean;
 }
 
 export interface WebToApkConfig {
@@ -36,6 +46,11 @@ export interface WebToApkConfig {
   createRelease: boolean;
   iconFile: File | null;
   orientation: ScreenOrientation;
+  minSdk?: 24 | 26 | 29;
+  deepLinkScheme?: string;
+  themeColor?: string;
+  statusBarStyle?: StatusBarIconStyle;
+  enableSplashScreen?: boolean;
   features: WebViewFeaturesConfig;
   permissions: AndroidPermissionsConfig;
 }
@@ -269,12 +284,23 @@ function escapeKotlinString(value: string): string {
     .replace(/\r?\n/g, " ");
 }
 
+const IGNORED_WEB_BLOAT_DIRS = new Set([
+  "node_modules",
+  ".git",
+  ".gradle",
+  ".cxx",
+  ".next",
+  ".nuxt",
+  ".svelte-kit",
+  ".cache",
+  "coverage",
+  "__macosx",
+]);
+
 function isIgnoredSystemZipEntry(normalizedPath: string): boolean {
   const parts = normalizedPath.split("/").filter(Boolean);
   if (parts.length === 0) return true;
-  if (parts[0].toLowerCase() === "__macosx") return true;
-  if (parts[0] === "node_modules" || parts.includes("node_modules")) return true;
-  if (parts[0] === ".git" || parts.includes(".git")) return true;
+  if (parts.some((seg) => IGNORED_WEB_BLOAT_DIRS.has(seg.toLowerCase()))) return true;
   const last = parts[parts.length - 1].toLowerCase();
   if (SYSTEM_JUNK_BASENAMES.has(last)) return true;
   return false;
@@ -366,9 +392,11 @@ export async function analyzeWebsiteZip(
     const zip = await JSZip.loadAsync(file);
     const entries = Object.values(zip.files);
 
-    const fileItems: Array<{ normalized: string; size: number; entry: JSZip.JSZipObject }> = [];
+    const fileItems: Array<{ normalized: string; size: number; compressedSize: number; entry: JSZip.JSZipObject }> = [];
     const warnings: string[] = [];
     const checks: ValidationCheck[] = [];
+    let skippedBloatCount = 0;
+    let keptCompressedBytes = 0;
 
     for (const entry of entries) {
       if (entry.dir) continue;
@@ -386,6 +414,7 @@ export async function analyzeWebsiteZip(
         });
       }
       if (isIgnoredSystemZipEntry(checked.normalized)) {
+        skippedBloatCount += 1;
         continue;
       }
 
@@ -393,10 +422,14 @@ export async function analyzeWebsiteZip(
       const internalData = (entry as any)._data;
       const uncompressedSize =
         typeof internalData?.uncompressedSize === "number" ? internalData.uncompressedSize : 0;
+      const compressedSize =
+        typeof internalData?.compressedSize === "number" ? internalData.compressedSize : 0;
+      keptCompressedBytes += compressedSize > 0 ? compressedSize : Math.round(uncompressedSize * 0.45);
 
       fileItems.push({
         normalized: checked.normalized,
         size: uncompressedSize,
+        compressedSize,
         entry,
       });
     }
@@ -406,24 +439,39 @@ export async function analyzeWebsiteZip(
         id: "zip-empty",
         label: "Isi Arsip Website",
         severity: "error",
-        message: "Tidak ditemukan file website di dalam arsip (arsip kosong atau hanya berisi file sistem).",
+        message: "Tidak ditemukan file website di dalam arsip (arsip kosong atau hanya berisi node_modules/file sistem).",
         solution: "Pastikan arsip .zip berisi file index.html atau source proyek web (package.json + src/).",
       });
     }
 
-    // Check plan ZIP size limit
+    if (skippedBloatCount > 0) {
+      checks.push({
+        id: "bloat-pruned",
+        label: "Filter Otomatis node_modules & Cache",
+        severity: "pass",
+        message: `${skippedBloatCount.toLocaleString("id-ID")} berkas dependensi/cache (node_modules/, .git/, .cache/) otomatis diabaikan & tidak diunggah ke server.`,
+      });
+    }
+
+    // Check plan ZIP size limit against effective source size after excluding node_modules/.git/caches
     const limitMb = maxZipMb || 200;
-    const sizeMb = file.size / (1024 * 1024);
-    if (file.size > limitMb * 1024 * 1024) {
+    const rawSizeMb = file.size / (1024 * 1024);
+    const effectiveBytes =
+      skippedBloatCount > 0 && keptCompressedBytes > 0
+        ? Math.min(file.size, keptCompressedBytes + 65536)
+        : file.size;
+    const effectiveSizeMb = effectiveBytes / (1024 * 1024);
+
+    if (effectiveBytes > limitMb * 1024 * 1024) {
       return emptyFail(
-        `Ukuran arsip (${sizeMb.toFixed(1)} MB) melebihi batas paket Anda (${limitMb} MB).`,
+        `Ukuran arsip sumber bersih (${effectiveSizeMb.toFixed(1)} MB) melebihi batas paket Anda (${limitMb} MB).`,
         {
           id: "size-over-limit",
           label: "Ukuran Arsip & Kuota Paket",
           severity: "error",
-          message: `Ukuran file ${sizeMb.toFixed(1)} MB melebihi batas unggahan paket saat ini (${limitMb} MB).`,
+          message: `Ukuran sumber bersih ${effectiveSizeMb.toFixed(1)} MB masih melebihi batas unggahan paket saat ini (${limitMb} MB).`,
           solution:
-            "Hapus folder node_modules/, dist/ lama, atau .git/ sebelum membuat .zip, atau upgrade ke paket dengan kuota lebih besar.",
+            "Kompres aset video/gambar besar di dalam proyek web Anda atau upgrade ke paket dengan kuota lebih besar.",
         }
       );
     }
@@ -486,7 +534,10 @@ export async function analyzeWebsiteZip(
       id: "zip-integrity",
       label: "Integritas & Keamanan ZIP",
       severity: "pass",
-      message: `${strippedItems.length} berkas berhasil dipindai (${sizeMb.toFixed(2)} MB, bebas Zip-Slip).`,
+      message:
+        skippedBloatCount > 0 && rawSizeMb > effectiveSizeMb + 0.5
+          ? `${strippedItems.length} berkas web siap diproses (~${effectiveSizeMb.toFixed(2)} MB sumber bersih dari ${rawSizeMb.toFixed(1)} MB mentah, bebas Zip-Slip).`
+          : `${strippedItems.length} berkas berhasil dipindai (${effectiveSizeMb.toFixed(2)} MB, bebas Zip-Slip).`,
     });
 
     const breakdown = { html: 0, css: 0, js: 0, media: 0, other: 0 };
@@ -1154,6 +1205,20 @@ function resolveAppLinkHosts(liveUrl: string | null): string[] {
   }
 }
 
+function normalizeHexColor(raw: string | undefined, fallback = "#B91C1C"): string {
+  const cleaned = (raw || "").trim();
+  return /^#[0-9a-fA-F]{6}$/.test(cleaned) ? cleaned.toUpperCase() : fallback;
+}
+
+function resolveEffectiveScheme(config: WebToApkConfig): string {
+  const custom = (config.deepLinkScheme || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9.+-]/g, "");
+  if (custom && /^[a-z]/.test(custom)) return custom;
+  return deriveDeepLinkScheme(config.packageId);
+}
+
 function buildMainActivityKotlin(
   config: WebToApkConfig,
   resolvedEntryFile: string,
@@ -1169,7 +1234,16 @@ function buildMainActivityKotlin(
   const rootLiveHost = parsedLiveHost.startsWith("www.") ? parsedLiveHost.slice(4) : parsedLiveHost;
   const appHost = escapeKotlinString(parsedLiveHost);
   const appRootHost = escapeKotlinString(rootLiveHost);
-  const deepLinkScheme = escapeKotlinString(deriveDeepLinkScheme(pkg));
+  const deepLinkScheme = escapeKotlinString(resolveEffectiveScheme(config));
+  const themeColor = escapeKotlinString(normalizeHexColor(config.themeColor, "#B91C1C"));
+  const lightStatusBarIcons = (config.statusBarStyle || "dark") === "dark";
+  const enableSplashScreen = config.enableSplashScreen !== false;
+  const enableZoom = Boolean(config.features.enableZoom);
+  const offlineCacheMode = Boolean(config.features.offlineCacheMode);
+  const keepScreenOn = Boolean(config.features.keepScreenOn);
+  const blockScreenshots = Boolean(config.features.blockScreenshots);
+  const userAgentMode = config.features.userAgentMode || "mobile";
+  const customUserAgent = escapeKotlinString((config.features.customUserAgent || "").trim());
 
   const requestedPermissionsList: string[] = [];
   if (config.permissions.camera) {
@@ -1183,16 +1257,17 @@ function buildMainActivityKotlin(
     requestedPermissionsList.push("Manifest.permission.ACCESS_COARSE_LOCATION");
   }
 
-  const runtimePermissionCheck =
-    requestedPermissionsList.length > 0
-      ? `
-        val needed = arrayOf(${requestedPermissionsList.join(", ")}).filter {
+  const runtimePermissionCheck = `
+        val startupPerms = mutableListOf<String>(${requestedPermissionsList.join(", ")})
+        if (${Boolean(config.permissions.notifications)} && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            startupPerms.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val needed = startupPerms.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
         if (needed.isNotEmpty()) {
             runtimePermissionLauncher.launch(needed.toTypedArray())
-        }`
-      : "";
+        }`;
 
   return `package ${pkg}
 
@@ -1207,15 +1282,21 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Typeface
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.util.Base64
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
@@ -1232,6 +1313,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -1257,6 +1339,8 @@ class MainActivity : AppCompatActivity() {
         private const val LIVE_HOST = "${appHost}"
         private const val LIVE_ROOT_HOST = "${appRootHost}"
         private const val DEEP_LINK_SCHEME = "${deepLinkScheme}"
+        private const val THEME_COLOR_HEX = "${themeColor}"
+        private const val LIGHT_STATUS_BAR_ICONS = ${lightStatusBarIcons}
         private const val IS_LIVE_URL = ${isLiveUrlMode}
         private const val ENTRY_URL = "${safeEntryUrl}"
         private const val FEATURE_FULLSCREEN = ${config.features.fullscreen}
@@ -1264,6 +1348,13 @@ class MainActivity : AppCompatActivity() {
         private const val FEATURE_BACK_NAVIGATION = ${config.features.backNavigation}
         private const val FEATURE_FILE_UPLOAD = ${config.features.fileUpload}
         private const val FEATURE_OPEN_EXTERNAL_LINKS = ${config.features.openExternalLinksExternally}
+        private const val FEATURE_ENABLE_ZOOM = ${enableZoom}
+        private const val FEATURE_OFFLINE_CACHE = ${offlineCacheMode}
+        private const val FEATURE_KEEP_SCREEN_ON = ${keepScreenOn}
+        private const val FEATURE_BLOCK_SCREENSHOTS = ${blockScreenshots}
+        private const val FEATURE_SPLASH_SCREEN = ${enableSplashScreen}
+        private const val USER_AGENT_MODE = "${userAgentMode}"
+        private const val CUSTOM_USER_AGENT = "${customUserAgent}"
         private const val PERM_CAMERA = ${config.permissions.camera}
         private const val PERM_MICROPHONE = ${config.permissions.microphone}
         private const val PERM_LOCATION = ${config.permissions.location}
@@ -1276,6 +1367,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var errorOverlay: LinearLayout
     private lateinit var errorTitleView: TextView
     private lateinit var errorDescView: TextView
+    private var splashOverlay: LinearLayout? = null
     private lateinit var assetLoader: WebViewAssetLoader
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
@@ -1284,6 +1376,7 @@ class MainActivity : AppCompatActivity() {
     private var pendingGeoCallback: GeolocationPermissions.Callback? = null
     private var lastBackPressedMs: Long = 0L
     private var pendingCustomTabAuth: Boolean = false
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -1526,6 +1619,42 @@ class MainActivity : AppCompatActivity() {
         rootContainer.addView(swipeRefresh)
         rootContainer.addView(progressBar)
         rootContainer.addView(errorOverlay)
+
+        if (FEATURE_SPLASH_SCREEN) {
+            val splash = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setBackgroundColor(Color.WHITE)
+                setPadding(64, 64, 64, 64)
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+                val iconView = ImageView(this@MainActivity).apply {
+                    setImageResource(R.mipmap.ic_launcher)
+                    val sz = (84 * resources.displayMetrics.density).toInt()
+                    layoutParams = LinearLayout.LayoutParams(sz, sz)
+                }
+                val titleView = TextView(this@MainActivity).apply {
+                    text = getString(R.string.app_name)
+                    textSize = 20f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Color.parseColor("#111216"))
+                    setPadding(0, 28, 0, 12)
+                }
+                val spinner = ProgressBar(this@MainActivity).apply {
+                    isIndeterminate = true
+                    indeterminateTintList = android.content.res.ColorStateList.valueOf(Color.parseColor(THEME_COLOR_HEX))
+                }
+                addView(iconView)
+                addView(titleView)
+                addView(spinner)
+            }
+            splashOverlay = splash
+            rootContainer.addView(splash)
+            mainHandler.postDelayed({ hideSplashOverlay() }, 3500L)
+        }
+
         setContentView(rootContainer)
 
         configureWebView()
@@ -1538,11 +1667,32 @@ ${runtimePermissionCheck}
         } else if (savedInstanceState != null) {
             webView.restoreState(savedInstanceState)
         } else {
-            webView.clearCache(true)
+            if (!FEATURE_OFFLINE_CACHE) {
+                webView.clearCache(true)
+            }
             webView.clearFormData()
             webView.clearHistory()
             webView.loadUrl(ENTRY_URL)
         }
+    }
+
+    private fun hideSplashOverlay() {
+        val splash = splashOverlay ?: return
+        if (splash.visibility == View.GONE) return
+        splash.animate()
+            .alpha(0f)
+            .setDuration(240L)
+            .withEndAction {
+                splash.visibility = View.GONE
+            }
+            .start()
+    }
+
+    private fun isNetworkAvailable(): Boolean {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -1586,6 +1736,12 @@ ${runtimePermissionCheck}
     }
 
     private fun configureWindowBars() {
+        if (FEATURE_KEEP_SCREEN_ON) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        if (FEATURE_BLOCK_SCREENSHOTS) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         if (FEATURE_FULLSCREEN) {
             WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -1594,7 +1750,11 @@ ${runtimePermissionCheck}
             controller.hide(WindowInsetsCompat.Type.systemBars())
         } else {
             WindowCompat.setDecorFitsSystemWindows(window, true)
-            controller.isAppearanceLightStatusBars = true
+            if (!LIGHT_STATUS_BAR_ICONS) {
+                @Suppress("DEPRECATION")
+                window.statusBarColor = Color.parseColor(THEME_COLOR_HEX)
+            }
+            controller.isAppearanceLightStatusBars = LIGHT_STATUS_BAR_ICONS
         }
     }
 
@@ -1689,13 +1849,22 @@ ${runtimePermissionCheck}
         settings.mediaPlaybackRequiresUserGesture = false
         settings.useWideViewPort = true
         settings.loadWithOverviewMode = true
-        settings.setSupportZoom(false)
-        settings.builtInZoomControls = false
+        settings.setSupportZoom(FEATURE_ENABLE_ZOOM)
+        settings.builtInZoomControls = FEATURE_ENABLE_ZOOM
         settings.displayZoomControls = false
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-        settings.cacheMode = if (IS_LIVE_URL) WebSettings.LOAD_DEFAULT else WebSettings.LOAD_NO_CACHE
-        // Clean "; wv" token so modern CDNs, Cloudflare & media tools render identically to Chrome
-        settings.userAgentString = settings.userAgentString.replace("; wv", "")
+        settings.cacheMode = when {
+            IS_LIVE_URL && FEATURE_OFFLINE_CACHE -> {
+                if (isNetworkAvailable()) WebSettings.LOAD_DEFAULT else WebSettings.LOAD_CACHE_ELSE_NETWORK
+            }
+            IS_LIVE_URL -> WebSettings.LOAD_DEFAULT
+            else -> WebSettings.LOAD_NO_CACHE
+        }
+        settings.userAgentString = when (USER_AGENT_MODE) {
+            "desktop" -> "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            "custom" -> if (CUSTOM_USER_AGENT.isNotBlank()) CUSTOM_USER_AGENT else settings.userAgentString.replace("; wv", "")
+            else -> settings.userAgentString.replace("; wv", "")
+        }
         if (PERM_LOCATION) {
             settings.setGeolocationEnabled(true)
         }
@@ -1837,6 +2006,7 @@ ${runtimePermissionCheck}
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 progressBar.visibility = View.GONE
+                hideSplashOverlay()
                 if (swipeRefresh.isRefreshing) {
                     swipeRefresh.isRefreshing = false
                 }
@@ -1851,6 +2021,7 @@ ${runtimePermissionCheck}
                 super.onReceivedError(view, request, error)
                 if (request.isForMainFrame) {
                     progressBar.visibility = View.GONE
+                    hideSplashOverlay()
                     if (swipeRefresh.isRefreshing) swipeRefresh.isRefreshing = false
                     errorTitleView.text = "Gagal Memuat Halaman"
                     errorDescView.text = "Keterangan: \${error.description ?: "Koneksi terputus"}. Tekan tombol di bawah untuk mencoba lagi."
@@ -2116,6 +2287,17 @@ function buildAndroidManifestXml(
     );
   }
 
+  if (config.permissions.notifications) {
+    permissionLines.push(
+      `    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />`
+    );
+  }
+  if (config.permissions.vibrate) {
+    permissionLines.push(
+      `    <uses-permission android:name="android.permission.VIBRATE" />`
+    );
+  }
+
   const orientationAttr =
     config.orientation === "portrait"
       ? `android:screenOrientation="portrait"`
@@ -2123,7 +2305,7 @@ function buildAndroidManifestXml(
       ? `android:screenOrientation="landscape"`
       : `android:screenOrientation="unspecified"`;
 
-  const deepLinkScheme = escapeAndroidXmlText(deriveDeepLinkScheme(config.packageId));
+  const deepLinkScheme = escapeAndroidXmlText(resolveEffectiveScheme(config));
   const appLinkHosts = resolveAppLinkHosts(liveUrl);
   const appLinkFilters =
     appLinkHosts.length > 0
@@ -2368,6 +2550,9 @@ include(":app")
 `
   );
 
+  const minSdkValue = config.minSdk === 26 || config.minSdk === 29 ? config.minSdk : 24;
+  const resolvedThemeHex = normalizeHexColor(config.themeColor, "#B91C1C");
+
   outZip.file(
     "app/build.gradle.kts",
     `plugins {
@@ -2381,7 +2566,7 @@ android {
 
     defaultConfig {
         applicationId = "${safePackageId}"
-        minSdk = 24
+        minSdk = ${minSdkValue}
         targetSdk = 35
         versionCode = ${safeVersionCode}
         versionName = "${escapeKotlinString(safeVersionName)}"
@@ -2453,6 +2638,7 @@ dependencies {
     `<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.FiiWebApp" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">${resolvedThemeHex}</item>
         <item name="android:windowBackground">@android:color/white</item>
     </style>
 </resources>

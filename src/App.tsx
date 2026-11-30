@@ -996,6 +996,8 @@ export default function App() {
         onClose={() => setAuthModalOpen(false)}
         providers={providersStatus}
         defaultMode={authModalMode}
+        currentUser={currentUser}
+        onLogout={handleLogout}
         authError={authError}
         onClearAuthError={() => setAuthError(null)}
         onRefreshSession={() => refreshCurrentUser()}

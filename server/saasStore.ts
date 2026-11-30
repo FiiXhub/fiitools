@@ -106,10 +106,44 @@ export interface SecurityAuditRecord {
   created_at: string;
 }
 
+export class OAuthAccountConflictError extends Error {
+  statusCode: number;
+
+  constructor(message: string, statusCode = 409) {
+    super(message);
+    this.name = "OAuthAccountConflictError";
+    this.statusCode = statusCode;
+  }
+}
+
+function maskEmailAddress(email: string): string {
+  const parts = email.trim().toLowerCase().split("@");
+  if (parts.length !== 2) return "***";
+  const [local, domain] = parts;
+  const visible = local.slice(0, Math.min(2, local.length));
+  return `${visible}***@${domain}`;
+}
+
+interface LocalOAuthLink {
+  provider: "google" | "github";
+  providerSubject: string;
+  userId: string;
+}
+
+interface LocalDeviceClaim {
+  deviceHash: string;
+  ipHash: string;
+  userId: string;
+  emailMasked: string;
+  createdAt: string;
+}
+
 interface LocalSaasStore {
   users: SaasUserRecord[];
   invoices: SaasInvoiceRecord[];
   auditLogs: SecurityAuditRecord[];
+  oauthLinks: LocalOAuthLink[];
+  deviceClaims: LocalDeviceClaim[];
 }
 
 function getSupabaseClient(): SupabaseClient | null {
@@ -129,16 +163,18 @@ function nextMonthResetIso(): string {
 function readLocalStore(): LocalSaasStore {
   try {
     if (!fs.existsSync(LOCAL_SAAS_FILE)) {
-      return { users: [], invoices: [], auditLogs: [] };
+      return { users: [], invoices: [], auditLogs: [], oauthLinks: [], deviceClaims: [] };
     }
     const parsed = JSON.parse(fs.readFileSync(LOCAL_SAAS_FILE, "utf8")) as Partial<LocalSaasStore>;
     return {
       users: Array.isArray(parsed.users) ? parsed.users : [],
       invoices: Array.isArray(parsed.invoices) ? parsed.invoices : [],
       auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
+      oauthLinks: Array.isArray(parsed.oauthLinks) ? parsed.oauthLinks : [],
+      deviceClaims: Array.isArray(parsed.deviceClaims) ? parsed.deviceClaims : [],
     };
   } catch {
-    return { users: [], invoices: [], auditLogs: [] };
+    return { users: [], invoices: [], auditLogs: [], oauthLinks: [], deviceClaims: [] };
   }
 }
 
@@ -162,6 +198,9 @@ export async function upsertOAuthUser(input: {
   provider: "google" | "github";
   providerSubject: string;
   githubLogin?: string | null;
+  deviceHash?: string | null;
+  ipHash?: string | null;
+  isNewDevice?: boolean;
 }): Promise<SaasUserRecord> {
   const normalizedEmail = input.email.trim().toLowerCase();
   const isOwner = normalizedEmail === OWNER_ADMIN_EMAIL;
@@ -169,14 +208,45 @@ export async function upsertOAuthUser(input: {
   const supabase = getSupabaseClient();
 
   if (supabase) {
-    const { data: existing, error: fetchErr } = await supabase
-      .from("users")
-      .select("*")
-      .ilike("email", normalizedEmail)
-      .maybeSingle();
+    let existing: SaasUserRecord | null = null;
 
-    if (fetchErr) {
-      throw new Error(`Supabase users query error: ${fetchErr.message}`);
+    // 1. Check verified provider identity link first (handles GitHub primary email changes)
+    try {
+      const { data: linkedIdentity } = await supabase
+        .from("oauth_identities")
+        .select("user_id")
+        .eq("provider", input.provider)
+        .eq("provider_subject", input.providerSubject)
+        .maybeSingle();
+
+      if (linkedIdentity?.user_id) {
+        const { data: linkedUser } = await supabase
+          .from("users")
+          .select("*")
+          .eq("id", linkedIdentity.user_id)
+          .maybeSingle();
+        if (linkedUser) {
+          existing = linkedUser as SaasUserRecord;
+        }
+      }
+    } catch {
+      // Fallback to email lookup below
+    }
+
+    // 2. Fallback to case-insensitive email match
+    if (!existing) {
+      const { data: emailMatch, error: fetchErr } = await supabase
+        .from("users")
+        .select("*")
+        .ilike("email", normalizedEmail)
+        .maybeSingle();
+
+      if (fetchErr) {
+        throw new Error(`Supabase users query error: ${fetchErr.message}`);
+      }
+      if (emailMatch) {
+        existing = emailMatch as SaasUserRecord;
+      }
     }
 
     if (existing) {
@@ -221,6 +291,92 @@ export async function upsertOAuthUser(input: {
       return updated as SaasUserRecord;
     }
 
+    // 3. Anti-abuse check before minting a brand new free Starter account
+    if (!isOwner && (input.deviceHash || input.ipHash)) {
+      try {
+        const { data: claims } = await supabase
+          .from("audit_logs")
+          .select("user_id, actor_email, ip_hash, metadata, created_at")
+          .eq("action", "auth.register.device_claim")
+          .order("created_at", { ascending: false })
+          .limit(200);
+
+        const list = Array.isArray(claims) ? claims : [];
+        const matchedDeviceClaim = input.deviceHash
+          ? list.find((c) => {
+              const meta = (c.metadata || {}) as Record<string, unknown>;
+              return meta.deviceHash === input.deviceHash && c.user_id;
+            })
+          : null;
+
+        if (matchedDeviceClaim) {
+          const meta = (matchedDeviceClaim.metadata || {}) as Record<string, unknown>;
+          const hint =
+            typeof meta.emailMasked === "string"
+              ? meta.emailMasked
+              : matchedDeviceClaim.actor_email
+              ? maskEmailAddress(String(matchedDeviceClaim.actor_email))
+              : "akun lain";
+
+          await recordAuditLog({
+            actorEmail: normalizedEmail,
+            action: "auth.anti_abuse.duplicate_starter",
+            ipHash: input.ipHash || null,
+            severity: "warn",
+            metadata: {
+              reason: "device_already_registered",
+              existingUserId: matchedDeviceClaim.user_id,
+              provider: input.provider,
+            },
+          });
+
+          throw new OAuthAccountConflictError(
+            `Pendaftaran akun Starter baru ditolak: perangkat/browser ini sudah terhubung dengan akun ${hint}. Satu perangkat hanya diizinkan memiliki 1 akun Starter gratis. Masuk kembali menggunakan akun awal Anda.`,
+            409
+          );
+        }
+
+        if (input.ipHash) {
+          const cutoff24h = Date.now() - 24 * 60 * 60 * 1000;
+          const cutoffCooldown = Date.now() - 30 * 60 * 1000;
+          const sameIpRecent = list.filter(
+            (c) =>
+              c.ip_hash === input.ipHash &&
+              new Date(String(c.created_at || 0)).getTime() >= cutoff24h
+          );
+          const recentImmediate =
+            Boolean(input.isNewDevice) &&
+            sameIpRecent.some(
+              (c) => new Date(String(c.created_at || 0)).getTime() >= cutoffCooldown
+            );
+
+          if (sameIpRecent.length >= 2 || recentImmediate) {
+            await recordAuditLog({
+              actorEmail: normalizedEmail,
+              action: "auth.anti_abuse.duplicate_starter",
+              ipHash: input.ipHash,
+              severity: "warn",
+              metadata: {
+                reason: "ip_starter_cooldown",
+                recentCount: sameIpRecent.length,
+                provider: input.provider,
+              },
+            });
+
+            throw new OAuthAccountConflictError(
+              "Pendaftaran akun Starter berulang dari jaringan yang sama terdeteksi. Gunakan akun FiiTools yang sudah Anda miliki terlebih dahulu.",
+              409
+            );
+          }
+        }
+      } catch (err) {
+        if (err instanceof OAuthAccountConflictError) {
+          throw err;
+        }
+        // Fail open only if audit_logs query itself failed unexpectedly
+      }
+    }
+
     const defaultPlan = getPlanById(isOwner ? "enterprise" : "starter");
     const { data: created, error: createErr } = await supabase
       .from("users")
@@ -261,12 +417,37 @@ export async function upsertOAuthUser(input: {
       // Non-fatal identity link log
     }
 
+    if (!isOwner && (input.deviceHash || input.ipHash)) {
+      await recordAuditLog({
+        userId: created.id,
+        actorEmail: normalizedEmail,
+        action: "auth.register.device_claim",
+        ipHash: input.ipHash || null,
+        severity: "info",
+        metadata: {
+          deviceHash: input.deviceHash || null,
+          emailMasked: maskEmailAddress(normalizedEmail),
+          provider: input.provider,
+        },
+      });
+    }
+
     return created as SaasUserRecord;
   }
 
   // Local store fallback
   const store = readLocalStore();
-  const idx = store.users.findIndex((u) => u.email.toLowerCase() === normalizedEmail);
+  let idx = -1;
+  const linked = store.oauthLinks.find(
+    (l) => l.provider === input.provider && l.providerSubject === input.providerSubject
+  );
+  if (linked) {
+    idx = store.users.findIndex((u) => u.id === linked.userId);
+  }
+  if (idx === -1) {
+    idx = store.users.findIndex((u) => u.email.toLowerCase() === normalizedEmail);
+  }
+
   if (idx >= 0) {
     const existing = store.users[idx];
     const updated: SaasUserRecord = {
@@ -280,8 +461,71 @@ export async function upsertOAuthUser(input: {
       last_login_at: now,
     };
     store.users[idx] = updated;
+    if (
+      !store.oauthLinks.some(
+        (l) => l.provider === input.provider && l.providerSubject === input.providerSubject
+      )
+    ) {
+      store.oauthLinks.push({
+        provider: input.provider,
+        providerSubject: input.providerSubject,
+        userId: updated.id,
+      });
+    }
     writeLocalStore(store);
     return updated;
+  }
+
+  // Local store anti-abuse duplicate Starter registration guard
+  if (!isOwner && (input.deviceHash || input.ipHash)) {
+    const existingDeviceClaim = input.deviceHash
+      ? store.deviceClaims.find((c) => c.deviceHash === input.deviceHash)
+      : undefined;
+    if (existingDeviceClaim) {
+      await recordAuditLog({
+        actorEmail: normalizedEmail,
+        action: "auth.anti_abuse.duplicate_starter",
+        ipHash: input.ipHash || null,
+        severity: "warn",
+        metadata: {
+          reason: "device_already_registered",
+          existingUserId: existingDeviceClaim.userId,
+          provider: input.provider,
+        },
+      });
+      throw new OAuthAccountConflictError(
+        `Pendaftaran akun Starter baru ditolak: perangkat/browser ini sudah terhubung dengan akun ${existingDeviceClaim.emailMasked}. Satu perangkat hanya diizinkan memiliki 1 akun Starter gratis. Masuk kembali menggunakan akun awal Anda.`,
+        409
+      );
+    }
+
+    if (input.ipHash) {
+      const cutoff24h = Date.now() - 24 * 60 * 60 * 1000;
+      const cutoffCooldown = Date.now() - 30 * 60 * 1000;
+      const sameIpRecent = store.deviceClaims.filter(
+        (c) => c.ipHash === input.ipHash && new Date(c.createdAt).getTime() >= cutoff24h
+      );
+      const recentImmediate =
+        Boolean(input.isNewDevice) &&
+        sameIpRecent.some((c) => new Date(c.createdAt).getTime() >= cutoffCooldown);
+      if (sameIpRecent.length >= 2 || recentImmediate) {
+        await recordAuditLog({
+          actorEmail: normalizedEmail,
+          action: "auth.anti_abuse.duplicate_starter",
+          ipHash: input.ipHash,
+          severity: "warn",
+          metadata: {
+            reason: "ip_starter_cooldown",
+            recentCount: sameIpRecent.length,
+            provider: input.provider,
+          },
+        });
+        throw new OAuthAccountConflictError(
+          "Pendaftaran akun Starter berulang dari jaringan yang sama terdeteksi. Gunakan akun FiiTools yang sudah Anda miliki terlebih dahulu.",
+          409
+        );
+      }
+    }
   }
 
   const defaultPlan = getPlanById(isOwner ? "enterprise" : "starter");
@@ -303,6 +547,20 @@ export async function upsertOAuthUser(input: {
     created_at: now,
   };
   store.users.unshift(created);
+  store.oauthLinks.push({
+    provider: input.provider,
+    providerSubject: input.providerSubject,
+    userId: created.id,
+  });
+  if (!isOwner && (input.deviceHash || input.ipHash)) {
+    store.deviceClaims.unshift({
+      deviceHash: input.deviceHash || "",
+      ipHash: input.ipHash || "",
+      userId: created.id,
+      emailMasked: maskEmailAddress(normalizedEmail),
+      createdAt: now,
+    });
+  }
   writeLocalStore(store);
   return created;
 }

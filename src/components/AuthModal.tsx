@@ -3,6 +3,7 @@ import {
   AlertCircle,
   CheckCircle2,
   KeyRound,
+  LogOut,
   ShieldCheck,
   X,
 } from "lucide-react";
@@ -12,13 +13,15 @@ import {
   prefetchOAuthUrls,
   type OAuthProvider,
 } from "../lib/oauthClient";
-import type { AuthProvidersStatus } from "../types/saas";
+import type { AuthProvidersStatus, SaasUser } from "../types/saas";
 
 interface AuthModalProps {
   open: boolean;
   onClose: () => void;
   providers: AuthProvidersStatus | null;
   defaultMode?: "login" | "register";
+  currentUser?: SaasUser | null;
+  onLogout?: () => Promise<void> | void;
   authError?: string | null;
   onClearAuthError?: () => void;
   onRefreshSession?: () => void;
@@ -29,12 +32,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   open,
   onClose,
   providers,
+  currentUser,
+  onLogout,
   authError,
   onClearAuthError,
   onRefreshSession,
   onRefreshProviders,
 }) => {
   const [loadingProvider, setLoadingProvider] = useState<OAuthProvider | null>(null);
+  const [switchingAccount, setSwitchingAccount] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [prefetchedUrls, setPrefetchedUrls] = useState<Partial<Record<OAuthProvider, string>>>({});
   const cleanupRef = useRef<(() => void) | undefined>(undefined);
@@ -72,6 +78,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       : "https://fiitools.web.id/api/auth/github/callback");
 
   const startOAuth = async (provider: OAuthProvider) => {
+    if (currentUser) {
+      setErrorMsg(
+        `Anda masih masuk sebagai ${currentUser.email}. Klik "Keluar untuk Ganti Akun" terlebih dahulu sebelum masuk dengan akun lain.`
+      );
+      return;
+    }
     setErrorMsg(null);
     onClearAuthError?.();
     cleanupRef.current?.();
@@ -86,6 +98,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         setErrorMsg(msg);
       },
     });
+  };
+
+  const handleSwitchAccount = async () => {
+    if (!onLogout) return;
+    setSwitchingAccount(true);
+    setErrorMsg(null);
+    onClearAuthError?.();
+    try {
+      await onLogout();
+    } finally {
+      setSwitchingAccount(false);
+    }
   };
 
   const googleBadge =
@@ -105,6 +129,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const showCallbackCard =
     Boolean(displayedError) ||
     (providers !== null && (!providers.google.configured || !providers.github.configured));
+
+  const oauthDisabled = loadingProvider !== null || Boolean(currentUser) || switchingAccount;
 
   return (
     <div
@@ -137,13 +163,36 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </button>
         </div>
 
+        {currentUser && (
+          <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-950">
+            <p className="font-semibold">Sesi Akun Aktif Terdeteksi</p>
+            <p className="mt-1 leading-relaxed text-amber-900">
+              Anda sedang masuk sebagai{" "}
+              <span className="font-mono-tabular font-semibold">{currentUser.email}</span> (via{" "}
+              <span className="capitalize font-semibold">{currentUser.provider}</span>). Untuk mencegah
+              pergantian akun tanpa sengaja atau duplikasi kuota, keluar dahulu sebelum berganti akun.
+            </p>
+            {onLogout && (
+              <button
+                type="button"
+                disabled={switchingAccount}
+                onClick={handleSwitchAccount}
+                className="bento-btn-secondary mt-2.5 inline-flex items-center gap-1.5 bg-white px-3 py-1.5 text-xs font-semibold text-[#111216] disabled:opacity-60"
+              >
+                <LogOut className="h-3.5 w-3.5 text-[#b91c1c]" aria-hidden="true" />
+                <span>{switchingAccount ? "Mengeluarkan Sesi..." : "Keluar untuk Ganti Akun"}</span>
+              </button>
+            )}
+          </div>
+        )}
+
         {/* OAuth Buttons Only */}
         <div className="mt-5 space-y-3">
           <button
             type="button"
-            disabled={loadingProvider !== null}
+            disabled={oauthDisabled}
             onClick={() => startOAuth("google")}
-            className="flex min-h-[48px] w-full items-center justify-between rounded-xl border border-[#e2e4ea] bg-white px-4 py-3 text-sm font-semibold text-[#111216] transition-colors hover:border-[#b91c1c] hover:bg-[#f8f9fb] disabled:opacity-60"
+            className="flex min-h-[48px] w-full items-center justify-between rounded-xl border border-[#e2e4ea] bg-white px-4 py-3 text-sm font-semibold text-[#111216] transition-colors hover:border-[#b91c1c] hover:bg-[#f8f9fb] disabled:cursor-not-allowed disabled:opacity-55"
           >
             <span className="flex items-center gap-3">
               <svg className="h-5 w-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
@@ -163,9 +212,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
           <button
             type="button"
-            disabled={loadingProvider !== null}
+            disabled={oauthDisabled}
             onClick={() => startOAuth("github")}
-            className="flex min-h-[48px] w-full items-center justify-between rounded-xl border border-[#111216] bg-[#111216] px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#1f2229] disabled:opacity-60"
+            className="flex min-h-[48px] w-full items-center justify-between rounded-xl border border-[#111216] bg-[#111216] px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#1f2229] disabled:cursor-not-allowed disabled:opacity-55"
           >
             <span className="flex items-center gap-3">
               <svg className="h-5 w-5 shrink-0 fill-current" viewBox="0 0 24 24" aria-hidden="true">

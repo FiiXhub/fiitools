@@ -49,13 +49,32 @@ const SYSTEM_JUNK_BASENAMES = new Set([
   "__macosx",
 ]);
 
+const IGNORED_BLOAT_DIRS = new Set([
+  "node_modules",
+  ".git",
+  ".gradle",
+  ".cxx",
+  "build",
+  ".next",
+  ".nuxt",
+  ".svelte-kit",
+  ".cache",
+  "coverage",
+  "__macosx",
+]);
+
 function isSystemJunkEntry(normalizedPath: string): boolean {
   const parts = normalizedPath.split("/").filter(Boolean);
   if (parts.length === 0) return true;
   if (parts[0].toLowerCase() === "__macosx") return true;
-  if (parts[0] === ".git" || parts.includes(".git")) return true;
+  if (parts.some((p) => p.toLowerCase() === ".git")) return true;
   const last = parts[parts.length - 1].toLowerCase();
   return SYSTEM_JUNK_BASENAMES.has(last);
+}
+
+function isBloatBuildOrDepEntry(normalizedPath: string): boolean {
+  const parts = normalizedPath.split("/").filter(Boolean);
+  return parts.some((p) => IGNORED_BLOAT_DIRS.has(p.toLowerCase()));
 }
 
 function validateZipEntryPath(rawName: string): {
@@ -167,8 +186,10 @@ export async function analyzeAndroidProjectZip(
     });
   }
 
-  const fileItems: Array<{ normalized: string; entry: JSZip.JSZipObject }> = [];
+  const fileItems: Array<{ normalized: string; compressedSize: number; uncompressedSize: number; entry: JSZip.JSZipObject }> = [];
   let hasCacheFolders = false;
+  let skippedBloatCount = 0;
+  let keptCompressedBytes = 0;
 
   for (const entry of Object.values(zip.files)) {
     if (entry.dir) continue;
@@ -187,11 +208,21 @@ export async function analyzeAndroidProjectZip(
     }
 
     if (isSystemJunkEntry(checked.normalized)) continue;
-    if (/(^|\/)(\.gradle|\.cxx|build)(\/|$)/i.test(checked.normalized)) {
+    if (isBloatBuildOrDepEntry(checked.normalized)) {
       hasCacheFolders = true;
+      skippedBloatCount += 1;
+      continue;
     }
 
-    fileItems.push({ normalized: checked.normalized, entry });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const internalData = (entry as any)._data;
+    const compressedSize =
+      typeof internalData?.compressedSize === "number" ? internalData.compressedSize : 0;
+    const uncompressedSize =
+      typeof internalData?.uncompressedSize === "number" ? internalData.uncompressedSize : 0;
+    keptCompressedBytes += compressedSize > 0 ? compressedSize : Math.round(uncompressedSize * 0.45);
+
+    fileItems.push({ normalized: checked.normalized, compressedSize, uncompressedSize, entry });
   }
 
   if (fileItems.length === 0) {
@@ -199,8 +230,8 @@ export async function analyzeAndroidProjectZip(
       id: "zip-empty",
       label: "Isi Arsip ZIP",
       severity: "error",
-      message: "Tidak ditemukan file di dalam arsip (hanya folder kosong atau file sistem macOS/Windows).",
-      solution: "Kompres folder proyek Android yang berisi build.gradle, app/, dan folder src/.",
+      message: "Tidak ditemukan file di dalam arsip (hanya folder kosong, cache build, atau file sistem).",
+      solution: "Kompres folder proyek Android yang berisi build.gradle, gradle.properties, app/, dan folder src/.",
     });
   }
 
@@ -209,6 +240,8 @@ export async function analyzeAndroidProjectZip(
     path: strippedRootFolder
       ? item.normalized.slice(strippedRootFolder.length + 1)
       : item.normalized,
+    compressedSize: item.compressedSize,
+    uncompressedSize: item.uncompressedSize,
     entry: item.entry,
   }));
 
@@ -223,6 +256,8 @@ export async function analyzeAndroidProjectZip(
         .filter((item) => item.path.startsWith(subfolderPrefix))
         .map((item) => ({
           path: item.path.slice(subfolderPrefix.length),
+          compressedSize: item.compressedSize,
+          uncompressedSize: item.uncompressedSize,
           entry: item.entry,
         }))
     : unwrappedItems;
@@ -241,34 +276,42 @@ export async function analyzeAndroidProjectZip(
 
   const checks: ValidationCheck[] = [];
 
-  // 1. Check plan max ZIP size
+  if (skippedBloatCount > 0) {
+    checks.push({
+      id: "bloat-pruned",
+      label: "Filter Otomatis node_modules & Cache Gradle",
+      severity: "pass",
+      message: `${skippedBloatCount.toLocaleString("id-ID")} berkas dependensi/cache (node_modules/, .gradle/, build/, .git/) otomatis diabaikan & dipangkas sebelum kompilasi.`,
+    });
+  }
+
+  // 1. Check plan max ZIP size using cleaned archive footprint when bloat directories were filtered
   const maxMb = options.maxZipMb || 250;
-  const fileMb = byteSize / (1024 * 1024);
-  if (byteSize > maxMb * 1024 * 1024) {
-    if (hasCacheFolders && byteSize > 40 * 1024 * 1024) {
-      checks.push({
-        id: "size-limit-cache",
-        label: "Ukuran Arsip & Kuota Paket",
-        severity: "warn",
-        message: `Ukuran mentah arsip (${fileMb.toFixed(1)} MB) melebihi batas paket (${maxMb} MB), namun sistem mendeteksi folder cache (.gradle/ atau build/) yang akan dipangkas otomatis sebelum unggah.`,
-        solution:
-          "Jika setelah pemangkasan otomatis ukuran masih melebihi batas paket, hapus folder build/ dan .gradle/ secara manual atau upgrade paket Anda.",
-      });
-    } else {
-      checks.push({
-        id: "size-limit",
-        label: "Ukuran Arsip & Kuota Paket",
-        severity: "error",
-        message: `Ukuran arsip (${fileMb.toFixed(1)} MB) melebihi batas paket Anda saat ini (${maxMb} MB).`,
-        solution: `Kompres aset media besar, pastikan folder build/ & .gradle/ tidak ikut ter-zip, atau upgrade ke paket dengan limit lebih besar.`,
-      });
-    }
+  const rawFileMb = byteSize / (1024 * 1024);
+  const effectiveBytes =
+    skippedBloatCount > 0 && keptCompressedBytes > 0
+      ? Math.min(byteSize, keptCompressedBytes + 65536)
+      : byteSize;
+  const effectiveMb = effectiveBytes / (1024 * 1024);
+
+  if (effectiveBytes > maxMb * 1024 * 1024) {
+    checks.push({
+      id: "size-limit",
+      label: "Ukuran Arsip & Kuota Paket",
+      severity: "error",
+      message: `Ukuran sumber bersih (${effectiveMb.toFixed(1)} MB) melebihi batas unggahan paket Anda saat ini (${maxMb} MB).`,
+      solution:
+        "Kompres aset media/video/font berukuran besar di dalam folder proyek atau upgrade ke paket dengan kuota lebih besar.",
+    });
   } else {
     checks.push({
       id: "size-ok",
       label: "Integritas & Ukuran Arsip",
       severity: "pass",
-      message: `${activeItems.length} berkas siap diperiksa (${fileMb.toFixed(2)} MB, bebas Zip-Slip).`,
+      message:
+        skippedBloatCount > 0 && rawFileMb > effectiveMb + 0.5
+          ? `${activeItems.length} berkas sumber bersih (~${effectiveMb.toFixed(2)} MB dari ${rawFileMb.toFixed(1)} MB mentah, bebas Zip-Slip).`
+          : `${activeItems.length} berkas siap diperiksa (${effectiveMb.toFixed(2)} MB, bebas Zip-Slip).`,
     });
   }
 
@@ -289,6 +332,9 @@ export async function analyzeAndroidProjectZip(
     const base = i.path.split("/").pop()?.toLowerCase();
     return base === "build.gradle" || base === "build.gradle.kts";
   });
+  const gradlePropsItem = activeItems.find(
+    (i) => i.path.toLowerCase() === "gradle.properties"
+  );
   const manifestItems = activeItems.filter(
     (i) => i.path.split("/").pop()?.toLowerCase() === "androidmanifest.xml"
   );
@@ -543,6 +589,50 @@ export async function analyzeAndroidProjectZip(
     });
   }
 
+  if (buildGradleItems.length === 0) {
+    checks.push({
+      id: "missing-build-gradle",
+      label: "Skrip build.gradle(.kts)",
+      severity: "error",
+      message:
+        "File `build.gradle` atau `build.gradle.kts` tidak ditemukan di dalam proyek maupun modul `:app`. Tanpa berkas ini Gradle tidak mengetahui target SDK, dependensi, atau modul APK yang harus dibangun.",
+      solution:
+        "Pastikan root proyek dan folder `app/` memiliki file `build.gradle` atau `build.gradle.kts` yang utuh sebelum diunggah.",
+    });
+  }
+
+  if (!gradlePropsItem) {
+    checks.push({
+      id: "missing-gradle-properties",
+      label: "Konfigurasi gradle.properties",
+      severity: "warn",
+      message:
+        "File `gradle.properties` tidak ditemukan di root proyek Android. Tanpa `android.useAndroidX=true` dan konfigurasi JVM heap, sebagian proyek Android modern dapat gagal saat kompilasi resource.",
+      solution:
+        "Tambahkan file `gradle.properties` di root proyek dengan isi minimal `android.useAndroidX=true` dan `org.gradle.jvmargs=-Xmx2048m`.",
+    });
+  } else {
+    const propsBody = await gradlePropsItem.entry.async("text");
+    const hasAndroidX = /android\.useAndroidX\s*=\s*true/i.test(propsBody);
+    checks.push(
+      hasAndroidX
+        ? {
+            id: "gradle-properties-ok",
+            label: "Konfigurasi gradle.properties",
+            severity: "pass",
+            message: "File gradle.properties ditemukan dengan android.useAndroidX=true.",
+          }
+        : {
+            id: "gradle-properties-androidx",
+            label: "Konfigurasi gradle.properties",
+            severity: "warn",
+            message:
+              "File gradle.properties ditemukan, namun properti `android.useAndroidX=true` belum disetel.",
+            solution: "Tambahkan `android.useAndroidX=true` di gradle.properties jika proyek menggunakan dependensi AndroidX.",
+          }
+    );
+  }
+
   // Check com.android.application plugin vs library + applicationId / namespace
   const hasAppPlugin =
     /com\.android\.application/.test(combinedGradleAndToml) ||
@@ -741,7 +831,7 @@ export async function prepareAndroidZipForUpload(
     .replace(/\\/g, "/")
     .replace(/^\/+|\/+$/g, "");
 
-  if (!cleanSub && !analysis?.strippedRootFolder) {
+  if (!cleanSub && !analysis?.strippedRootFolder && !analysis?.hasCacheFolders) {
     return file;
   }
 
@@ -749,19 +839,15 @@ export async function prepareAndroidZipForUpload(
   const rootPrefix = analysis?.strippedRootFolder ? `${analysis.strippedRootFolder}/` : "";
   const fullPrefix = `${rootPrefix}${cleanSub ? `${cleanSub}/` : ""}`;
 
-  if (!fullPrefix) {
-    return file;
-  }
-
   const outZip = new JSZip();
   let added = 0;
 
   for (const [entryName, entry] of Object.entries(loaded.files)) {
     if (entry.dir) continue;
     const normalized = entryName.replace(/\\/g, "/");
-    if (!normalized.startsWith(fullPrefix)) continue;
-    const relPath = normalized.slice(fullPrefix.length);
-    if (!relPath || isSystemJunkEntry(relPath)) continue;
+    if (fullPrefix && !normalized.startsWith(fullPrefix)) continue;
+    const relPath = fullPrefix ? normalized.slice(fullPrefix.length) : normalized;
+    if (!relPath || isSystemJunkEntry(relPath) || isBloatBuildOrDepEntry(relPath)) continue;
     const content = await entry.async("uint8array");
     outZip.file(relPath, content);
     added += 1;

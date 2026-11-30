@@ -1,17 +1,20 @@
 import crypto from "node:crypto";
 import type { Express, Request, Response } from "express";
 import {
+  DEVICE_COOKIE_NAME,
   OWNER_ADMIN_EMAIL,
   SAAS_COOKIE_NAME,
   escapeJsonForInlineScript,
   getClientIp,
   hashIpForAudit,
+  resolveOrMintDeviceId,
   resolveSaasSession,
   sealSaasSession,
   signOAuthState,
-  verifyOAuthState,
+  verifyOAuthStateDetails,
 } from "./security.ts";
 import {
+  OAuthAccountConflictError,
   getPlanById,
   getUserById,
   recordAuditLog,
@@ -257,10 +260,19 @@ export function registerAuthRoutes(app: Express) {
       return;
     }
 
+    const did = resolveOrMintDeviceId(req);
+    if (did.isNew) {
+      res.setHeader(
+        "Set-Cookie",
+        buildSessionCookie(req, DEVICE_COOKIE_NAME, did.deviceCookieToken, 31536000)
+      );
+    }
+
     const state = signOAuthState(
       "google",
       crypto.randomBytes(16).toString("hex"),
-      Date.now() + 10 * 60 * 1000
+      Date.now() + 10 * 60 * 1000,
+      "login"
     );
 
     const params = new URLSearchParams({
@@ -288,10 +300,19 @@ export function registerAuthRoutes(app: Express) {
       return;
     }
 
+    const did = resolveOrMintDeviceId(req);
+    if (did.isNew) {
+      res.setHeader(
+        "Set-Cookie",
+        buildSessionCookie(req, DEVICE_COOKIE_NAME, did.deviceCookieToken, 31536000)
+      );
+    }
+
     const state = signOAuthState(
       "google",
       crypto.randomBytes(16).toString("hex"),
-      Date.now() + 10 * 60 * 1000
+      Date.now() + 10 * 60 * 1000,
+      "login"
     );
 
     const params = new URLSearchParams({
@@ -322,7 +343,8 @@ export function registerAuthRoutes(app: Express) {
       return;
     }
 
-    if (!code || !state || !verifyOAuthState(state, "google")) {
+    const stateDetails = state ? verifyOAuthStateDetails(state, "google") : { valid: false, intent: "login" as const };
+    if (!code || !state || !stateDetails.valid) {
       sendOAuthPopupOrRedirectError(
         res,
         400,
@@ -386,20 +408,45 @@ export function registerAuthRoutes(app: Express) {
         throw new Error("Email Google belum terverifikasi atau gagal membaca profil Google.");
       }
 
+      const did = resolveOrMintDeviceId(req);
+      const ipHash = hashIpForAudit(getClientIp(req));
+      const existingSession = resolveSaasSession(req);
+
       const saasUser = await upsertOAuthUser({
         email: profile.email,
         name: profile.name || profile.email.split("@")[0],
         avatarUrl: profile.picture || null,
         provider: "google",
         providerSubject: profile.sub,
+        deviceHash: did.deviceHash,
+        ipHash,
+        isNewDevice: did.isNew,
       });
 
       if (saasUser.is_banned) {
-        throw new Error("Akun ini dinonaktifkan oleh Owner SaaS.");
+        throw new OAuthAccountConflictError("Akun ini dinonaktifkan oleh Owner SaaS.", 403);
       }
 
-      // Preserve existing GitHub repo token if user already connected GitHub in the same browser
-      const existingSession = resolveSaasSession(req);
+      if (existingSession && existingSession.userId !== saasUser.id) {
+        await recordAuditLog({
+          userId: existingSession.userId,
+          actorEmail: existingSession.email,
+          action: "auth.conflict.active_session",
+          ipHash,
+          userAgent: req.headers["user-agent"],
+          severity: "warn",
+          metadata: { attemptedProvider: "google", attemptedEmail: saasUser.email },
+        });
+        sendOAuthPopupOrRedirectError(
+          res,
+          409,
+          "google",
+          `Anda saat ini masih masuk sebagai ${existingSession.email}. Silakan klik Keluar (Logout) terlebih dahulu sebelum beralih ke akun ${saasUser.email}.`
+        );
+        return;
+      }
+
+      // Preserve existing GitHub repo token if same user already connected GitHub in this browser
       const sessionToken = sealSaasSession({
         userId: saasUser.id,
         email: saasUser.email,
@@ -416,13 +463,16 @@ export function registerAuthRoutes(app: Express) {
         userId: saasUser.id,
         actorEmail: saasUser.email,
         action: "auth.login.google",
-        ipHash: hashIpForAudit(getClientIp(req)),
+        ipHash,
         userAgent: req.headers["user-agent"],
         severity: saasUser.role === "owner" ? "warn" : "info",
         metadata: { role: saasUser.role },
       });
 
-      res.setHeader("Set-Cookie", buildSessionCookie(req, SAAS_COOKIE_NAME, sessionToken));
+      res.setHeader("Set-Cookie", [
+        buildSessionCookie(req, SAAS_COOKIE_NAME, sessionToken),
+        buildSessionCookie(req, DEVICE_COOKIE_NAME, did.deviceCookieToken, 31536000),
+      ]);
 
       const postData = escapeJsonForInlineScript({
         type: "SAAS_OAUTH_SUCCESS",
@@ -467,8 +517,9 @@ export function registerAuthRoutes(app: Express) {
         </html>
       `);
     } catch (err) {
+      const status = err instanceof OAuthAccountConflictError ? err.statusCode : 500;
       const msg = err instanceof Error ? err.message : "Gagal masuk menggunakan Google.";
-      sendOAuthPopupOrRedirectError(res, 500, "google", msg);
+      sendOAuthPopupOrRedirectError(res, status, "google", msg);
     }
   };
 

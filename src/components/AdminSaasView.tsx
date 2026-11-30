@@ -8,6 +8,7 @@ import {
   Users,
 } from "lucide-react";
 import type { AdminOverviewResponse, PlanId } from "../types/saas";
+import { ModernSelect } from "./ModernSelect";
 
 interface AdminSaasViewProps {
   authHeaders: () => Record<string, string>;
@@ -225,17 +226,20 @@ export const AdminSaasView: React.FC<AdminSaasViewProps> = ({ authHeaders }) => 
                     {u.monthly_builds_used}/{u.monthly_build_limit}
                   </td>
                   <td className="py-2.5 pr-3">
-                    <select
-                      aria-label={`Ubah paket ${u.email}`}
-                      value={u.plan_id}
-                      disabled={busyId === u.id}
-                      onChange={(e) => handlePlanChange(u.id, e.target.value as PlanId)}
-                      className="rounded-lg border border-[#e2e4ea] bg-white px-2 py-1 text-xs font-medium text-[#111216]"
-                    >
-                      <option value="starter">Starter</option>
-                      <option value="pro">Pro</option>
-                      <option value="enterprise">Enterprise</option>
-                    </select>
+                    <div className="w-32">
+                      <ModernSelect<PlanId>
+                        ariaLabel={`Ubah paket ${u.email}`}
+                        size="sm"
+                        value={u.plan_id}
+                        disabled={busyId === u.id}
+                        onChange={(val) => handlePlanChange(u.id, val)}
+                        options={[
+                          { value: "starter", label: "Starter" },
+                          { value: "pro", label: "Pro" },
+                          { value: "enterprise", label: "Enterprise" },
+                        ]}
+                      />
+                    </div>
                   </td>
                   <td className="py-2.5 text-right">
                     {u.role === "owner" ? (

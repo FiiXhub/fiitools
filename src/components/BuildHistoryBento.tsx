@@ -15,6 +15,7 @@ import {
   XCircle,
 } from "lucide-react";
 import type { BuildRecord, BuildStatus } from "../types/build";
+import { ModernSelect } from "./ModernSelect";
 
 interface BuildHistoryBentoProps {
   builds: BuildRecord[];
@@ -203,21 +204,22 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <label htmlFor="build-status-filter" className="sr-only">
-            Filter berdasarkan status build
-          </label>
-          <select
-            id="build-status-filter"
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as "all" | BuildStatus)}
-            className="rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] px-3 py-2 text-xs font-semibold text-[#111216] focus:border-[#b91c1c] focus:bg-white focus:outline-none"
-          >
-            <option value="all">Semua Status</option>
-            <option value="queued">Queued</option>
-            <option value="building">Building</option>
-            <option value="success">Success</option>
-            <option value="failed">Failed</option>
-          </select>
+          <div className="w-40">
+            <ModernSelect<"all" | BuildStatus>
+              id="build-status-filter"
+              ariaLabel="Filter berdasarkan status build"
+              value={statusFilter}
+              onChange={(val) => setStatusFilter(val)}
+              align="right"
+              options={[
+                { value: "all", label: "Semua Status" },
+                { value: "queued", label: "Queued", description: "Menunggu antrean" },
+                { value: "building", label: "Building", description: "Sedang dikompilasi" },
+                { value: "success", label: "Success", description: "APK siap diunduh" },
+                { value: "failed", label: "Failed", description: "Gagal kompilasi" },
+              ]}
+            />
+          </div>
 
           {hasActiveFilter && (
             <button

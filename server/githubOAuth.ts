@@ -1,23 +1,31 @@
 import crypto from "node:crypto";
 import type { Express, Request, Response } from "express";
+import JSZip from "jszip";
 import {
+  DEVICE_COOKIE_NAME,
   SAAS_COOKIE_NAME,
   escapeJsonForInlineScript,
   getClientIp,
   hashIpForAudit,
   parseCookieMap,
+  resolveOrMintDeviceId,
   resolveSaasSession,
   sealSaasSession,
   signOAuthState,
   unsealSaasSession,
-  verifyOAuthState,
+  verifyOAuthStateDetails,
 } from "./security.ts";
 import {
   buildPublicUserView,
   buildSessionCookie,
   getGitHubOAuthConfig,
 } from "./authRoutes.ts";
-import { recordAuditLog, upsertOAuthUser } from "./saasStore.ts";
+import {
+  OAuthAccountConflictError,
+  getUserById,
+  recordAuditLog,
+  upsertOAuthUser,
+} from "./saasStore.ts";
 
 export interface GitHubUserSummary {
   login: string;
@@ -168,10 +176,20 @@ export function registerGitHubRoutes(app: Express) {
       return;
     }
 
+    const did = resolveOrMintDeviceId(req);
+    if (did.isNew) {
+      res.setHeader(
+        "Set-Cookie",
+        buildSessionCookie(req, DEVICE_COOKIE_NAME, did.deviceCookieToken, 31536000)
+      );
+    }
+
+    const intent = req.query.intent === "connect_github" ? "connect_github" : "login";
     const state = signOAuthState(
       "github",
       crypto.randomBytes(16).toString("hex"),
-      Date.now() + 10 * 60 * 1000
+      Date.now() + 10 * 60 * 1000,
+      intent
     );
 
     const params = new URLSearchParams({
@@ -196,10 +214,20 @@ export function registerGitHubRoutes(app: Express) {
       return;
     }
 
+    const did = resolveOrMintDeviceId(req);
+    if (did.isNew) {
+      res.setHeader(
+        "Set-Cookie",
+        buildSessionCookie(req, DEVICE_COOKIE_NAME, did.deviceCookieToken, 31536000)
+      );
+    }
+
+    const intent = req.query.intent === "connect_github" ? "connect_github" : "login";
     const state = signOAuthState(
       "github",
       crypto.randomBytes(16).toString("hex"),
-      Date.now() + 10 * 60 * 1000
+      Date.now() + 10 * 60 * 1000,
+      intent
     );
 
     const params = new URLSearchParams({
@@ -227,7 +255,10 @@ export function registerGitHubRoutes(app: Express) {
       return;
     }
 
-    if (!code || !state || !verifyOAuthState(state, "github")) {
+    const stateCheck = state
+      ? verifyOAuthStateDetails(state, "github")
+      : { valid: false, intent: "login" as const };
+    if (!code || !state || !stateCheck.valid) {
       sendGitHubErrorResponse(
         res,
         400,
@@ -323,17 +354,51 @@ export function registerGitHubRoutes(app: Express) {
         verifiedEmail ||
         `${userData.login.toLowerCase()}@users.noreply.github.com`;
 
-      const saasUser = await upsertOAuthUser({
-        email: resolvedEmail,
-        name: userData.name || userData.login,
-        avatarUrl: userData.avatar_url || null,
-        provider: "github",
-        providerSubject: String(userData.id),
-        githubLogin: userData.login,
-      });
+      const did = resolveOrMintDeviceId(req);
+      const ipHash = hashIpForAudit(getClientIp(req));
+      const existingSession = resolveSaasSession(req);
 
-      if (saasUser.is_banned) {
-        throw new Error("Akun ini dinonaktifkan oleh Owner SaaS.");
+      let saasUser = null;
+      if (stateCheck.intent === "connect_github" && existingSession) {
+        const activeUser = await getUserById(existingSession.userId);
+        if (!activeUser || activeUser.is_banned) {
+          throw new OAuthAccountConflictError("Sesi akun aktif tidak valid atau dinonaktifkan.", 403);
+        }
+        saasUser = activeUser;
+      } else {
+        saasUser = await upsertOAuthUser({
+          email: resolvedEmail,
+          name: userData.name || userData.login,
+          avatarUrl: userData.avatar_url || null,
+          provider: "github",
+          providerSubject: String(userData.id),
+          githubLogin: userData.login,
+          deviceHash: did.deviceHash,
+          ipHash,
+          isNewDevice: did.isNew,
+        });
+
+        if (saasUser.is_banned) {
+          throw new OAuthAccountConflictError("Akun ini dinonaktifkan oleh Owner SaaS.", 403);
+        }
+
+        if (existingSession && existingSession.userId !== saasUser.id) {
+          await recordAuditLog({
+            userId: existingSession.userId,
+            actorEmail: existingSession.email,
+            action: "auth.conflict.active_session",
+            ipHash,
+            userAgent: req.headers["user-agent"],
+            severity: "warn",
+            metadata: { attemptedProvider: "github", attemptedGithubLogin: userData.login },
+          });
+          sendGitHubErrorResponse(
+            res,
+            409,
+            `Anda saat ini masih masuk sebagai ${existingSession.email}. Silakan klik Keluar (Logout) terlebih dahulu sebelum masuk menggunakan akun GitHub (@${userData.login}).`
+          );
+          return;
+        }
       }
 
       const githubSummary: GitHubUserSummary = {
@@ -348,7 +413,7 @@ export function registerGitHubRoutes(app: Express) {
         email: saasUser.email,
         name: saasUser.name,
         avatarUrl: saasUser.avatar_url,
-        provider: "github",
+        provider: stateCheck.intent === "connect_github" ? saasUser.primary_provider : "github",
         role: saasUser.role,
         githubAccessToken: tokenJson.access_token,
         githubLogin: userData.login,
@@ -358,8 +423,11 @@ export function registerGitHubRoutes(app: Express) {
       await recordAuditLog({
         userId: saasUser.id,
         actorEmail: saasUser.email,
-        action: "auth.login.github",
-        ipHash: hashIpForAudit(getClientIp(req)),
+        action:
+          stateCheck.intent === "connect_github"
+            ? "github.connect"
+            : "auth.login.github",
+        ipHash,
         userAgent: req.headers["user-agent"],
         severity: saasUser.role === "owner" ? "warn" : "info",
         metadata: { githubLogin: userData.login, role: saasUser.role },
@@ -368,11 +436,13 @@ export function registerGitHubRoutes(app: Express) {
       res.setHeader("Set-Cookie", [
         buildSessionCookie(req, SAAS_COOKIE_NAME, sealedToken),
         buildSessionCookie(req, "fiitools_gh_session", sealedToken),
+        buildSessionCookie(req, DEVICE_COOKIE_NAME, did.deviceCookieToken, 31536000),
       ]);
 
       const postData = escapeJsonForInlineScript({
         type: "GITHUB_OAUTH_SUCCESS",
         provider: "github",
+        intent: stateCheck.intent,
         sessionToken: sealedToken,
         user: githubSummary,
         saasUser: buildPublicUserView(saasUser, true),
@@ -414,8 +484,9 @@ export function registerGitHubRoutes(app: Express) {
         </html>
       `);
     } catch (err) {
+      const status = err instanceof OAuthAccountConflictError ? err.statusCode : 500;
       const msg = err instanceof Error ? err.message : "Gagal menghubungkan akun GitHub.";
-      sendGitHubErrorResponse(res, 500, msg);
+      sendGitHubErrorResponse(res, status, msg);
     }
   };
 
@@ -678,11 +749,16 @@ export function registerGitHubRoutes(app: Express) {
     }
   });
 
-  // 8. Download repository zipball cleanly via server proxy
+  // 8. Download repository zipball cleanly via server proxy & strip bloat directories (node_modules, .git, caches)
   app.post("/api/github/fetch-zip", async (req: Request, res: Response) => {
     const owner = typeof req.body?.owner === "string" ? req.body.owner.trim() : "";
     const repo = typeof req.body?.repo === "string" ? req.body.repo.trim() : "";
     const branch = typeof req.body?.branch === "string" ? req.body.branch.trim() : "main";
+    const rawSubfolder = typeof req.body?.subfolder === "string" ? req.body.subfolder : "";
+    const cleanSubfolder = rawSubfolder
+      .trim()
+      .replace(/\\/g, "/")
+      .replace(/^\/+|\/+$/g, "");
 
     if (!validateRepoParams(owner, repo)) {
       res.status(400).json({ error: "Nama owner atau repository GitHub tidak valid." });
@@ -690,6 +766,10 @@ export function registerGitHubRoutes(app: Express) {
     }
     if (!validateBranchParam(branch)) {
       res.status(400).json({ error: "Nama branch GitHub tidak valid." });
+      return;
+    }
+    if (cleanSubfolder.includes("..")) {
+      res.status(400).json({ error: "Path subfolder tidak valid." });
       return;
     }
 
@@ -708,20 +788,95 @@ export function registerGitHubRoutes(app: Express) {
       }
 
       const arrayBuf = await archiveRes.arrayBuffer();
-      const buffer = Buffer.from(arrayBuf);
-      if (buffer.length > 180 * 1024 * 1024) {
+      const rawBuffer = Buffer.from(arrayBuf);
+      if (rawBuffer.length > 220 * 1024 * 1024) {
         res.status(413).json({
-          error: "Ukuran repository melebihi batas maksimal 180 MB.",
+          error: "Ukuran repository melebihi batas maksimal 220 MB.",
         });
         return;
+      }
+
+      let finalBuffer = rawBuffer;
+      let prunedCount = 0;
+
+      try {
+        const loaded = await JSZip.loadAsync(rawBuffer);
+        const allFiles = Object.values(loaded.files).filter((f) => !f.dir);
+        const firstSegs = new Set<string>();
+        let allHaveRoot = allFiles.length > 0;
+        for (const f of allFiles) {
+          const norm = f.name.replace(/\\/g, "/");
+          const idx = norm.indexOf("/");
+          if (idx <= 0) {
+            allHaveRoot = false;
+            break;
+          }
+          firstSegs.add(norm.slice(0, idx));
+        }
+        const rootStrip = allHaveRoot && firstSegs.size === 1 ? `${Array.from(firstSegs)[0]}/` : "";
+        const subPrefix = cleanSubfolder ? `${cleanSubfolder}/` : "";
+
+        const BLOAT_DIRS = new Set([
+          "node_modules",
+          ".git",
+          ".gradle",
+          ".cxx",
+          ".next",
+          ".nuxt",
+          ".svelte-kit",
+          ".cache",
+          "coverage",
+          "__macosx",
+        ]);
+        const JUNK_FILES = new Set([".ds_store", "thumbs.db", "desktop.ini"]);
+
+        const outZip = new JSZip();
+        let keptCount = 0;
+
+        for (const entry of allFiles) {
+          const norm = entry.name.replace(/\\/g, "/");
+          if (norm.startsWith("/") || norm.includes("..")) continue;
+
+          let rel = rootStrip && norm.startsWith(rootStrip) ? norm.slice(rootStrip.length) : norm;
+          if (subPrefix) {
+            if (!rel.startsWith(subPrefix)) continue;
+            rel = rel.slice(subPrefix.length);
+          }
+          if (!rel) continue;
+
+          const parts = rel.split("/").filter(Boolean);
+          const hasBloatDir = parts.some((seg) => BLOAT_DIRS.has(seg.toLowerCase()));
+          const lastSeg = parts[parts.length - 1]?.toLowerCase() || "";
+          if (hasBloatDir || JUNK_FILES.has(lastSeg)) {
+            prunedCount += 1;
+            continue;
+          }
+
+          const content = await entry.async("nodebuffer");
+          outZip.file(rel, content);
+          keptCount += 1;
+        }
+
+        if (keptCount > 0) {
+          const generated = await outZip.generateAsync({
+            type: "nodebuffer",
+            compression: "DEFLATE",
+            compressionOptions: { level: 6 },
+          });
+          finalBuffer = Buffer.from(generated);
+        }
+      } catch {
+        // Fallback to raw zipball buffer if repack encounters an unsupported archive quirk
+        finalBuffer = rawBuffer;
       }
 
       const safeFileBranch = branch.replace(/[^a-zA-Z0-9._-]/g, "-");
       res
         .status(200)
         .setHeader("Content-Type", "application/zip")
+        .setHeader("X-FiiTools-Pruned-Files", String(prunedCount))
         .setHeader("Content-Disposition", `attachment; filename="${repo}-${safeFileBranch}.zip"`)
-        .send(buffer);
+        .send(finalBuffer);
     } catch (err) {
       res.status(502).json({
         error: err instanceof Error ? err.message : "Gagal mengunduh repository dari GitHub.",

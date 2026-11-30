@@ -21,6 +21,7 @@ import {
   type AndroidProjectAnalysis,
 } from "../lib/projectValidator";
 import { PreBuildValidationCard } from "./PreBuildValidationCard";
+import { ModernSelect } from "./ModernSelect";
 
 const MAX_BYTES = 250 * 1024 * 1024;
 
@@ -63,13 +64,29 @@ interface BuildUploadBentoProps {
   authHeaders?: () => Record<string, string>;
 }
 
-function parseGitHubRepoUrl(input: string): { owner: string; repo: string } | null {
-  const trimmed = input.trim().replace(/\.git$/i, "");
-  const m = trimmed.match(
-    /^(?:https?:\/\/github\.com\/)?([a-zA-Z0-9-]{1,39})\/([a-zA-Z0-9._-]{1,100})(?:\/.*)?$/
-  );
-  if (!m) return null;
-  return { owner: m[1], repo: m[2] };
+function parseGitHubRepoUrl(
+  input: string
+): { owner: string; repo: string; branch?: string; subfolder?: string } | null {
+  const cleaned = input.trim().replace(/^https?:\/\/(www\.)?github\.com\//i, "").replace(/^github\.com\//i, "").replace(/\/+$/, "");
+  if (!cleaned) return null;
+  const parts = cleaned.split("/").filter(Boolean);
+  if (parts.length < 2) return null;
+  const owner = parts[0];
+  const repo = parts[1].replace(/\.git$/i, "");
+  if (!/^[a-zA-Z0-9-]{1,39}$/.test(owner) || !/^[a-zA-Z0-9._-]{1,100}$/.test(repo)) {
+    return null;
+  }
+  if (parts[2] === "tree" && parts[3]) {
+    const branch = parts[3];
+    const subfolder = parts.slice(4).join("/");
+    return {
+      owner,
+      repo,
+      branch,
+      subfolder: subfolder || undefined,
+    };
+  }
+  return { owner, repo };
 }
 
 function sanitizeAutoProjectName(raw: string): string {
@@ -120,6 +137,7 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
   const [ghPublicUrlInput, setGhPublicUrlInput] = useState("");
   const [ghPublicBranch, setGhPublicBranch] = useState("main");
   const [ghPublicFolders, setGhPublicFolders] = useState<GitHubFolderOption[]>([]);
+  const [ghPublicUrlError, setGhPublicUrlError] = useState<string | null>(null);
   const [ghFetchingArchive, setGhFetchingArchive] = useState(false);
   const [ghOAuthNotice, setGhOAuthNotice] = useState<{
     configured: boolean;
@@ -213,7 +231,7 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
       })
       .catch(() => {});
 
-    fetch("/api/auth/github/url")
+    fetch("/api/auth/github/url?intent=connect_github", { headers: hdrs })
       .then((r) => r.json())
       .then((data: { configured?: boolean; callbackUrl?: string }) => {
         if (typeof data.callbackUrl === "string") {
@@ -278,8 +296,12 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
 
   const handleConnectGitHub = async () => {
     setErrorMsg(null);
+    setGhPublicUrlError(null);
     try {
-      const res = await fetch("/api/auth/github/url");
+      const hdrs = authHeaders ? authHeaders() : {};
+      const res = await fetch("/api/auth/github/url?intent=connect_github", {
+        headers: hdrs,
+      });
       const data = (await res.json()) as {
         configured?: boolean;
         url?: string | null;
@@ -581,6 +603,7 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
           onClick={() => {
             setSourceMode("zip");
             setErrorMsg(null);
+            setGhPublicUrlError(null);
           }}
           className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold whitespace-nowrap transition-colors ${
             sourceMode === "zip"
@@ -597,6 +620,7 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
           onClick={() => {
             setSourceMode("github");
             setErrorMsg(null);
+            setGhPublicUrlError(null);
           }}
           className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold whitespace-nowrap transition-colors ${
             sourceMode === "github"
@@ -817,11 +841,15 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
                           <GitBranch className="h-3 w-3 text-[#b91c1c]" />
                           <span>Branch</span>
                         </label>
-                        <select
+                        <ModernSelect
                           id="direct-gh-branch"
+                          ariaLabel="Branch GitHub"
+                          mono
+                          size="sm"
+                          className="mt-1"
                           value={ghBranch}
-                          onChange={(e) => {
-                            const nextBr = e.target.value;
+                          options={ghBranches.map((br) => ({ value: br, label: br }))}
+                          onChange={(nextBr) => {
                             setGhBranch(nextBr);
                             void loadGitHubFolders(
                               ghSelectedRepo.owner,
@@ -830,14 +858,7 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
                               false
                             );
                           }}
-                          className="font-mono-tabular mt-1 w-full rounded-lg border border-[#e2e4ea] bg-[#f8f9fb] px-2.5 py-1.5 text-xs text-[#111216]"
-                        >
-                          {ghBranches.map((br) => (
-                            <option key={br} value={br}>
-                              {br}
-                            </option>
-                          ))}
-                        </select>
+                        />
                       </div>
 
                       <div>
@@ -848,13 +869,14 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
                           <FolderOpen className="h-3 w-3 text-[#b91c1c]" />
                           <span>Folder Android {ghLoadingFolders ? "(memindai...)" : ""}</span>
                         </label>
-                        <select
+                        <ModernSelect
                           id="direct-gh-folder"
+                          ariaLabel="Folder Android"
+                          mono
+                          size="sm"
+                          className="mt-1"
                           value={ghTargetSubfolder}
-                          onChange={(e) => setGhTargetSubfolder(e.target.value)}
-                          className="font-mono-tabular mt-1 w-full rounded-lg border border-[#e2e4ea] bg-[#f8f9fb] px-2.5 py-1.5 text-xs text-[#111216]"
-                        >
-                          {ghFolders.map((folder) => {
+                          options={ghFolders.map((folder) => {
                             const hints = [
                               folder.hasGradle ? "Gradle" : "",
                               folder.hasManifest ? "Manifest" : "",
@@ -863,13 +885,14 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
                               .filter(Boolean)
                               .join(" · ");
                             const label = folder.path === "" ? "/ (Root Repo)" : `/${folder.path}`;
-                            return (
-                              <option key={folder.path || "__root__"} value={folder.path}>
-                                {hints ? `${label} (${hints})` : label}
-                              </option>
-                            );
+                            return {
+                              value: folder.path,
+                              label,
+                              hint: hints || undefined,
+                            };
                           })}
-                        </select>
+                          onChange={setGhTargetSubfolder}
+                        />
                       </div>
                     </div>
 
@@ -912,7 +935,10 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
                 <input
                   type="text"
                   value={ghPublicUrlInput}
-                  onChange={(e) => setGhPublicUrlInput(e.target.value)}
+                  onChange={(e) => {
+                    setGhPublicUrlInput(e.target.value);
+                    if (ghPublicUrlError) setGhPublicUrlError(null);
+                  }}
                   placeholder="https://github.com/user/repo-android"
                   className="font-mono-tabular min-w-[160px] flex-1 rounded-xl border border-[#e2e4ea] bg-white px-2.5 py-1.5 text-xs text-[#111216] focus:border-[#b91c1c] focus:outline-none"
                 />
@@ -932,16 +958,15 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
                   onClick={() => {
                     const parsed = parseGitHubRepoUrl(ghPublicUrlInput);
                     if (!parsed) {
-                      setErrorMsg("URL repository tidak valid. Contoh: https://github.com/user/repo");
+                      setGhPublicUrlError("URL repository tidak valid. Contoh: https://github.com/user/repo");
                       return;
                     }
+                    setGhPublicUrlError(null);
                     setErrorMsg(null);
-                    void loadGitHubFolders(
-                      parsed.owner,
-                      parsed.repo,
-                      ghPublicBranch.trim() || "main",
-                      true
-                    );
+                    const targetBr = parsed.branch || ghPublicBranch.trim() || "main";
+                    if (parsed.branch) setGhPublicBranch(parsed.branch);
+                    if (parsed.subfolder) setGhTargetSubfolder(parsed.subfolder);
+                    void loadGitHubFolders(parsed.owner, parsed.repo, targetBr, true);
                   }}
                   className="bento-btn-secondary inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold"
                 >
@@ -954,14 +979,19 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
                   onClick={() => {
                     const parsed = parseGitHubRepoUrl(ghPublicUrlInput);
                     if (!parsed) {
-                      setErrorMsg("URL repository tidak valid. Contoh: https://github.com/user/repo");
+                      setGhPublicUrlError("URL repository tidak valid. Contoh: https://github.com/user/repo");
                       return;
                     }
+                    setGhPublicUrlError(null);
+                    const targetBr = parsed.branch || ghPublicBranch.trim() || "main";
+                    const targetFolder = parsed.subfolder ?? ghTargetSubfolder;
+                    if (parsed.branch) setGhPublicBranch(parsed.branch);
+                    if (parsed.subfolder) setGhTargetSubfolder(parsed.subfolder);
                     void fetchAndValidateGitHubRepo(
                       parsed.owner,
                       parsed.repo,
-                      ghPublicBranch.trim() || "main",
-                      ghTargetSubfolder,
+                      targetBr,
+                      targetFolder,
                       true
                     );
                   }}
@@ -976,6 +1006,12 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
                 </button>
               </div>
 
+              {ghPublicUrlError && (
+                <p role="alert" className="text-[11px] font-medium text-[#dc2626]">
+                  {ghPublicUrlError}
+                </p>
+              )}
+
               {ghPublicFolders.length > 0 && (
                 <div>
                   <label
@@ -984,13 +1020,15 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
                   >
                     Subfolder Android di Repo Publik
                   </label>
-                  <select
+                  <ModernSelect
                     id="direct-gh-pub-folder"
+                    ariaLabel="Subfolder Android di Repo Publik"
+                    mono
+                    size="sm"
+                    className="mt-1"
+                    triggerClassName="bg-white"
                     value={ghTargetSubfolder}
-                    onChange={(e) => setGhTargetSubfolder(e.target.value)}
-                    className="font-mono-tabular mt-1 w-full rounded-xl border border-[#e2e4ea] bg-white px-2.5 py-1.5 text-xs text-[#111216]"
-                  >
-                    {ghPublicFolders.map((folder) => {
+                    options={ghPublicFolders.map((folder) => {
                       const hints = [
                         folder.hasGradle ? "Gradle" : "",
                         folder.hasManifest ? "Manifest" : "",
@@ -999,13 +1037,14 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
                         .filter(Boolean)
                         .join(" · ");
                       const label = folder.path === "" ? "/ (Root Repo)" : `/${folder.path}`;
-                      return (
-                        <option key={folder.path || "__pub_root__"} value={folder.path}>
-                          {hints ? `${label} (${hints})` : label}
-                        </option>
-                      );
+                      return {
+                        value: folder.path,
+                        label,
+                        hint: hints || undefined,
+                      };
                     })}
-                  </select>
+                    onChange={setGhTargetSubfolder}
+                  />
                 </div>
               )}
             </div>
