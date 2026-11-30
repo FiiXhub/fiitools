@@ -1,5 +1,11 @@
 export type BuildStatus = "queued" | "building" | "success" | "failed";
 export type BuildType = "debug" | "release";
+export type BuildSourceType =
+  | "gradle_zip"
+  | "web_url"
+  | "web_github"
+  | "web_html"
+  | "web_zip";
 
 export interface BuildRecord {
   id: string;
@@ -16,6 +22,29 @@ export interface BuildRecord {
   error_log: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export function isWebToApkBuild(
+  build: Pick<BuildRecord, "source_type" | "input_file_path">
+): boolean {
+  const st = (build.source_type || "").trim().toLowerCase();
+  if (
+    st === "web_url" ||
+    st === "web_github" ||
+    st === "web_html" ||
+    st === "web_zip" ||
+    st === "url" ||
+    st === "github" ||
+    st === "html" ||
+    st === "zip"
+  ) {
+    return true;
+  }
+  const inputPath = (build.input_file_path || "").toLowerCase();
+  if (inputPath.includes("-android-webview.zip") || inputPath.includes("-android-webview.")) {
+    return true;
+  }
+  return false;
 }
 
 export interface ConfigStatus {

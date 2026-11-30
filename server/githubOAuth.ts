@@ -586,9 +586,28 @@ export function registerGitHubRoutes(app: Express) {
 
       const folderMeta = new Map<
         string,
-        { path: string; hasIndexHtml: boolean; hasPackageJson: boolean }
+        {
+          path: string;
+          hasIndexHtml: boolean;
+          hasPackageJson: boolean;
+          hasGradle: boolean;
+          hasManifest: boolean;
+        }
       >();
-      folderMeta.set("", { path: "", hasIndexHtml: false, hasPackageJson: false });
+      const ensureMeta = (dir: string) => {
+        const existing = folderMeta.get(dir);
+        if (existing) return existing;
+        const created = {
+          path: dir,
+          hasIndexHtml: false,
+          hasPackageJson: false,
+          hasGradle: false,
+          hasManifest: false,
+        };
+        folderMeta.set(dir, created);
+        return created;
+      };
+      ensureMeta("");
 
       for (const item of items) {
         if (!item.path || item.path.includes("node_modules/") || item.path.startsWith(".git/")) {
@@ -596,34 +615,54 @@ export function registerGitHubRoutes(app: Express) {
         }
         if (item.type === "tree") {
           const depth = item.path.split("/").length;
-          if (depth <= 3 && !folderMeta.has(item.path)) {
-            folderMeta.set(item.path, {
-              path: item.path,
-              hasIndexHtml: false,
-              hasPackageJson: false,
-            });
+          if (depth <= 3) {
+            ensureMeta(item.path);
           }
         } else if (item.type === "blob") {
           const slashIdx = item.path.lastIndexOf("/");
           const dir = slashIdx === -1 ? "" : item.path.slice(0, slashIdx);
           const base = slashIdx === -1 ? item.path : item.path.slice(slashIdx + 1);
-          if (base === "index.html" || base === "package.json") {
-            const existing = folderMeta.get(dir) || {
-              path: dir,
-              hasIndexHtml: false,
-              hasPackageJson: false,
-            };
-            if (base === "index.html") existing.hasIndexHtml = true;
-            if (base === "package.json") existing.hasPackageJson = true;
-            folderMeta.set(dir, existing);
+          const lowerBase = base.toLowerCase();
+
+          if (lowerBase === "index.html" || lowerBase === "package.json") {
+            const meta = ensureMeta(dir);
+            if (lowerBase === "index.html") meta.hasIndexHtml = true;
+            if (lowerBase === "package.json") meta.hasPackageJson = true;
+          } else if (
+            lowerBase === "gradlew" ||
+            lowerBase === "build.gradle" ||
+            lowerBase === "build.gradle.kts" ||
+            lowerBase === "settings.gradle" ||
+            lowerBase === "settings.gradle.kts"
+          ) {
+            const meta = ensureMeta(dir);
+            meta.hasGradle = true;
+            if (dir.endsWith("/app")) {
+              ensureMeta(dir.slice(0, -4)).hasGradle = true;
+            }
+          } else if (lowerBase === "androidmanifest.xml") {
+            const rootOrParent = item.path.includes("/app/src/")
+              ? item.path.split("/app/src/")[0]
+              : item.path.includes("/src/")
+              ? item.path.split("/src/")[0]
+              : dir;
+            ensureMeta(rootOrParent).hasManifest = true;
           }
         }
       }
 
       const folders = Array.from(folderMeta.values())
         .sort((a, b) => {
-          const scoreA = (a.hasIndexHtml ? 2 : 0) + (a.hasPackageJson ? 1 : 0);
-          const scoreB = (b.hasIndexHtml ? 2 : 0) + (b.hasPackageJson ? 1 : 0);
+          const scoreA =
+            (a.hasGradle ? 4 : 0) +
+            (a.hasManifest ? 3 : 0) +
+            (a.hasIndexHtml ? 2 : 0) +
+            (a.hasPackageJson ? 1 : 0);
+          const scoreB =
+            (b.hasGradle ? 4 : 0) +
+            (b.hasManifest ? 3 : 0) +
+            (b.hasIndexHtml ? 2 : 0) +
+            (b.hasPackageJson ? 1 : 0);
           if (a.path === "") return -1;
           if (b.path === "") return 1;
           if (scoreB !== scoreA) return scoreB - scoreA;

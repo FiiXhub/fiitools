@@ -14,7 +14,12 @@ import { WebToApkView } from "./components/WebToApkView";
 import { AuthModal } from "./components/AuthModal";
 import { SaasBillingView } from "./components/SaasBillingView";
 import { AdminSaasView } from "./components/AdminSaasView";
-import type { BuildRecord, BuildStatus, ConfigStatus } from "./types/build";
+import {
+  isWebToApkBuild,
+  type BuildRecord,
+  type BuildStatus,
+  type ConfigStatus,
+} from "./types/build";
 import type { AuthProvidersStatus, SaasUser } from "./types/saas";
 import { getAllowedOAuthOrigin } from "./lib/oauthClient";
 
@@ -105,7 +110,7 @@ export default function App() {
       notification.onclick = () => {
         window.focus();
         setSelectedId(build.id);
-        setActiveView("console");
+        setActiveView(isWebToApkBuild(build) ? "web2apk" : "console");
         notification.close();
       };
     },
@@ -536,21 +541,41 @@ export default function App() {
 
   const handleWebBuildCreated = (build: BuildRecord) => {
     handleBuildCreated(build);
-    setActiveView("console");
   };
 
-  const selectedBuild = useMemo(
-    () => builds.find((b) => b.id === selectedId) || builds[0] || null,
-    [builds, selectedId]
+  const directApkBuilds = useMemo(
+    () => builds.filter((b) => !isWebToApkBuild(b)),
+    [builds]
   );
 
-  const metrics = useMemo(() => {
-    const total = builds.length;
-    const successCount = builds.filter((b) => b.status === "success").length;
-    const activeCount = builds.filter(
+  const web2ApkBuilds = useMemo(
+    () => builds.filter((b) => isWebToApkBuild(b)),
+    [builds]
+  );
+
+  const selectedDirectBuild = useMemo(
+    () =>
+      directApkBuilds.find((b) => b.id === selectedId) ||
+      directApkBuilds[0] ||
+      null,
+    [directApkBuilds, selectedId]
+  );
+
+  const selectedWebBuild = useMemo(
+    () =>
+      web2ApkBuilds.find((b) => b.id === selectedId) ||
+      web2ApkBuilds[0] ||
+      null,
+    [web2ApkBuilds, selectedId]
+  );
+
+  const directMetrics = useMemo(() => {
+    const total = directApkBuilds.length;
+    const successCount = directApkBuilds.filter((b) => b.status === "success").length;
+    const activeCount = directApkBuilds.filter(
       (b) => b.status === "queued" || b.status === "building"
     ).length;
-    const completed = builds.filter(
+    const completed = directApkBuilds.filter(
       (b) => b.status === "success" || b.status === "failed"
     );
     const successRate =
@@ -565,7 +590,7 @@ export default function App() {
         : 0;
 
     return { total, successCount, activeCount, successRate, avgSec };
-  }, [builds]);
+  }, [directApkBuilds]);
 
   return (
     <div className={`min-h-screen px-3.5 py-4 sm:px-6 lg:px-8 ${currentUser ? "pb-24 md:pb-6" : ""}`}>
@@ -630,8 +655,8 @@ export default function App() {
                         Build File .APK Langsung
                       </h2>
                       <p className="mt-1 text-xs leading-relaxed text-[#5a606e]">
-                        Upload arsip proyek Android (.zip Gradle / Kotlin / Flutter) untuk langsung
-                        dikompilasi menjadi aplikasi .apk siap pasang.
+                        Upload arsip proyek Android (.zip Gradle / Kotlin) atau ambil dari GitHub
+                        untuk dikompilasi langsung menjadi aplikasi .apk.
                       </p>
                     </div>
                   </div>
@@ -771,42 +796,44 @@ export default function App() {
                   className="bento-card grid grid-cols-2 lg:col-span-4"
                 >
                   <div className="border-b border-r border-[#e2e4ea] p-5">
-                    <span className="text-xs font-medium text-[#5a606e]">Total Build</span>
+                    <span className="text-xs font-medium text-[#5a606e]">Build Langsung .APK</span>
                     <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#111216]">
-                      {metrics.total}
+                      {directMetrics.total}
                     </p>
                   </div>
                   <div className="border-b border-[#e2e4ea] p-5">
                     <span className="text-xs font-medium text-[#5a606e]">Rasio Sukses</span>
                     <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#16a34a]">
-                      {metrics.successRate}%
+                      {directMetrics.successRate}%
                     </p>
                   </div>
                   <div className="border-r border-[#e2e4ea] p-5">
                     <span className="text-xs font-medium text-[#5a606e]">Antrean Aktif</span>
                     <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#d97706]">
-                      {metrics.activeCount}
+                      {directMetrics.activeCount}
                     </p>
                   </div>
                   <div className="p-5">
                     <span className="text-xs font-medium text-[#5a606e]">Rata-rata Durasi</span>
                     <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#111216]">
-                      {metrics.avgSec > 0 ? `${metrics.avgSec}d` : "—"}
+                      {directMetrics.avgSec > 0 ? `${directMetrics.avgSec}d` : "—"}
                     </p>
                   </div>
                 </section>
 
                 <BuildUploadBento
                   onBuildCreated={handleBuildCreated}
+                  onSwitchToWebToApk={() => setActiveView("web2apk")}
                   inputRef={projectInputRef}
+                  saasUser={currentUser}
                   authHeaders={saasAuthHeaders}
                 />
 
                 <BuildHistoryBento
-                  builds={builds}
+                  builds={directApkBuilds}
                   loading={loadingBuilds}
                   error={buildsError}
-                  selectedId={selectedBuild?.id || null}
+                  selectedId={selectedDirectBuild?.id || null}
                   realtimeActive={Boolean(configStatus?.supabaseRealtimeConfigured)}
                   notificationsEnabled={notificationsEnabled}
                   notificationPermission={notificationPermission}
@@ -815,9 +842,19 @@ export default function App() {
                   onRefresh={loadBuilds}
                   onFocusUpload={handleStartBuild}
                   onInstallUsb={setUsbInstallBuild}
+                  title="Riwayat Build & Unduhan APK (Build Langsung)"
+                  subtitle="Menampilkan khusus kompilasi proyek Android Gradle (.ZIP / GitHub)"
+                  emptyTitle="Belum ada build proyek Android langsung"
+                  emptyDescription="Unggah file .zip proyek Android Gradle atau pilih repository GitHub pada panel sebelah kiri untuk memulai."
+                  emptyActionLabel="Mulai Build .APK Pertama"
                 />
 
-                <LogInspectorBento build={selectedBuild} />
+                <LogInspectorBento
+                  build={selectedDirectBuild}
+                  title="Inspeksi Log & Jejak Build (Build Langsung)"
+                  subtitle="Menampilkan ringkasan tugas Gradle, ID runner GitHub Actions & pesan error proyek Android"
+                  emptyMessage="Pilih baris build Android langsung di atas untuk memeriksa log kompilasi Gradle dan status APK."
+                />
               </div>
             )}
 
@@ -827,6 +864,18 @@ export default function App() {
                   onBuildCreated={handleWebBuildCreated}
                   saasUser={currentUser}
                   saasAuthHeaders={saasAuthHeaders}
+                  builds={web2ApkBuilds}
+                  loadingBuilds={loadingBuilds}
+                  buildsError={buildsError}
+                  selectedBuild={selectedWebBuild}
+                  realtimeActive={Boolean(configStatus?.supabaseRealtimeConfigured)}
+                  notificationsEnabled={notificationsEnabled}
+                  notificationPermission={notificationPermission}
+                  onToggleNotifications={handleToggleNotifications}
+                  onSelectBuild={setSelectedId}
+                  onRefreshBuilds={loadBuilds}
+                  onInstallUsb={setUsbInstallBuild}
+                  onSwitchToDirectApk={() => setActiveView("console")}
                 />
               </div>
             )}

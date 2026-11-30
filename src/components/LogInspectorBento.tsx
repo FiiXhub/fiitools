@@ -4,9 +4,17 @@ import type { BuildRecord } from "../types/build";
 
 interface LogInspectorBentoProps {
   build: BuildRecord | null;
+  title?: string;
+  subtitle?: string;
+  emptyMessage?: string;
 }
 
-export const LogInspectorBento: React.FC<LogInspectorBentoProps> = ({ build }) => {
+export const LogInspectorBento: React.FC<LogInspectorBentoProps> = ({
+  build,
+  title = "Inspeksi Log & Jejak Build",
+  subtitle,
+  emptyMessage = "Pilih baris build di atas untuk memeriksa detail proyek, ID antrean runner, dan ringkasan log kompilasi Gradle.",
+}) => {
   const [copied, setCopied] = useState(false);
 
   const logText = build
@@ -35,11 +43,14 @@ export const LogInspectorBento: React.FC<LogInspectorBentoProps> = ({ build }) =
       className="bento-card p-6 lg:col-span-12"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <Terminal className="h-4 w-4 text-[#b91c1c]" aria-hidden="true" />
-          <h2 id="inspector-bento-heading" className="font-display text-base font-bold text-[#111216]">
-            Inspeksi Log & Jejak Build
-          </h2>
+        <div>
+          <div className="flex items-center gap-2.5">
+            <Terminal className="h-4 w-4 text-[#b91c1c]" aria-hidden="true" />
+            <h2 id="inspector-bento-heading" className="font-display text-base font-bold text-[#111216]">
+              {title}
+            </h2>
+          </div>
+          {subtitle && <p className="mt-0.5 text-xs text-[#5a606e]">{subtitle}</p>}
         </div>
 
         <div className="flex items-center gap-3">
@@ -76,8 +87,7 @@ export const LogInspectorBento: React.FC<LogInspectorBentoProps> = ({ build }) =
         </pre>
       ) : (
         <div className="mt-4 rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] px-4 py-6 text-center text-xs text-[#5a606e]">
-          Pilih baris build di atas untuk memeriksa detail proyek, ID antrean runner,
-          dan ringkasan log kompilasi Gradle.
+          {emptyMessage}
         </div>
       )}
     </section>

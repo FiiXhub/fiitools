@@ -760,10 +760,20 @@ export async function createApiApp() {
         : null;
     const inputFilePath =
       typeof req.body?.input_file_path === "string" ? req.body.input_file_path.trim() : "";
-    const sourceType =
+    const rawSourceType =
       typeof req.body?.source_type === "string"
-        ? req.body.source_type.trim().slice(0, 24)
-        : "zip";
+        ? req.body.source_type.trim().toLowerCase()
+        : "gradle_zip";
+    const sourceType: "gradle_zip" | "web_url" | "web_github" | "web_html" | "web_zip" =
+      rawSourceType === "web_url" || rawSourceType === "url"
+        ? "web_url"
+        : rawSourceType === "web_github" || rawSourceType === "github"
+        ? "web_github"
+        : rawSourceType === "web_html" || rawSourceType === "html"
+        ? "web_html"
+        : rawSourceType === "web_zip" || rawSourceType === "zip"
+        ? "web_zip"
+        : "gradle_zip";
     const createRelease = Boolean(req.body?.create_release);
 
     if (!PROJECT_NAME_REGEX.test(projectName)) {
@@ -812,19 +822,41 @@ export async function createApiApp() {
     const gh = getGithubEnv();
 
     if (supabase) {
-      const { data: buildRow, error: insertError } = await supabase
+      const baseInsertPayload = {
+        user_id: session?.userId || null,
+        user_email: session?.email || null,
+        project_name: projectName,
+        version_name: versionName,
+        build_type: buildType,
+        input_file_path: inputFilePath,
+        status: "queued" as const,
+      };
+
+      let insertResult = await supabase
         .from("builds")
         .insert({
-          user_id: session?.userId || null,
-          user_email: session?.email || null,
-          project_name: projectName,
-          version_name: versionName,
-          build_type: buildType,
-          input_file_path: inputFilePath,
-          status: "queued",
+          ...baseInsertPayload,
+          source_type: sourceType,
         })
         .select()
         .single();
+
+      // Graceful fallback if deployed Supabase table hasn't added source_type column yet
+      if (
+        insertResult.error &&
+        insertResult.error.message.toLowerCase().includes("source_type")
+      ) {
+        insertResult = await supabase
+          .from("builds")
+          .insert(baseInsertPayload)
+          .select()
+          .single();
+      }
+
+      const buildRow = insertResult.data
+        ? { ...insertResult.data, source_type: insertResult.data.source_type || sourceType }
+        : null;
+      const insertError = insertResult.error;
 
       if (insertError || !buildRow) {
         res.status(500).json({

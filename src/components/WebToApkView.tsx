@@ -29,6 +29,8 @@ import type { SaasUser } from "../types/saas";
 import { formatUploadErrorMessage, uploadProjectArchive } from "../lib/zipOptimizer";
 import {
   DEFAULT_HTML_TEMPLATE,
+  analyzeHtmlCodeForWebToApk,
+  analyzeLiveUrlForWebToApk,
   analyzeWebsiteZip,
   generateWebToApkArchive,
   renderDefaultIconPreviewDataUrl,
@@ -43,6 +45,9 @@ import {
   type WebViewFeaturesConfig,
   type ZipAnalysisResult,
 } from "../lib/webToApkGenerator";
+import { PreBuildValidationCard } from "./PreBuildValidationCard";
+import { BuildHistoryBento } from "./BuildHistoryBento";
+import { LogInspectorBento } from "./LogInspectorBento";
 
 const MAX_WEBSITE_ZIP_BYTES = 200 * 1024 * 1024;
 
@@ -77,6 +82,18 @@ interface WebToApkViewProps {
   onBuildCreated: (build: BuildRecord) => void;
   saasUser?: SaasUser | null;
   saasAuthHeaders?: () => Record<string, string>;
+  builds?: BuildRecord[];
+  loadingBuilds?: boolean;
+  buildsError?: string | null;
+  selectedBuild?: BuildRecord | null;
+  realtimeActive?: boolean;
+  notificationsEnabled?: boolean;
+  notificationPermission?: NotificationPermission | "unsupported";
+  onToggleNotifications?: () => void;
+  onSelectBuild?: (id: string) => void;
+  onRefreshBuilds?: () => void;
+  onInstallUsb?: (build: BuildRecord) => void;
+  onSwitchToDirectApk?: () => void;
 }
 
 function parseGitHubRepoUrl(input: string): { owner: string; repo: string } | null {
@@ -90,7 +107,21 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
   onBuildCreated,
   saasUser,
   saasAuthHeaders,
+  builds = [],
+  loadingBuilds = false,
+  buildsError = null,
+  selectedBuild = null,
+  realtimeActive = false,
+  notificationsEnabled = false,
+  notificationPermission = "unsupported",
+  onToggleNotifications = () => {},
+  onSelectBuild = () => {},
+  onRefreshBuilds = () => {},
+  onInstallUsb = () => {},
+  onSwitchToDirectApk,
 }) => {
+  const maxZipMb = saasUser?.isOwner ? 200 : saasUser?.maxZipMb || 200;
+  const sourceSectionRef = useRef<HTMLElement | null>(null);
   const htmlFileInputRef = useRef<HTMLInputElement | null>(null);
   const zipFileInputRef = useRef<HTMLInputElement | null>(null);
   const iconFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -239,6 +270,23 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
   }, [loadGitHubRepos, saasAuthHeaders, saasUser, saasUser?.id, saasUser?.githubConnected]);
 
   useEffect(() => {
+    const processMessage = (payload: unknown) => {
+      if (!payload || typeof payload !== "object") return;
+      const data = payload as Record<string, unknown>;
+      if (data.type === "GITHUB_OAUTH_SUCCESS") {
+        const token = typeof data.sessionToken === "string" ? data.sessionToken : null;
+        const user = data.user as GitHubUser | undefined;
+        setErrorMsg(null);
+        setGhSessionToken(token);
+        if (user) setGhUser(user);
+        loadGitHubRepos(token);
+      } else if (data.type === "GITHUB_OAUTH_ERROR") {
+        setErrorMsg(
+          typeof data.error === "string" ? data.error : "Otorisasi GitHub gagal."
+        );
+      }
+    };
+
     const handleMessage = (event: MessageEvent) => {
       const origin = event.origin || "";
       const allowedOrigin =
@@ -248,21 +296,28 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
         origin === window.location.origin;
 
       if (!allowedOrigin) return;
-
-      if (event.data?.type === "GITHUB_OAUTH_SUCCESS") {
-        const token = typeof event.data.sessionToken === "string" ? event.data.sessionToken : null;
-        const user = event.data.user as GitHubUser | undefined;
-        setErrorMsg(null);
-        setGhSessionToken(token);
-        if (user) setGhUser(user);
-        loadGitHubRepos(token);
-      } else if (event.data?.type === "GITHUB_OAUTH_ERROR") {
-        setErrorMsg(event.data.error || "Otorisasi GitHub gagal.");
-      }
+      processMessage(event.data);
     };
 
     window.addEventListener("message", handleMessage);
-    return () => window.removeEventListener("message", handleMessage);
+    let bc: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== "undefined") {
+        bc = new BroadcastChannel("fiitools_oauth");
+        bc.onmessage = (ev) => processMessage(ev.data);
+      }
+    } catch {
+      // Optional
+    }
+
+    return () => {
+      window.removeEventListener("message", handleMessage);
+      try {
+        bc?.close();
+      } catch {
+        // Ignore
+      }
+    };
   }, [loadGitHubRepos]);
 
   // Icon preview generator
@@ -423,7 +478,7 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
     if (websiteZipFile && sourceMode === "github") {
       setAnalyzingZip(true);
       try {
-        const analysis = await analyzeWebsiteZip(websiteZipFile, nextFolder);
+        const analysis = await analyzeWebsiteZip(websiteZipFile, nextFolder, maxZipMb);
         setZipAnalysis(analysis);
         if (analysis.entryFile) {
           setEntryFile(analysis.entryFile);
@@ -472,7 +527,7 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
       });
       setWebsiteZipFile(file);
 
-      const analysis = await analyzeWebsiteZip(file, activeFolder);
+      const analysis = await analyzeWebsiteZip(file, activeFolder, maxZipMb);
       setZipAnalysis(analysis);
       if (analysis.entryFile) {
         setEntryFile(analysis.entryFile);
@@ -538,7 +593,7 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
     setZipAnalysis(null);
 
     try {
-      const result = await analyzeWebsiteZip(file);
+      const result = await analyzeWebsiteZip(file, undefined, maxZipMb);
       setZipAnalysis(result);
       if (result.entryFile) {
         setEntryFile(result.entryFile);
@@ -581,11 +636,35 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
     );
   }, [ghRepos, ghSearch]);
 
+  const urlValidation = useMemo(() => analyzeLiveUrlForWebToApk(websiteUrl), [websiteUrl]);
+  const htmlValidation = useMemo(() => analyzeHtmlCodeForWebToApk(htmlCode), [htmlCode]);
+
+  const webMetrics = useMemo(() => {
+    const total = builds.length;
+    const successCount = builds.filter((b) => b.status === "success").length;
+    const activeCount = builds.filter(
+      (b) => b.status === "queued" || b.status === "building"
+    ).length;
+    const completed = builds.filter(
+      (b) => b.status === "success" || b.status === "failed"
+    );
+    const successRate =
+      completed.length > 0 ? Math.round((successCount / completed.length) * 100) : 0;
+    const durationsMs = completed
+      .map((b) => new Date(b.updated_at).getTime() - new Date(b.created_at).getTime())
+      .filter((ms) => ms > 0);
+    const avgSec =
+      durationsMs.length > 0
+        ? Math.round(durationsMs.reduce((acc, v) => acc + v, 0) / durationsMs.length / 1000)
+        : 0;
+    return { total, activeCount, successRate, avgSec };
+  }, [builds]);
+
   const sourceReady =
     sourceMode === "url"
-      ? !websiteUrlError
+      ? urlValidation.canBuild
       : sourceMode === "html"
-      ? htmlCode.trim().length > 0
+      ? htmlValidation.canBuild
       : Boolean(websiteZipFile && !analyzingZip && zipAnalysis?.valid);
 
   const canSubmit =
@@ -664,7 +743,7 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
           build_type: buildType,
           input_file_path: inputFilePath,
           create_release: createRelease,
-          source_type: sourceMode,
+          source_type: `web_${sourceMode}`,
         }),
       });
       const triggerData = await triggerRes.json();
@@ -685,48 +764,63 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
   const renderZipAnalysisCard = () => {
     if (analyzingZip) {
       return (
-        <div className="mt-4 flex items-center gap-2.5 rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] p-4 text-xs font-medium text-[#111216]">
-          <Loader2 className="h-4 w-4 animate-spin text-[#b91c1c]" aria-hidden="true" />
-          <span>Memindai struktur arsip, mendeteksi framework &amp; memeriksa keamanan Zip-Slip...</span>
+        <div className="mt-4">
+          <PreBuildValidationCard
+            loading
+            loadingLabel="Memindai struktur arsip web, mendeteksi framework, script build & keamanan Zip-Slip..."
+            canBuild={false}
+            status="blocked"
+            summary=""
+            checks={[]}
+          />
         </div>
       );
     }
 
     if (!zipAnalysis) return null;
 
+    const zipStatus: "ready" | "warning" | "blocked" = !zipAnalysis.valid
+      ? "blocked"
+      : zipAnalysis.checks.some((c) => c.severity === "warn") || zipAnalysis.warnings.length > 0
+      ? "warning"
+      : "ready";
+
+    const metaItems: string[] = zipAnalysis.valid
+      ? [
+          zipAnalysis.frameworkHint,
+          `${zipAnalysis.totalFiles} berkas`,
+          `${zipAnalysis.breakdown.html} HTML`,
+          `${zipAnalysis.breakdown.css + zipAnalysis.breakdown.js} CSS/JS`,
+          zipAnalysis.strippedRootFolder ? `Root: ${zipAnalysis.strippedRootFolder}/` : "Root: /",
+        ]
+      : [];
+
     return (
       <div className="mt-4 space-y-3">
-        {!zipAnalysis.valid && zipAnalysis.error && (
-          <div className="flex items-start gap-2.5 rounded-2xl border border-red-200 bg-red-50 p-4 text-xs font-medium text-[#dc2626]">
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>{zipAnalysis.error}</span>
-          </div>
-        )}
-
-        {zipAnalysis.warnings.map((warn, idx) => (
-          <div
-            key={idx}
-            className="flex items-start gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-xs font-medium text-amber-900"
-          >
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
-            <span>{warn}</span>
-          </div>
-        ))}
+        <PreBuildValidationCard
+          canBuild={zipAnalysis.valid}
+          status={zipStatus}
+          summary={
+            zipAnalysis.valid
+              ? `Sumber web siap dibungkus ke Android APK (${zipAnalysis.frameworkHint}).`
+              : zipAnalysis.error || "Arsip website belum memenuhi syarat kompilasi APK."
+          }
+          metadataItems={metaItems}
+          checks={zipAnalysis.checks || []}
+          redirectLabel={
+            zipAnalysis.suggestedRedirectMode === "console" && onSwitchToDirectApk
+              ? "Pindahkan ke Menu Build File .APK Langsung"
+              : undefined
+          }
+          onRedirectAction={
+            zipAnalysis.suggestedRedirectMode === "console" && onSwitchToDirectApk
+              ? onSwitchToDirectApk
+              : undefined
+          }
+        />
 
         {zipAnalysis.valid && (
           <div className="space-y-4 rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-semibold text-[#16a34a]">
-                <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                <span>{zipAnalysis.frameworkHint}</span>
-              </div>
-              {zipAnalysis.strippedRootFolder && (
-                <span className="font-mono-tabular rounded-lg border border-[#e2e4ea] bg-white px-2.5 py-1 text-[11px] font-medium text-[#111216]">
-                  Auto-unwrap: {zipAnalysis.strippedRootFolder}/
-                </span>
-              )}
-            </div>
-
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
               <div className="rounded-xl border border-[#e2e4ea] bg-white p-3">
                 <span className="text-[11px] text-[#5a606e]">Total Berkas</span>
@@ -782,7 +876,7 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
                 <FolderOpen className="h-3.5 w-3.5 text-[#5a606e]" aria-hidden="true" />
                 <span>Pratinjau Isi Proyek ({zipAnalysis.samplePaths.length} teratas)</span>
               </div>
-              <div className="font-mono-tabular max-h-44 overflow-auto rounded-xl border border-[#e2e4ea] bg-white p-3 text-[11px] leading-relaxed text-[#5a606e]">
+              <div className="font-mono-tabular max-h-40 overflow-auto rounded-xl border border-[#e2e4ea] bg-white p-3 text-[11px] leading-relaxed text-[#5a606e]">
                 {zipAnalysis.samplePaths.map((p) => (
                   <div key={p} className="truncate">
                     {zipAnalysis.projectKind === "node-web" ? `/web_source/${p}` : `/assets/www/${p}`}
@@ -803,23 +897,78 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
 
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-      {/* Top Overview & 4-Option Source Switcher */}
-      <section className="bento-card p-6 lg:col-span-12">
-        <div className="flex flex-col gap-5">
-          <div className="flex flex-wrap items-end justify-between gap-4">
-            <div className="max-w-2xl">
-              <p className="text-xs font-medium text-[#5a606e]">
-                Live WebView Engine · Auto-Build Node 22 + Vite/React · Strict MIME AssetLoader · DownloadManager
-              </p>
-              <h1 className="font-display mt-2 text-2xl font-bold tracking-tight text-[#111216] sm:text-3xl">
-                Konversi Website menjadi Android .APK
-              </h1>
-              <p className="mt-2 text-sm leading-relaxed text-[#5a606e]">
-                Pilih sumber website Anda: <strong>URL Website Live</strong> (untuk web full-stack seperti{" "}
-                <span className="font-mono-tabular">fiidownloaders.my.id</span> agar semua API &amp; menu berjalan
-                100%), <strong>Hubungkan GitHub</strong>, <strong>HTML</strong>, atau <strong>FILE.ZIP</strong>.
-              </p>
-            </div>
+      {/* Top Overview + 2x2 Metrics for Menu 2 (Web ke .APK) */}
+      <section className="bento-card flex flex-col justify-between p-6 lg:col-span-8">
+        <div>
+          <p className="text-xs font-medium text-[#5a606e]">
+            Live WebView Engine · Auto-Build Node 22 + Vite/React · Strict MIME AssetLoader · DownloadManager
+          </p>
+          <h1 className="font-display mt-2 text-2xl font-bold tracking-tight text-[#111216] sm:text-3xl">
+            Konversi Website menjadi Android .APK
+          </h1>
+          <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[#5a606e]">
+            Pilih sumber website Anda: <strong>URL Website Live</strong> (untuk web full-stack seperti{" "}
+            <span className="font-mono-tabular">fiidownloaders.my.id</span> agar semua API &amp; menu berjalan
+            100%), <strong>Hubungkan GitHub</strong>, <strong>Mode HTML</strong>, atau <strong>FILE.ZIP</strong>.
+          </p>
+        </div>
+
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-4 border-t border-[#e2e4ea] pt-4 text-xs text-[#5a606e]">
+          <span>
+            Mode terpisah khusus build <strong>Web ke .APK</strong> · Riwayat &amp; log di bawah terisolasi dari Build File .APK Langsung.
+          </span>
+          {onSwitchToDirectApk && (
+            <button
+              type="button"
+              onClick={onSwitchToDirectApk}
+              className="font-semibold text-[#b91c1c] hover:underline whitespace-nowrap"
+            >
+              Pindah ke Build File .APK Langsung →
+            </button>
+          )}
+        </div>
+      </section>
+
+      <section
+        aria-label="Ringkasan metrik Web ke APK"
+        className="bento-card grid grid-cols-2 lg:col-span-4"
+      >
+        <div className="border-b border-r border-[#e2e4ea] p-5">
+          <span className="text-xs font-medium text-[#5a606e]">Build Web ke .APK</span>
+          <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#111216]">
+            {webMetrics.total}
+          </p>
+        </div>
+        <div className="border-b border-[#e2e4ea] p-5">
+          <span className="text-xs font-medium text-[#5a606e]">Rasio Sukses</span>
+          <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#16a34a]">
+            {webMetrics.successRate}%
+          </p>
+        </div>
+        <div className="border-r border-[#e2e4ea] p-5">
+          <span className="text-xs font-medium text-[#5a606e]">Antrean Aktif</span>
+          <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#d97706]">
+            {webMetrics.activeCount}
+          </p>
+        </div>
+        <div className="p-5">
+          <span className="text-xs font-medium text-[#5a606e]">Rata-rata Durasi</span>
+          <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#111216]">
+            {webMetrics.avgSec > 0 ? `${webMetrics.avgSec}d` : "—"}
+          </p>
+        </div>
+      </section>
+
+      {/* 4-Option Source Switcher */}
+      <section ref={sourceSectionRef} className="bento-card p-6 lg:col-span-12">
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-display text-sm font-bold text-[#111216]">
+              Pilih Sumber Proyek Web ke .APK
+            </h2>
+            <span className="text-xs text-[#5a606e]">
+              Validasi otomatis berjalan sebelum arsip dikompilasi menjadi APK
+            </span>
           </div>
 
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
@@ -919,14 +1068,17 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
                     className="font-mono-tabular min-w-[220px] flex-1 rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] px-3.5 py-2.5 text-sm text-[#111216] focus:border-[#b91c1c] focus:bg-white focus:outline-none"
                   />
                 </div>
-                {websiteUrlError ? (
+                {websiteUrlError && (
                   <p className="mt-1.5 text-xs font-medium text-[#dc2626]">{websiteUrlError}</p>
-                ) : (
-                  <p className="mt-1.5 text-xs text-[#16a34a]">
-                    URL valid &amp; siap dibungkus menjadi aplikasi Android dengan navigasi penuh.
-                  </p>
                 )}
               </div>
+
+              <PreBuildValidationCard
+                canBuild={urlValidation.canBuild}
+                status={urlValidation.status}
+                summary={urlValidation.summary}
+                checks={urlValidation.checks}
+              />
 
               <div className="rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] p-4 space-y-2.5">
                 <p className="text-xs font-semibold text-[#111216]">
@@ -1405,6 +1557,15 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
                 </div>
               )}
             </div>
+
+            <div className="mt-4">
+              <PreBuildValidationCard
+                canBuild={htmlValidation.canBuild}
+                status={htmlValidation.status}
+                summary={htmlValidation.summary}
+                checks={htmlValidation.checks}
+              />
+            </div>
           </>
         )}
 
@@ -1794,6 +1955,37 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
           </button>
         </form>
       </section>
+
+      {/* Dedicated Menu 2 History & Log Inspector */}
+      <BuildHistoryBento
+        builds={builds}
+        loading={loadingBuilds}
+        error={buildsError}
+        selectedId={selectedBuild?.id || null}
+        realtimeActive={realtimeActive}
+        notificationsEnabled={notificationsEnabled}
+        notificationPermission={notificationPermission}
+        onToggleNotifications={onToggleNotifications}
+        onSelect={onSelectBuild}
+        onRefresh={onRefreshBuilds}
+        onFocusUpload={() => {
+          sourceSectionRef.current?.scrollIntoView({ behavior: "smooth" });
+        }}
+        onInstallUsb={onInstallUsb}
+        colSpanClass="lg:col-span-12"
+        title="Riwayat Build & Unduhan APK (Web ke .APK)"
+        subtitle="Menampilkan khusus hasil konversi URL Website, GitHub Web, HTML & FILE.ZIP Web"
+        emptyTitle="Belum ada riwayat konversi Web ke .APK"
+        emptyDescription="Pilih sumber URL Website Live, Repo GitHub Web, HTML, atau FILE.ZIP pada form di atas untuk membuat aplikasi Android pertama Anda."
+        emptyActionLabel="Mulai Konversi Web ke .APK"
+      />
+
+      <LogInspectorBento
+        build={selectedBuild}
+        title="Inspeksi Log & Jejak Build (Web ke .APK)"
+        subtitle="Log perakitan aset WebView, build Node 22 / Vite, dan status kompilasi Gradle"
+        emptyMessage="Pilih baris build Web ke .APK di atas untuk memeriksa detail proyek WebView, run ID, dan log kompilasi APK."
+      />
     </div>
   );
 };

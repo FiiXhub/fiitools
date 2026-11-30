@@ -1,5 +1,6 @@
 import JSZip from "jszip";
 import type { BuildType } from "../types/build";
+import type { ValidationCheck } from "./projectValidator";
 
 export type WebSourceMode = "url" | "github" | "html" | "zip";
 export type ScreenOrientation = "sensor" | "portrait" | "landscape";
@@ -43,6 +44,8 @@ export interface ZipAnalysisResult {
   valid: boolean;
   error: string | null;
   warnings: string[];
+  checks: ValidationCheck[];
+  suggestedRedirectMode?: "console" | null;
   projectKind: DetectedProjectKind;
   frameworkHint: string;
   prebuiltOutputDir: string | null;
@@ -329,14 +332,25 @@ function detectFrameworkFromPackageJson(pkgText: string): {
 
 export async function analyzeWebsiteZip(
   file: File,
-  targetSubfolder?: string
+  targetSubfolder?: string,
+  maxZipMb?: number
 ): Promise<ZipAnalysisResult> {
-  const emptyFail = (error: string, warnings: string[] = []): ZipAnalysisResult => ({
+  const emptyFail = (
+    error: string,
+    check: ValidationCheck,
+    options?: {
+      warnings?: string[];
+      suggestedRedirectMode?: "console" | null;
+      projectKind?: DetectedProjectKind;
+    }
+  ): ZipAnalysisResult => ({
     valid: false,
     error,
-    warnings,
-    projectKind: "static",
-    frameworkHint: "Tidak terdeteksi",
+    warnings: options?.warnings || [],
+    checks: [check],
+    suggestedRedirectMode: options?.suggestedRedirectMode || null,
+    projectKind: options?.projectKind || "static",
+    frameworkHint: "Tidak siap build",
     prebuiltOutputDir: null,
     hasBackendRoutes: false,
     entryFile: null,
@@ -354,6 +368,7 @@ export async function analyzeWebsiteZip(
 
     const fileItems: Array<{ normalized: string; size: number; entry: JSZip.JSZipObject }> = [];
     const warnings: string[] = [];
+    const checks: ValidationCheck[] = [];
 
     for (const entry of entries) {
       if (entry.dir) continue;
@@ -361,7 +376,14 @@ export async function analyzeWebsiteZip(
       const rawEntryName = ((entry as any).unsafeOriginalName as string | undefined) || entry.name;
       const checked = normalizeAndValidateZipEntry(rawEntryName);
       if (!checked.ok) {
-        return emptyFail(checked.reason || "Struktur path arsip .zip tidak aman.");
+        return emptyFail(checked.reason || "Struktur path arsip .zip tidak aman.", {
+          id: "zip-slip",
+          label: "Keamanan Path ZIP",
+          severity: "error",
+          message: checked.reason || "Arsip mengandung karakter path berbahaya.",
+          solution:
+            "Kompres ulang folder website secara langsung tanpa path relatif '..' atau backslash (\\).",
+        });
       }
       if (isIgnoredSystemZipEntry(checked.normalized)) {
         continue;
@@ -380,7 +402,30 @@ export async function analyzeWebsiteZip(
     }
 
     if (fileItems.length === 0) {
-      return emptyFail("Arsip .zip kosong atau tidak memuat file website yang valid.");
+      return emptyFail("Arsip .zip kosong atau tidak memuat file website yang valid.", {
+        id: "zip-empty",
+        label: "Isi Arsip Website",
+        severity: "error",
+        message: "Tidak ditemukan file website di dalam arsip (arsip kosong atau hanya berisi file sistem).",
+        solution: "Pastikan arsip .zip berisi file index.html atau source proyek web (package.json + src/).",
+      });
+    }
+
+    // Check plan ZIP size limit
+    const limitMb = maxZipMb || 200;
+    const sizeMb = file.size / (1024 * 1024);
+    if (file.size > limitMb * 1024 * 1024) {
+      return emptyFail(
+        `Ukuran arsip (${sizeMb.toFixed(1)} MB) melebihi batas paket Anda (${limitMb} MB).`,
+        {
+          id: "size-over-limit",
+          label: "Ukuran Arsip & Kuota Paket",
+          severity: "error",
+          message: `Ukuran file ${sizeMb.toFixed(1)} MB melebihi batas unggahan paket saat ini (${limitMb} MB).`,
+          solution:
+            "Hapus folder node_modules/, dist/ lama, atau .git/ sebelum membuat .zip, atau upgrade ke paket dengan kuota lebih besar.",
+        }
+      );
     }
 
     // Auto-detect single wrapping root directory (e.g. dist/, owner-repo-sha/, site/)
@@ -425,12 +470,24 @@ export async function analyzeWebsiteZip(
       : rawStrippedItems;
 
     if (strippedItems.length === 0) {
-      return emptyFail(
-        cleanSubfolder
-          ? `Folder "${cleanSubfolder}" kosong atau tidak ditemukan di dalam arsip.`
-          : "Arsip .zip kosong atau tidak memuat file website yang valid."
-      );
+      const msg = cleanSubfolder
+        ? `Folder "${cleanSubfolder}" kosong atau tidak ditemukan di dalam arsip.`
+        : "Arsip .zip kosong atau tidak memuat file website yang valid.";
+      return emptyFail(msg, {
+        id: "missing-subfolder",
+        label: "Folder Target Website",
+        severity: "error",
+        message: msg,
+        solution: "Pilih folder root atau subfolder yang memuat index.html maupun package.json proyek web Anda.",
+      });
     }
+
+    checks.push({
+      id: "zip-integrity",
+      label: "Integritas & Keamanan ZIP",
+      severity: "pass",
+      message: `${strippedItems.length} berkas berhasil dipindai (${sizeMb.toFixed(2)} MB, bebas Zip-Slip).`,
+    });
 
     const breakdown = { html: 0, css: 0, js: 0, media: 0, other: 0 };
     let totalUncompressedBytes = 0;
@@ -453,14 +510,18 @@ export async function analyzeWebsiteZip(
       }
     }
 
-    const hasGradle = strippedItems.some(
-      (i) => i.path.toLowerCase() === "build.gradle" || i.path.toLowerCase() === "build.gradle.kts"
-    );
-    if (hasGradle) {
-      warnings.push(
-        "Arsip ini tampak seperti proyek Gradle Android native. Untuk proyek Android Studio, gunakan tab Build Console."
+    const hasGradle = strippedItems.some((i) => {
+      const lower = i.path.toLowerCase();
+      return (
+        lower === "build.gradle" ||
+        lower === "build.gradle.kts" ||
+        lower.endsWith("/build.gradle") ||
+        lower.endsWith("/build.gradle.kts")
       );
-    }
+    });
+    const hasAndroidManifest = strippedItems.some((i) =>
+      i.path.toLowerCase().endsWith("androidmanifest.xml")
+    );
 
     const pkgEntry = strippedItems.find((i) => i.path === "package.json");
     const hasBackendRoutes = strippedItems.some(
@@ -471,6 +532,29 @@ export async function analyzeWebsiteZip(
         /^app\/api\//.test(i.path) ||
         /^pages\/api\//.test(i.path)
     );
+
+    // Detect Android Gradle native project mistakenly uploaded into Web ke .APK
+    if (hasGradle && hasAndroidManifest && !pkgEntry && breakdown.html === 0) {
+      return emptyFail(
+        "Arsip ini adalah proyek Android Studio Gradle native (bukan website HTML/Vite/React).",
+        {
+          id: "wrong-menu-android",
+          label: "Jenis Proyek Tidak Sesuai Mode Web ke .APK",
+          severity: "error",
+          message:
+            "Terdeteksi file Gradle Android (build.gradle) dan AndroidManifest.xml tanpa kode website. Menu 'Web ke .APK' membungkus proyek web/HTML, bukan mengompilasi ulang source Android native.",
+          solution:
+            "Pindahkan arsip ini ke Menu 01: 'Build File .APK Langsung' agar Gradle Android proyek Anda langsung dikompilasi menjadi APK.",
+        },
+        { suggestedRedirectMode: "console", projectKind: "android-gradle" }
+      );
+    }
+
+    if (hasGradle) {
+      warnings.push(
+        "Arsip ini juga memuat file build.gradle Android. Jika Anda ingin mengompilasi proyek Android native secara langsung, gunakan menu Build File .APK Langsung."
+      );
+    }
 
     // Check if pre-built static output exists (dist/index.html, out/index.html, build/index.html)
     let prebuiltOutputDir: string | null = null;
@@ -490,7 +574,10 @@ export async function analyzeWebsiteZip(
     let rootIndexRawSource = false;
     if (rootIndexEntry) {
       const rootHtmlTxt = await rootIndexEntry.entry.async("text");
-      if (/\/src\/[^"']+\.(tsx|ts|jsx|vue|svelte)/i.test(rootHtmlTxt) || rootHtmlTxt.includes("@vite/client")) {
+      if (
+        /\/src\/[^"']+\.(tsx|ts|jsx|vue|svelte)/i.test(rootHtmlTxt) ||
+        rootHtmlTxt.includes("@vite/client")
+      ) {
         rootIndexRawSource = true;
       }
     }
@@ -500,13 +587,20 @@ export async function analyzeWebsiteZip(
       const fw = detectFrameworkFromPackageJson(pkgTxt);
 
       if (prebuiltOutputDir) {
-        warnings.push(
-          `Folder hasil build "${prebuiltOutputDir}/" sudah tersedia dan akan langsung dipaketkan ke dalam APK (cepat & tanpa instalasi Node).`
-        );
+        const msg = `Folder hasil build "${prebuiltOutputDir}/" sudah tersedia dan akan langsung dipaketkan ke dalam APK (cepat & tanpa instalasi Node).`;
+        warnings.push(msg);
+        checks.push({
+          id: "prebuilt-dist",
+          label: `Output Statis ${fw.label}`,
+          severity: "pass",
+          message: msg,
+        });
         return {
           valid: true,
           error: null,
           warnings,
+          checks,
+          suggestedRedirectMode: null,
           projectKind: "static",
           frameworkHint: `${fw.label} (Pre-built ${prebuiltOutputDir}/)`,
           prebuiltOutputDir,
@@ -524,21 +618,35 @@ export async function analyzeWebsiteZip(
         };
       }
 
-      if (fw.hasBuildScript || rootIndexRawSource) {
+      if (fw.hasBuildScript) {
         if (hasBackendRoutes) {
-          warnings.push(
-            `Proyek ${fw.label} ini memiliki rute server/API backend. Jika website sudah online (misal https://domainanda.com), disarankan memakai "Mode 1: URL Website Live" agar seluruh API & menu berjalan 100%.`
-          );
+          const warnMsg = `Proyek ${fw.label} ini memiliki rute server/API backend (server.ts / api/). APK statis tidak menjalankan server Node.js internal; jika website sudah online, gunakan 'Opsi 1: URL Website Live' agar semua fitur API berjalan 100%.`;
+          warnings.push(warnMsg);
+          checks.push({
+            id: "backend-routes-warn",
+            label: "Rute Backend / Server API Terdeteksi",
+            severity: "warn",
+            message: warnMsg,
+            solution:
+              "Deploy backend/website Anda ke hosting/Vercel lalu masukkan URL live-nya di Opsi 1 (URL Website Live), atau pastikan seluruh fitur berjalan di sisi klien (SPA statis).",
+          });
         } else {
-          warnings.push(
-            `Proyek mentah ${fw.label} terdeteksi (bukan HTML statis siap pakai). FiiTools akan otomatis menjalankan "npm install && npm run build" di runner CI sebelum menyusun APK agar tidak terjadi layar putih!`
-          );
+          const infoMsg = `Proyek sumber ${fw.label} siap dikompilasi otomatis ("npm install && npm run build") di runner Node 22 CI agar tidak terjadi layar putih.`;
+          warnings.push(infoMsg);
+          checks.push({
+            id: "node-autobuild",
+            label: `Auto-Build ${fw.label}`,
+            severity: "pass",
+            message: infoMsg,
+          });
         }
 
         return {
           valid: true,
           error: null,
           warnings,
+          checks,
+          suggestedRedirectMode: null,
           projectKind: "node-web",
           frameworkHint: `${fw.label} (Auto-Build CI)`,
           prebuiltOutputDir: null,
@@ -552,11 +660,35 @@ export async function analyzeWebsiteZip(
           samplePaths: strippedItems.slice(0, 30).map((i) => i.path),
         };
       }
+
+      if (rootIndexRawSource || breakdown.html === 0) {
+        return emptyFail(
+          `Proyek ${fw.label} tidak memiliki script "build" di package.json dan belum memiliki folder hasil build (dist/ / build/ / out/).`,
+          {
+            id: "missing-build-script",
+            label: "Script Build di package.json",
+            severity: "error",
+            message: `Ditemukan package.json (${fw.label}), tetapi tidak ada perintah "scripts.build" dan tidak ada folder dist/index.html yang siap pakai. Runner CI membutuhkan "npm run build" untuk menghasilkan halaman HTML statis.`,
+            solution:
+              'Tambahkan script `"build": "vite build"` (atau command build framework Anda) ke dalam `package.json`, atau jalankan build secara lokal lalu kompres folder `dist/` menjadi .zip.',
+          },
+          { projectKind: "node-web" }
+        );
+      }
     }
 
     if (rootIndexRawSource && !pkgEntry) {
       return emptyFail(
-        "File index.html merujuk skrip mentah TSX/JSX (/src/main.tsx) tanpa package.json untuk dikompilasi. Gunakan arsip lengkap proyek (dengan package.json), folder dist/ hasil build, atau Mode URL Website Live."
+        "File index.html merujuk skrip mentah TSX/JSX (/src/main.tsx) tanpa package.json untuk dikompilasi.",
+        {
+          id: "raw-tsx-no-pkg",
+          label: "Kode Mentah Vite/React Tanpa package.json",
+          severity: "error",
+          message:
+            "File index.html Anda memuat skrip pengembangan mentah (/src/main.tsx / @vite/client) tanpa file package.json, sehingga browser WebView Android tidak dapat mengeksekusinya dan akan menampilkan layar putih.",
+          solution:
+            "Sertakan package.json lengkap proyek agar FiiTools mengompilasinya otomatis, atau jalankan 'npm run build' di komputer Anda lalu unggah isi folder 'dist/' sebagai .zip.",
+        }
       );
     }
 
@@ -565,32 +697,65 @@ export async function analyzeWebsiteZip(
     const exactIndex = strippedItems.find((i) => i.path === "index.html");
     if (exactIndex) {
       entryFile = "index.html";
+      checks.push({
+        id: "entry-html-ok",
+        label: "Halaman Utama (index.html)",
+        severity: "pass",
+        message: "Ditemukan index.html di root arsip sebagai halaman pembuka WebView.",
+      });
     } else {
       const ciIndex = strippedItems.find((i) => i.path.toLowerCase() === "index.html");
       if (ciIndex) {
         entryFile = ciIndex.path;
-        warnings.push(
-          `Ditemukan "${ciIndex.path}" dengan huruf kapital. Disarankan menggunakan "index.html" huruf kecil agar tautan relatif konsisten.`
-        );
+        const msg = `Ditemukan "${ciIndex.path}" dengan huruf kapital. Disarankan menggunakan "index.html" huruf kecil agar tautan relatif konsisten.`;
+        warnings.push(msg);
+        checks.push({
+          id: "entry-html-case",
+          label: "Penamaan File Utama",
+          severity: "warn",
+          message: msg,
+          solution: `Ubah nama file "${ciIndex.path}" menjadi "index.html" huruf kecil.`,
+        });
       } else {
         const rootHtmls = htmlCandidates.filter((p) => !p.includes("/"));
         if (rootHtmls.length > 0) {
           entryFile = rootHtmls[0];
-          warnings.push(
-            `"index.html" tidak ditemukan di root arsip. Entry point otomatis diarahkan ke "${entryFile}".`
-          );
+          const msg = `"index.html" tidak ditemukan di root arsip. Entry point otomatis diarahkan ke "${entryFile}".`;
+          warnings.push(msg);
+          checks.push({
+            id: "entry-html-alt",
+            label: "Halaman Pembuka Alternatif",
+            severity: "warn",
+            message: msg,
+            solution: "Anda dapat memilih file HTML lain pada dropdown 'Halaman Awal (Entry Point)' di bawah.",
+          });
         } else if (htmlCandidates.length > 0) {
           entryFile = htmlCandidates[0];
-          warnings.push(
-            `"index.html" tidak ditemukan di root arsip. Entry point menggunakan "${entryFile}".`
-          );
+          const msg = `"index.html" tidak ditemukan di root arsip. Entry point menggunakan "${entryFile}".`;
+          warnings.push(msg);
+          checks.push({
+            id: "entry-html-nested",
+            label: "Lokasi index.html di Subfolder",
+            severity: "warn",
+            message: msg,
+            solution: "Pilih subfolder proyek yang benar agar asset CSS/JS relatif termuat akurat.",
+          });
         }
       }
     }
 
     if (!entryFile) {
       return emptyFail(
-        "Tidak ditemukan file .html (index.html) maupun package.json proyek web di dalam arsip."
+        "Tidak ditemukan file .html (index.html) maupun package.json proyek web di dalam arsip.",
+        {
+          id: "missing-html-and-pkg",
+          label: "File Entry Website (.html / package.json)",
+          severity: "error",
+          message:
+            "Arsip .zip ini tidak memiliki file index.html maupun package.json, sehingga tidak ada halaman yang bisa ditampilkan di aplikasi Android.",
+          solution:
+            "Pastikan arsip .zip berisi file index.html pada root folder (atau package.json lengkap untuk proyek React/Vite/Next).",
+        }
       );
     }
 
@@ -598,6 +763,8 @@ export async function analyzeWebsiteZip(
       valid: true,
       error: null,
       warnings,
+      checks,
+      suggestedRedirectMode: null,
       projectKind: hasGradle ? "android-gradle" : "static",
       frameworkHint: "Website Statis (HTML/CSS/JS)",
       prebuiltOutputDir: null,
@@ -611,12 +778,192 @@ export async function analyzeWebsiteZip(
       samplePaths: strippedItems.slice(0, 30).map((i) => i.path),
     };
   } catch (err) {
-    return emptyFail(
+    const errMsg =
       err instanceof Error
         ? `Gagal membaca file .zip: ${err.message}`
-        : "File .zip korup atau tidak valid."
-    );
+        : "File .zip korup atau tidak valid.";
+    return emptyFail(errMsg, {
+      id: "zip-unreadable",
+      label: "Pembacaan Arsip ZIP",
+      severity: "error",
+      message: errMsg,
+      solution: "Kompres ulang folder website ke format .zip standar tanpa kata sandi.",
+    });
   }
+}
+
+export function analyzeLiveUrlForWebToApk(rawUrl: string): {
+  canBuild: boolean;
+  status: "ready" | "warning" | "blocked";
+  summary: string;
+  checks: ValidationCheck[];
+} {
+  const err = validateWebsiteUrl(rawUrl);
+  if (err) {
+    return {
+      canBuild: false,
+      status: "blocked",
+      summary: err,
+      checks: [
+        {
+          id: "url-format",
+          label: "Validasi URL Website",
+          severity: "error",
+          message: err,
+          solution: "Masukkan URL website publik lengkap dengan awalan https:// (misal https://domainanda.com).",
+        },
+      ],
+    };
+  }
+
+  const parsed = new URL(rawUrl.trim());
+  const host = parsed.hostname.toLowerCase();
+  const isLocalHost =
+    host === "localhost" ||
+    host === "127.0.0.1" ||
+    host === "0.0.0.0" ||
+    /^192\.168\./.test(host) ||
+    /^10\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
+
+  const checks: ValidationCheck[] = [];
+
+  if (isLocalHost) {
+    checks.push({
+      id: "url-local-ip",
+      label: "Aksesibilitas Jaringan Ponsel",
+      severity: "warn",
+      message: `URL mengarah ke alamat lokal/LAN (${host}). Aplikasi APK hanya dapat membuka URL ini bila HP terhubung ke jaringan Wi-Fi/host yang sama dan gagal dibuka oleh pengguna luar.`,
+      solution: "Deploy website Anda ke domain HTTPS publik agar APK dapat diakses dari mana saja.",
+    });
+  } else {
+    checks.push({
+      id: "url-public-ok",
+      label: "Hostname Publik Valid",
+      severity: "pass",
+      message: `Domain "${parsed.hostname}" siap dimuat dengan hardware-accelerated WebView & Cookie Session.`,
+    });
+  }
+
+  if (parsed.protocol === "http:") {
+    checks.push({
+      id: "url-http-warn",
+      label: "Protokol HTTP (Cleartext)",
+      severity: "warn",
+      message:
+        "URL memakai protokol http:// tanpa enkripsi TLS. FiiTools mengaktifkan dukungan cleartext, namun beberapa API web modern (Kamera, GPS, Login OAuth) mewajibkan HTTPS.",
+      solution: "Gunakan alamat https:// jika website Anda sudah memiliki sertifikat SSL.",
+    });
+  } else {
+    checks.push({
+      id: "url-https-ok",
+      label: "Enkripsi HTTPS & App Links",
+      severity: "pass",
+      message: "Protokol HTTPS terdeteksi; mendukung penuh OAuth, unduhan Blob, GPS, dan Deep Linking.",
+    });
+  }
+
+  const hasWarn = checks.some((c) => c.severity === "warn");
+  return {
+    canBuild: true,
+    status: hasWarn ? "warning" : "ready",
+    summary: hasWarn
+      ? "URL dapat dibungkus menjadi APK dengan catatan aksesibilitas/keamanan di bawah."
+      : "URL website valid dan siap dikompilasi menjadi aplikasi Android .APK.",
+    checks,
+  };
+}
+
+export function analyzeHtmlCodeForWebToApk(htmlCode: string): {
+  canBuild: boolean;
+  status: "ready" | "warning" | "blocked";
+  summary: string;
+  checks: ValidationCheck[];
+} {
+  const trimmed = htmlCode.trim();
+  if (!trimmed) {
+    return {
+      canBuild: false,
+      status: "blocked",
+      summary: "Kode HTML masih kosong.",
+      checks: [
+        {
+          id: "html-empty",
+          label: "Konten HTML",
+          severity: "error",
+          message: "Editor HTML kosong sehingga halaman awal WebView Android tidak memiliki konten.",
+          solution: "Ketik kode HTML Anda, klik 'Template Contoh', atau unggah file .html dari komputer.",
+        },
+      ],
+    };
+  }
+
+  if (/<\?php\b/i.test(trimmed)) {
+    return {
+      canBuild: false,
+      status: "blocked",
+      summary: "Kode PHP tidak dapat dijalankan secara offline di dalam WebView Android.",
+      checks: [
+        {
+          id: "html-php-blocked",
+          label: "Sintaks Server PHP Terdeteksi",
+          severity: "error",
+          message:
+            "Terdeteksi tag `<?php ... ?>` di editor HTML. Android WebView hanya menjalankan HTML/CSS/JavaScript di sisi perangkat, bukan interpreter PHP server.",
+          solution:
+            "Upload website PHP Anda ke server/hosting terlebih dahulu, lalu masukkan URL live-nya melalui 'Opsi 1: URL Website Live'.",
+        },
+      ],
+    };
+  }
+
+  if (/^\s*import\s+[\w*{}\s,]+\s+from\s+['"]react['"]/m.test(trimmed)) {
+    return {
+      canBuild: false,
+      status: "blocked",
+      summary: "Kode mentah React JSX/TSX harus dikompilasi terlebih dahulu.",
+      checks: [
+        {
+          id: "html-raw-jsx",
+          label: "Kode Sumber React/TypeScript Mentah",
+          severity: "error",
+          message:
+            "Anda menempelkan modul React ES (`import ... from 'react'`) langsung ke Mode HTML. Browser WebView tidak dapat menjalankan sintaks JSX mentah tanpa bundler.",
+          solution:
+            "Gunakan 'Opsi 4: Mode FILE.ZIP' atau 'Opsi 2: Hubungkan GitHub' agar runner Node 22 mengompilasi proyek React Anda.",
+        },
+      ],
+    };
+  }
+
+  const hasViewport = /name=["']viewport["']/i.test(trimmed);
+  const checks: ValidationCheck[] = [
+    {
+      id: "html-structure-ok",
+      label: "Berkas HTML Siap WebView",
+      severity: "pass",
+      message: `${trimmed.length.toLocaleString("id-ID")} karakter HTML siap dibundel ke assets/www/index.html.`,
+    },
+  ];
+  if (!hasViewport) {
+    checks.push({
+      id: "html-no-viewport",
+      label: "Tag Meta Viewport Mobile",
+      severity: "warn",
+      message: "Tag `<meta name=\"viewport\">` belum terdeteksi; tampilan di layar HP mungkin terlihat terlalu kecil.",
+      solution:
+        'Tambahkan `<meta name="viewport" content="width=device-width, initial-scale=1.0">` di dalam `<head>`.',
+    });
+  }
+
+  return {
+    canBuild: true,
+    status: hasViewport ? "ready" : "warning",
+    summary: hasViewport
+      ? "Kode HTML siap dikemas menjadi aplikasi Android offline."
+      : "Kode HTML siap dikemas dengan saran penambahan meta viewport mobile.",
+    checks,
+  };
 }
 
 async function loadImageFromFile(file: File): Promise<HTMLImageElement> {

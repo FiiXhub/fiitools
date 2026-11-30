@@ -29,6 +29,21 @@ interface BuildHistoryBentoProps {
   onRefresh: () => void;
   onFocusUpload: () => void;
   onInstallUsb: (build: BuildRecord) => void;
+  title?: string;
+  subtitle?: string;
+  emptyTitle?: string;
+  emptyDescription?: string;
+  emptyActionLabel?: string;
+  colSpanClass?: string;
+}
+
+function formatBuildSourceLabel(sourceType?: string): string {
+  const st = (sourceType || "").toLowerCase();
+  if (st === "web_url" || st === "url") return "Web URL";
+  if (st === "web_github" || st === "github") return "Web GitHub";
+  if (st === "web_html" || st === "html") return "Web HTML";
+  if (st === "web_zip" || st === "zip") return "Web ZIP";
+  return "Gradle .APK";
 }
 
 function isSafeDownloadUrl(url: string | null): boolean {
@@ -62,6 +77,12 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
   onRefresh,
   onFocusUpload,
   onInstallUsb,
+  title = "Riwayat Build & Unduhan APK",
+  subtitle,
+  emptyTitle = "Belum ada permintaan build APK",
+  emptyDescription = "Unggah arsip .zip atau ambil repo GitHub pada panel konfigurasi untuk memulai build pertama.",
+  emptyActionLabel = "Mulai Build Pertama",
+  colSpanClass = "lg:col-span-7",
 }) => {
   const [statusFilter, setStatusFilter] = useState<"all" | BuildStatus>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -101,17 +122,18 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
   return (
     <section
       aria-labelledby="history-bento-heading"
-      className="bento-card flex flex-col p-6 lg:col-span-7"
+      className={`bento-card flex flex-col p-6 ${colSpanClass}`}
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 id="history-bento-heading" className="font-display text-lg font-bold text-[#111216]">
-            Riwayat Build & Unduhan APK
+            {title}
           </h2>
           <p className="mt-0.5 text-xs text-[#5a606e]">
-            {realtimeActive
-              ? "Sinkronisasi Supabase Realtime aktif · Pembaruan otomatis"
-              : "Penyimpanan persisten aktif · Pembaruan status terpantau"}
+            {subtitle ||
+              (realtimeActive
+                ? "Sinkronisasi Supabase Realtime aktif · Pembaruan otomatis"
+                : "Penyimpanan persisten aktif · Pembaruan status terpantau")}
           </p>
         </div>
 
@@ -240,13 +262,11 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
         ) : filteredBuilds.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-12 text-center">
             <p className="font-display text-sm font-semibold text-[#111216]">
-              {builds.length === 0
-                ? "Belum ada permintaan build APK"
-                : "Tidak ada build yang cocok dengan filter"}
+              {builds.length === 0 ? emptyTitle : "Tidak ada build yang cocok dengan filter"}
             </p>
             <p className="mt-1 max-w-sm text-xs leading-relaxed text-[#5a606e]">
               {builds.length === 0
-                ? "Unggah arsip .zip proyek Android pada panel sebelah kiri untuk memulai build pertama."
+                ? emptyDescription
                 : "Ubah kata kunci pencarian atau pilih status lain dari dropdown filter."}
             </p>
             {builds.length === 0 && (
@@ -255,7 +275,7 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
                 onClick={onFocusUpload}
                 className="bento-btn-primary mt-4 px-4 py-2 text-xs font-semibold"
               >
-                Mulai Build Pertama
+                {emptyActionLabel}
               </button>
             )}
           </div>
@@ -286,8 +306,8 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
                     {item.project_name}
                   </p>
                   <p className="font-mono-tabular mt-0.5 truncate text-xs text-[#5a606e]">
-                    v{item.version_name} · {item.build_type} · {item.id.slice(0, 8)} ·{" "}
-                    {formatDateTime(item.created_at)}
+                    v{item.version_name} · {item.build_type} · {formatBuildSourceLabel(item.source_type)} ·{" "}
+                    {item.id.slice(0, 8)} · {formatDateTime(item.created_at)}
                   </p>
                 </div>
 
