@@ -37,6 +37,7 @@ interface BuildHistoryBentoProps {
   onSyncBuild?: (build: BuildRecord) => void;
   onCancelBuild?: (build: BuildRecord) => void;
   onDeleteBuild?: (build: BuildRecord) => void;
+  onDownloadBuild?: (build: BuildRecord) => void;
   busyBuildId?: string | null;
   title?: string;
   subtitle?: string;
@@ -95,6 +96,7 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
   onSyncBuild,
   onCancelBuild,
   onDeleteBuild,
+  onDownloadBuild,
   busyBuildId = null,
   title = "Riwayat Build & Unduhan APK",
   subtitle,
@@ -450,15 +452,34 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
                         </button>
                       )}
 
-                      <a
-                        href={item.output_apk_url}
-                        download
-                        onClick={(e) => e.stopPropagation()}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#111216] px-3 py-1.5 text-xs font-semibold text-white whitespace-nowrap transition-transform active:scale-[0.98] hover:bg-[#b91c1c]"
-                      >
-                        <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>{isExe ? "Unduh .exe" : "Unduh .apk"}</span>
-                      </a>
+                      {onDownloadBuild ? (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDownloadBuild(item);
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#111216] px-3 py-1.5 text-xs font-semibold text-white whitespace-nowrap transition-transform active:scale-[0.98] hover:bg-[#b91c1c] disabled:opacity-50"
+                        >
+                          {isBusy ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                          <span>{isExe ? "Unduh .exe" : "Unduh .apk"}</span>
+                        </button>
+                      ) : (
+                        <a
+                          href={item.output_apk_url}
+                          download
+                          onClick={(e) => e.stopPropagation()}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#111216] px-3 py-1.5 text-xs font-semibold text-white whitespace-nowrap transition-transform active:scale-[0.98] hover:bg-[#b91c1c]"
+                        >
+                          <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{isExe ? "Unduh .exe" : "Unduh .apk"}</span>
+                        </a>
+                      )}
                     </>
                   )}
 

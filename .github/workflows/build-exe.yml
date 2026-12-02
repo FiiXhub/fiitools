@@ -427,9 +427,11 @@ jobs:
           echo "exe_file=$EXE_FILE" >> "$GITHUB_OUTPUT"
           echo "Portable .EXE ditemukan & terverifikasi: $EXE_FILE"
 
-      - name: Unggah Portable .EXE ke Supabase Storage (apk-outputs)
+      - name: Unggah Portable .EXE ke Supabase Storage atau GitHub Releases
         id: upload_exe
         if: success()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           BASE_URL="${SUPABASE_URL%/}"
@@ -438,21 +440,120 @@ jobs:
           SAFE_VERSION=$(echo "$VERSION_NAME" | tr -cd '[:alnum:]._-' | head -c 20)
           EXE_FILENAME="${SAFE_PROJECT:-desktop}-${SAFE_VERSION:-1.0.0}-portable-x64.exe"
           STORAGE_PATH="${BUILD_ID}/${EXE_FILENAME}"
+          RESP_FILE="$WORK_UNIX/upload_resp.txt"
 
-          curl -fsSL -X POST \
+          FILE_SIZE_BYTES=$(wc -c < "$EXE_FILE" | tr -d '[:space:]')
+          echo "Ukuran file Portable .EXE: ${FILE_SIZE_BYTES} bytes (${EXE_FILENAME})"
+
+          HTTP_CODE=$(curl -sS -o "$RESP_FILE" -w "%{http_code}" -X POST \
             "${BASE_URL}/storage/v1/object/apk-outputs/${STORAGE_PATH}" \
             -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
             -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
             -H "Content-Type: application/octet-stream" \
+            -H "Expect:" \
             -H "x-upsert: true" \
-            --data-binary "@${EXE_FILE}"
+            --data-binary "@${EXE_FILE}" || echo "000")
 
-          PUBLIC_EXE_URL="${BASE_URL}/storage/v1/object/public/apk-outputs/${STORAGE_PATH}"
-          echo "exe_url=$PUBLIC_EXE_URL" >> "$GITHUB_OUTPUT"
-          echo "exe_filename=$EXE_FILENAME" >> "$GITHUB_OUTPUT"
+          if [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "201" ]; then
+            PUBLIC_EXE_URL="${BASE_URL}/storage/v1/object/public/apk-outputs/${STORAGE_PATH}"
+            echo "Berhasil mengunggah Portable .EXE ke Supabase Storage: $PUBLIC_EXE_URL"
+            echo "exe_url=$PUBLIC_EXE_URL" >> "$GITHUB_OUTPUT"
+            echo "exe_filename=$EXE_FILENAME" >> "$GITHUB_OUTPUT"
+            echo "used_gh_release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Upload Supabase Storage mengembalikan HTTP ${HTTP_CODE} (umumnya batas 50 MB Supabase Free Tier). Pesan: $(cat "$RESP_FILE" 2>/dev/null || true)"
+            echo "Mengaktifkan fallback otomatis ke GitHub Releases (mendukung artefak hingga 2 GB)..."
+
+            EXE_FILE_WIN="$(cygpath -w "$EXE_FILE")" \
+            EXE_FILENAME="$EXE_FILENAME" \
+            GITHUB_REPOSITORY="${{ github.repository }}" \
+            RUN_ID="${{ github.run_id }}" \
+            python - <<'PY'
+          import json, os, sys, urllib.error, urllib.parse, urllib.request
+
+          token = os.environ["GITHUB_TOKEN"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          build_id = os.environ["BUILD_ID"]
+          run_id = os.environ["RUN_ID"]
+          project_name = os.environ.get("PROJECT_NAME") or "FiiToolsDesktop"
+          version_name = os.environ.get("VERSION_NAME") or "1.0.0"
+          exe_file = os.environ["EXE_FILE_WIN"]
+          exe_filename = os.environ["EXE_FILENAME"]
+
+          tag_name = f"fiitools-exe-{build_id[:8]}-{run_id}"
+          api_headers = {
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+              "Content-Type": "application/json",
+              "User-Agent": "fiitools-ci",
+          }
+
+          release_payload = json.dumps({
+              "tag_name": tag_name,
+              "name": f"{project_name} v{version_name} (Windows Portable .EXE)",
+              "body": f"Build ID: {build_id} | Run #{run_id}",
+              "draft": False,
+              "prerelease": False,
+          }).encode("utf-8")
+
+          req = urllib.request.Request(
+              f"https://api.github.com/repos/{repo}/releases",
+              data=release_payload,
+              method="POST",
+              headers=api_headers,
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  release_data = json.loads(resp.read().decode("utf-8"))
+          except urllib.error.HTTPError as exc:
+              err_body = exc.read().decode("utf-8", "replace")
+              print(f"Gagal membuat GitHub Release ({exc.code}): {err_body}", file=sys.stderr)
+              sys.exit(1)
+
+          upload_url = release_data["upload_url"].split("{", 1)[0]
+          asset_url = f"{upload_url}?name={urllib.parse.quote(exe_filename)}"
+          with open(exe_file, "rb") as f:
+              exe_bytes = f.read()
+
+          up_req = urllib.request.Request(
+              asset_url,
+              data=exe_bytes,
+              method="POST",
+              headers={
+                  "Authorization": f"Bearer {token}",
+                  "Accept": "application/vnd.github+json",
+                  "X-GitHub-Api-Version": "2022-11-28",
+                  "Content-Type": "application/octet-stream",
+                  "Content-Length": str(len(exe_bytes)),
+                  "User-Agent": "fiitools-ci",
+              },
+          )
+          try:
+              with urllib.request.urlopen(up_req, timeout=300) as up_resp:
+                  asset_data = json.loads(up_resp.read().decode("utf-8"))
+          except urllib.error.HTTPError as exc:
+              err_body = exc.read().decode("utf-8", "replace")
+              print(f"Gagal mengunggah aset .EXE ke GitHub Release ({exc.code}): {err_body}", file=sys.stderr)
+              sys.exit(1)
+
+          download_url = asset_data.get("browser_download_url", "")
+          if not download_url:
+              print("Error: browser_download_url kosong dari GitHub Release.", file=sys.stderr)
+              sys.exit(1)
+
+          gh_out = os.environ["GITHUB_OUTPUT"]
+          with open(gh_out, "a", encoding="utf-8") as out_f:
+              out_f.write(f"exe_url={download_url}\n")
+              out_f.write(f"exe_filename={exe_filename}\n")
+              out_f.write("used_gh_release=true\n")
+
+          print(f"Berhasil mengunggah Portable .EXE ke GitHub Release: {download_url}")
+          PY
+          fi
 
       - name: Opsional buat GitHub Release
-        if: success() && env.CREATE_RELEASE == 'true'
+        if: success() && env.CREATE_RELEASE == 'true' && steps.upload_exe.outputs.used_gh_release != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: "exe-build-${{ env.VERSION_NAME }}-${{ github.run_number }}"
@@ -466,6 +567,21 @@ jobs:
           EXE_URL="${{ steps.upload_exe.outputs.exe_url }}"
           EXE_URL="$EXE_URL" RUN_ID="${{ github.run_id }}" python - <<'PY'
           import json, os, urllib.request
+
+          class PreservePostRedirectHandler(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  if code in (301, 302, 303, 307, 308):
+                      new_headers = {k: v for k, v in req.header_items()}
+                      return urllib.request.Request(
+                          newurl,
+                          data=req.data,
+                          headers=new_headers,
+                          method=req.get_method(),
+                      )
+                  return super().redirect_request(req, fp, code, msg, headers, newurl)
+              http_error_308 = urllib.request.HTTPRedirectHandler.http_error_307
+
+          opener = urllib.request.build_opener(PreservePostRedirectHandler())
 
           base_url = os.environ["SUPABASE_URL"].rstrip("/")
           service_key = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
@@ -491,7 +607,7 @@ jobs:
                   "Prefer": "return=minimal",
               },
           )
-          with urllib.request.urlopen(req, timeout=20):
+          with opener.open(req, timeout=20):
               pass
 
           cb_url = os.environ.get("FIITOOLS_CALLBACK_URL", "").strip()
@@ -513,7 +629,7 @@ jobs:
                   },
               )
               try:
-                  with urllib.request.urlopen(cb_req, timeout=15):
+                  with opener.open(cb_req, timeout=15):
                       pass
               except Exception as exc:
                   print("Info callback:", exc)
@@ -526,6 +642,21 @@ jobs:
           RUN_URL="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           RUN_URL="$RUN_URL" RUN_ID="${{ github.run_id }}" python - <<'PY'
           import json, os, urllib.request
+
+          class PreservePostRedirectHandler(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  if code in (301, 302, 303, 307, 308):
+                      new_headers = {k: v for k, v in req.header_items()}
+                      return urllib.request.Request(
+                          newurl,
+                          data=req.data,
+                          headers=new_headers,
+                          method=req.get_method(),
+                      )
+                  return super().redirect_request(req, fp, code, msg, headers, newurl)
+              http_error_308 = urllib.request.HTTPRedirectHandler.http_error_307
+
+          opener = urllib.request.build_opener(PreservePostRedirectHandler())
 
           base_url = os.environ["SUPABASE_URL"].rstrip("/")
           service_key = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
@@ -556,7 +687,7 @@ jobs:
                   "Prefer": "return=minimal",
               },
           )
-          with urllib.request.urlopen(req, timeout=20):
+          with opener.open(req, timeout=20):
               pass
 
           cb_url = os.environ.get("FIITOOLS_CALLBACK_URL", "").strip()
@@ -578,7 +709,7 @@ jobs:
                   },
               )
               try:
-                  with urllib.request.urlopen(cb_req, timeout=15):
+                  with opener.open(cb_req, timeout=15):
                       pass
               except Exception as exc:
                   print("Info callback:", exc)

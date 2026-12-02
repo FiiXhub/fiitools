@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createClient } from "@supabase/supabase-js";
-import { Layers } from "lucide-react";
+import { FolderOpen, Layers } from "lucide-react";
 import { BentoHeader, type ActiveView } from "./components/BentoHeader";
 import { MobileBottomNav } from "./components/MobileBottomNav";
 import { ModernSelect, type ModernSelectOption } from "./components/ModernSelect";
@@ -29,11 +29,13 @@ import {
   type ConfigStatus,
 } from "./types/build";
 import type { AuthProvidersStatus, SaasUser } from "./types/saas";
+import type { WebSourceMode } from "./lib/webToApkGenerator";
 import { getAllowedOAuthOrigin } from "./lib/oauthClient";
 
 const NOTIFICATION_PREF_KEY = "fiitools_notifications_enabled";
 
 type BuilderMode = "console" | "web2apk" | "exe" | "web2exe";
+type StudioSourceMode = "zip" | "github" | "url" | "html";
 
 const BUILDER_MODE_OPTIONS: Array<ModernSelectOption<BuilderMode>> = [
   {
@@ -62,22 +64,187 @@ const BUILDER_MODE_OPTIONS: Array<ModernSelectOption<BuilderMode>> = [
   },
 ];
 
-const BUILDER_MODE_SUMMARIES: Record<BuilderMode, { title: string; subtitle: string }> = {
+const SOURCE_OPTIONS_BY_PIPELINE: Record<
+  BuilderMode,
+  Array<ModernSelectOption<StudioSourceMode>>
+> = {
+  console: [
+    {
+      value: "zip",
+      label: "1. Upload File .ZIP Android (Gradle)",
+      hint: "Arsip .zip",
+      description: "Unggah source proyek Android Studio / Gradle secara langsung",
+    },
+    {
+      value: "github",
+      label: "2. Hubungkan Repository GitHub",
+      hint: "Repo Publik / Privat",
+      description: "Ambil source proyek Android langsung dari akun atau URL GitHub",
+    },
+  ],
+  web2apk: [
+    {
+      value: "url",
+      label: "1. URL Website Live",
+      hint: "Rekomendasi Full-Stack",
+      description: "Bungkus URL website online agar tampilan & API berjalan 100% live",
+    },
+    {
+      value: "github",
+      label: "2. Hubungkan GitHub",
+      hint: "Vite / React / HTML",
+      description: "Baca repository web akun GitHub atau URL repo publik secara langsung",
+    },
+    {
+      value: "html",
+      label: "3. Mode HTML",
+      hint: "Single-File",
+      description: "Tulis kode di editor langsung atau unggah berkas .html",
+    },
+    {
+      value: "zip",
+      label: "4. Mode FILE.ZIP",
+      hint: "Statis / Node 22",
+      description: "Bundel website HTML statis atau proyek Vite / React dalam arsip .zip",
+    },
+  ],
+  exe: [
+    {
+      value: "zip",
+      label: "1. Upload File .ZIP Electron",
+      hint: "Arsip .zip",
+      description: "Unggah proyek Electron desktop (package.json + entry main) menjadi .exe",
+    },
+    {
+      value: "github",
+      label: "2. Hubungkan Repository GitHub",
+      hint: "Repo Publik / Privat",
+      description: "Ambil proyek Electron langsung dari repository GitHub Anda",
+    },
+  ],
+  web2exe: [
+    {
+      value: "url",
+      label: "1. URL Website Live",
+      hint: "Rekomendasi Full-Stack",
+      description: "Kemas website live Anda ke aplikasi desktop Windows Portable .exe",
+    },
+    {
+      value: "github",
+      label: "2. Hubungkan GitHub",
+      hint: "Vite / React / HTML",
+      description: "Ambil repository web GitHub dan kompilasi ke Windows Portable .exe",
+    },
+    {
+      value: "html",
+      label: "3. Mode HTML",
+      hint: "Single-File",
+      description: "Tulis kode HTML di editor atau unggah .html menjadi aplikasi desktop",
+    },
+    {
+      value: "zip",
+      label: "4. Mode FILE.ZIP",
+      hint: "Statis / Node 22",
+      description: "Bundel web statis atau proyek Vite / React .zip ke Windows Portable .exe",
+    },
+  ],
+};
+
+const STUDIO_OVERVIEW_META: Record<
+  BuilderMode | "empty",
+  {
+    headline: string;
+    description: string;
+    runnerLabel: string;
+    metricLabel: string;
+    historyTitle: string;
+    historySubtitle: string;
+    emptyTitle: string;
+    emptyDescription: string;
+    logTitle: string;
+    logSubtitle: string;
+    logEmptyMessage: string;
+  }
+> = {
+  empty: {
+    headline: "Build Studio Terpadu untuk Aplikasi Android .APK & Windows Portable .EXE.",
+    description:
+      "Pilih Mode Pipeline Build Studio pada langkah pertama di bawah (Build .APK Langsung, Web to .APK, Build .EXE Langsung, atau Web to .EXE), lalu pilih sumber proyek Anda. Kuota build bulanan hanya berkurang jika kompilasi berhasil.",
+    runnerLabel: "Cloud APK & Windows",
+    metricLabel: "Total Build Workspace",
+    historyTitle: "Riwayat Build & Unduhan Workspace",
+    historySubtitle: "Menampilkan seluruh riwayat kompilasi .APK dan .EXE milik akun Anda secara real-time",
+    emptyTitle: "Belum ada riwayat build di workspace",
+    emptyDescription:
+      "Pilih Mode Pipeline Build Studio di atas, tentukan sumber proyek Anda, lalu mulai kompilasi pertama Anda.",
+    logTitle: "Inspeksi Log & Jejak Build",
+    logSubtitle: "Menampilkan jejak kompilasi, ID runner GitHub Actions, dan diagnostik error tersanitasi",
+    logEmptyMessage:
+      "Pilih salah satu baris build di atas untuk memeriksa rincian proses dan log kompilasi.",
+  },
   console: {
-    title: "1. Build .APK Langsung (Proyek Android Gradle)",
-    subtitle: "Target: Android .APK · Input: File .ZIP Android Studio / Gradle atau Repo GitHub",
+    headline: "Build File .APK Langsung dari Arsip Proyek Android Anda.",
+    description:
+      "Unggah arsip proyek Gradle atau hubungkan repository GitHub, kompilasi otomatis via runner JDK 21, dan unduh file .apk hasil build secara real-time.",
+    runnerLabel: "Cloud Runner JDK 21",
+    metricLabel: "Build Langsung .APK",
+    historyTitle: "Riwayat Build & Unduhan APK (Build Langsung)",
+    historySubtitle: "Menampilkan khusus kompilasi proyek Android Gradle (.ZIP / GitHub)",
+    emptyTitle: "Belum ada build proyek Android langsung",
+    emptyDescription:
+      "Pilih sumber proyek (.ZIP atau GitHub) di atas lalu unggah proyek Android Gradle Anda untuk memulai.",
+    logTitle: "Inspeksi Log & Jejak Build (Build Langsung .APK)",
+    logSubtitle: "Menampilkan ringkasan tugas Gradle, ID runner GitHub Actions & pesan error proyek Android",
+    logEmptyMessage:
+      "Pilih baris build Android langsung di atas untuk memeriksa log kompilasi Gradle dan status APK.",
   },
   web2apk: {
-    title: "2. Build Web to .APK (Konverter WebView Instan)",
-    subtitle: "Target: Android .APK · Input: URL Website Live, Repo GitHub Web, HTML, atau Web ZIP",
+    headline: "Konversi Website menjadi Aplikasi Android .APK Native.",
+    description:
+      "Ubah URL Website Live, repository GitHub Web, kode HTML, atau bundel Vite/React .ZIP menjadi APK Android WebView lengkap dengan DownloadManager dan izin native.",
+    runnerLabel: "Cloud Runner JDK 21",
+    metricLabel: "Build Web ke .APK",
+    historyTitle: "Riwayat Build & Unduhan APK (Web ke .APK)",
+    historySubtitle: "Menampilkan khusus hasil konversi URL Website, GitHub Web, HTML & FILE.ZIP Web",
+    emptyTitle: "Belum ada riwayat konversi Web ke .APK",
+    emptyDescription:
+      "Pilih sumber proyek di atas lalu isi URL Website, Repo GitHub, HTML, atau FILE.ZIP untuk membuat APK pertama Anda.",
+    logTitle: "Inspeksi Log & Jejak Build (Web ke .APK)",
+    logSubtitle: "Log perakitan aset WebView, build Node 22 / Vite, dan status kompilasi Gradle",
+    logEmptyMessage:
+      "Pilih baris build Web ke .APK di atas untuk memeriksa detail proyek WebView, run ID, dan log kompilasi APK.",
   },
   exe: {
-    title: "3. Build .EXE Langsung (Proyek Desktop Electron)",
-    subtitle: "Target: Windows Portable .EXE (x64) · Input: File .ZIP Electron atau Repo GitHub",
+    headline: "Build File .EXE Portable dari Proyek Electron Windows Anda.",
+    description:
+      "Unggah arsip proyek Electron (.zip) atau hubungkan repository GitHub untuk dikemas menjadi satu file Windows Portable .exe x64 mandiri tanpa installer.",
+    runnerLabel: "Windows Runner x64",
+    metricLabel: "Build Langsung .EXE",
+    historyTitle: "Riwayat Build & Unduhan Windows (Build Langsung .EXE)",
+    historySubtitle: "Menampilkan khusus kompilasi proyek Electron desktop (.ZIP / GitHub)",
+    emptyTitle: "Belum ada build proyek Electron langsung",
+    emptyDescription:
+      "Pilih sumber proyek (.ZIP atau GitHub) di atas lalu unggah proyek Electron Anda untuk memulai.",
+    logTitle: "Inspeksi Log & Jejak Build (Build Langsung .EXE)",
+    logSubtitle: "Menampilkan ringkasan Electron Builder, ID runner Windows & pesan error proyek",
+    logEmptyMessage:
+      "Pilih baris build Electron langsung di atas untuk memeriksa log packaging Portable .exe.",
   },
   web2exe: {
-    title: "4. Build Web to .EXE (Konverter Desktop Instan)",
-    subtitle: "Target: Windows Portable .EXE (x64) · Input: URL Website, Repo GitHub, HTML, atau Web ZIP",
+    headline: "Konversi Website menjadi Aplikasi Windows Portable .EXE.",
+    description:
+      "Bungkus URL Website Live, repository GitHub, kode HTML, atau bundel FILE.ZIP menjadi file tunggal Windows Portable .exe x64 mandiri tanpa proses instalasi.",
+    runnerLabel: "Windows Runner x64",
+    metricLabel: "Build Web ke .EXE",
+    historyTitle: "Riwayat Build & Unduhan Windows (Web ke .EXE)",
+    historySubtitle: "Menampilkan khusus hasil konversi URL Website, GitHub Web, HTML & FILE.ZIP Web menjadi Portable .exe",
+    emptyTitle: "Belum ada riwayat konversi Web ke .EXE",
+    emptyDescription:
+      "Pilih sumber proyek di atas untuk membuat aplikasi Windows Portable .exe pertama Anda.",
+    logTitle: "Inspeksi Log & Jejak Build (Web ke .EXE)",
+    logSubtitle: "Log perakitan Electron Portable, kompilasi Node 22 / Vite, dan packaging Windows x64",
+    logEmptyMessage:
+      "Pilih baris build Web ke .EXE di atas untuk memeriksa detail proyek Electron, run ID, dan log packaging .exe.",
   },
 };
 
@@ -112,6 +279,16 @@ function resolveInitialViewFromPath(): ActiveView {
   return "console";
 }
 
+function resolveInitialPipelineFromPath(): BuilderMode | "" {
+  if (typeof window === "undefined") return "";
+  const path = window.location.pathname.toLowerCase().replace(/\/+$/, "") || "/";
+  if (path === "/apk") return "console";
+  if (path === "/web-to-apk") return "web2apk";
+  if (path === "/exe") return "exe";
+  if (path === "/web-to-exe") return "web2exe";
+  return "";
+}
+
 function getInitialPermission(): NotificationPermission | "unsupported" {
   if (typeof window === "undefined" || typeof Notification === "undefined") {
     return "unsupported";
@@ -121,6 +298,10 @@ function getInitialPermission(): NotificationPermission | "unsupported" {
 
 export default function App() {
   const [activeView, setActiveViewState] = useState<ActiveView>(resolveInitialViewFromPath);
+  const [studioPipelineMode, setStudioPipelineMode] = useState<BuilderMode | "">(
+    resolveInitialPipelineFromPath
+  );
+  const [studioSource, setStudioSource] = useState<StudioSourceMode | "">("");
   const [builds, setBuilds] = useState<BuildRecord[]>([]);
   const [loadingBuilds, setLoadingBuilds] = useState(false);
   const [buildsError, setBuildsError] = useState<string | null>(null);
@@ -139,6 +320,10 @@ export default function App() {
 
   const setActiveView = useCallback((nextView: ActiveView) => {
     setActiveViewState(nextView);
+    if (nextView === "web2apk" || nextView === "exe" || nextView === "web2exe") {
+      setStudioPipelineMode(nextView);
+      setStudioSource("");
+    }
     if (typeof window !== "undefined") {
       const targetPath = VIEW_TO_PATH[nextView] || "/";
       if (window.location.pathname !== targetPath) {
@@ -151,6 +336,8 @@ export default function App() {
     if (typeof window === "undefined") return;
     const onPopState = () => {
       setActiveViewState(resolveInitialViewFromPath());
+      setStudioPipelineMode(resolveInitialPipelineFromPath());
+      setStudioSource("");
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
@@ -429,19 +616,24 @@ export default function App() {
     loadBuilds();
   }, [currentUser?.id, loadBuilds, refreshConfigStatus, refreshProviders]);
 
-  const handleAuthSuccess = useCallback((token: string, user: SaasUser) => {
-    prevStatusMapRef.current.clear();
-    hasSeededStatusMapRef.current = false;
-    sessionTokenRef.current = token;
-    setBuilds([]);
-    setSelectedId(null);
-    setAuthError(null);
-    setSaasSessionToken(token);
-    setCurrentUser(user);
-    setAuthLoading(false);
-    setAuthModalOpen(false);
-    setActiveView("console");
-  }, []);
+  const handleAuthSuccess = useCallback(
+    (token: string, user: SaasUser) => {
+      prevStatusMapRef.current.clear();
+      hasSeededStatusMapRef.current = false;
+      sessionTokenRef.current = token;
+      setBuilds([]);
+      setSelectedId(null);
+      setAuthError(null);
+      setSaasSessionToken(token);
+      setCurrentUser(user);
+      setAuthLoading(false);
+      setAuthModalOpen(false);
+      setStudioPipelineMode("");
+      setStudioSource("");
+      setActiveView("console");
+    },
+    [setActiveView]
+  );
 
   // Listen to unified Google + GitHub OAuth popup & BroadcastChannel messages
   useEffect(() => {
@@ -535,6 +727,9 @@ export default function App() {
           return;
         }
         setBuilds((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+        if (updated.status === "success") {
+          refreshCurrentUser();
+        }
       } catch {
         // ignore malformed event
       }
@@ -624,6 +819,9 @@ export default function App() {
             return;
           }
           setBuilds((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+          if (updated.status === "success") {
+            refreshCurrentUser();
+          }
         } else if (payload.eventType === "DELETE") {
           const deletedId = (payload.old as { id: string }).id;
           setBuilds((prev) => prev.filter((b) => b.id !== deletedId));
@@ -641,21 +839,6 @@ export default function App() {
     configStatus?.publicSupabaseAnonKey,
   ]);
 
-  const handleStartBuild = () => {
-    setActiveView("console");
-    setTimeout(() => {
-      projectInputRef.current?.focus();
-      document.getElementById("upload-bento")?.scrollIntoView({ behavior: "smooth" });
-    }, 50);
-  };
-
-  const handleStartExeBuild = () => {
-    setActiveView("exe");
-    setTimeout(() => {
-      exeProjectInputRef.current?.focus();
-      document.getElementById("exe-upload-bento")?.scrollIntoView({ behavior: "smooth" });
-    }, 50);
-  };
 
   const handleLogout = async () => {
     await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
@@ -667,6 +850,8 @@ export default function App() {
     setSelectedId(null);
     setUsbInstallBuild(null);
     setQrBuild(null);
+    setStudioPipelineMode("");
+    setStudioSource("");
     setActiveView("console");
   };
 
@@ -696,9 +881,41 @@ export default function App() {
         if (data.build) {
           const updated = data.build as BuildRecord;
           setBuilds((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+          if (updated.status === "success") {
+            refreshCurrentUser();
+          }
         }
       } catch (err) {
         setBuildsError(err instanceof Error ? err.message : "Gagal sinkronisasi status build.");
+      } finally {
+        setBusyBuildId(null);
+      }
+    },
+    [refreshCurrentUser, saasAuthHeaders]
+  );
+
+  const handleDownloadBuild = useCallback(
+    async (build: BuildRecord) => {
+      if (!build.output_apk_url) return;
+      setBusyBuildId(build.id);
+      setBuildsError(null);
+      try {
+        const res = await fetch(`/api/builds/${encodeURIComponent(build.id)}/download-token`, {
+          method: "POST",
+          headers: saasAuthHeaders(),
+        });
+        const data = (await res.json()) as { downloadUrl?: string; error?: string };
+        if (!res.ok || !data.downloadUrl) {
+          throw new Error(data.error || "Gagal menyiapkan tautan unduhan.");
+        }
+        const anchor = document.createElement("a");
+        anchor.href = data.downloadUrl;
+        anchor.download = "";
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+      } catch (err) {
+        setBuildsError(err instanceof Error ? err.message : "Gagal mengunduh berkas build.");
       } finally {
         setBusyBuildId(null);
       }
@@ -778,45 +995,31 @@ export default function App() {
     [builds]
   );
 
-  const selectedDirectBuild = useMemo(
+
+  const studioVisibleBuilds = useMemo(() => {
+    if (studioPipelineMode === "console") return directApkBuilds;
+    if (studioPipelineMode === "web2apk") return web2ApkBuilds;
+    if (studioPipelineMode === "exe") return directExeBuilds;
+    if (studioPipelineMode === "web2exe") return web2ExeBuilds;
+    return builds;
+  }, [builds, directApkBuilds, directExeBuilds, studioPipelineMode, web2ApkBuilds, web2ExeBuilds]);
+
+  const selectedStudioBuild = useMemo(
     () =>
-      directApkBuilds.find((b) => b.id === selectedId) ||
-      directApkBuilds[0] ||
+      studioVisibleBuilds.find((b) => b.id === selectedId) ||
+      studioVisibleBuilds[0] ||
       null,
-    [directApkBuilds, selectedId]
+    [selectedId, studioVisibleBuilds]
   );
 
-  const selectedWebBuild = useMemo(
-    () =>
-      web2ApkBuilds.find((b) => b.id === selectedId) ||
-      web2ApkBuilds[0] ||
-      null,
-    [web2ApkBuilds, selectedId]
-  );
-
-  const selectedDirectExeBuild = useMemo(
-    () =>
-      directExeBuilds.find((b) => b.id === selectedId) ||
-      directExeBuilds[0] ||
-      null,
-    [directExeBuilds, selectedId]
-  );
-
-  const selectedWebExeBuild = useMemo(
-    () =>
-      web2ExeBuilds.find((b) => b.id === selectedId) ||
-      web2ExeBuilds[0] ||
-      null,
-    [web2ExeBuilds, selectedId]
-  );
-
-  const directMetrics = useMemo(() => {
-    const total = directApkBuilds.length;
-    const successCount = directApkBuilds.filter((b) => b.status === "success").length;
-    const activeCount = directApkBuilds.filter(
+  const studioMetrics = useMemo(() => {
+    const list = studioVisibleBuilds;
+    const total = list.length;
+    const successCount = list.filter((b) => b.status === "success").length;
+    const activeCount = list.filter(
       (b) => b.status === "queued" || b.status === "building"
     ).length;
-    const completed = directApkBuilds.filter(
+    const completed = list.filter(
       (b) => b.status === "success" || b.status === "failed"
     );
     const successRate =
@@ -831,37 +1034,31 @@ export default function App() {
         : 0;
 
     return { total, successCount, activeCount, successRate, avgSec };
-  }, [directApkBuilds]);
+  }, [studioVisibleBuilds]);
 
-  const directExeMetrics = useMemo(() => {
-    const total = directExeBuilds.length;
-    const successCount = directExeBuilds.filter((b) => b.status === "success").length;
-    const activeCount = directExeBuilds.filter(
-      (b) => b.status === "queued" || b.status === "building"
-    ).length;
-    const completed = directExeBuilds.filter(
-      (b) => b.status === "success" || b.status === "failed"
-    );
-    const successRate =
-      completed.length > 0 ? Math.round((successCount / completed.length) * 100) : 0;
+  const isBuildStudioView =
+    activeView === "console" ||
+    activeView === "web2apk" ||
+    activeView === "exe" ||
+    activeView === "web2exe";
 
-    const durationsMs = completed
-      .map((b) => new Date(b.updated_at).getTime() - new Date(b.created_at).getTime())
-      .filter((ms) => ms > 0);
-    const avgSec =
-      durationsMs.length > 0
-        ? Math.round(durationsMs.reduce((acc, v) => acc + v, 0) / durationsMs.length / 1000)
-        : 0;
-
-    return { total, successCount, activeCount, successRate, avgSec };
-  }, [directExeBuilds]);
+  const activeOverviewMeta = STUDIO_OVERVIEW_META[studioPipelineMode || "empty"];
+  const activeSourceOptions = studioPipelineMode
+    ? SOURCE_OPTIONS_BY_PIPELINE[studioPipelineMode]
+    : [];
 
   return (
     <div className={`min-h-screen px-3.5 py-4 sm:px-6 lg:px-8 ${currentUser ? "pb-24 md:pb-6" : ""}`}>
       <div className="mx-auto max-w-[1360px] space-y-4">
         <BentoHeader
           activeView={activeView}
-          onChangeView={setActiveView}
+          onChangeView={(next) => {
+            if (next === "console") {
+              setStudioPipelineMode("");
+              setStudioSource("");
+            }
+            setActiveView(next);
+          }}
           currentUser={currentUser}
           onOpenAuthModal={openAuthModal}
           onLogout={handleLogout}
@@ -895,78 +1092,42 @@ export default function App() {
           </main>
         ) : (
           <main id="console" className="space-y-4 bento-enter">
-            {(activeView === "console" ||
-              activeView === "web2apk" ||
-              activeView === "exe" ||
-              activeView === "web2exe") && (
-              <section
-                aria-label="Pemilih mode Build Studio APK dan EXE"
-                className="bento-card flex flex-col justify-between gap-3.5 px-5 py-4 sm:flex-row sm:items-center"
-              >
-                <div className="min-w-0">
-                  <span className="font-mono-tabular block text-[11px] font-semibold uppercase tracking-wide text-[#b91c1c]">
-                    Mode Pipeline Build Studio
-                  </span>
-                  <p className="mt-0.5 text-sm font-bold text-[#111216]">
-                    {BUILDER_MODE_SUMMARIES[activeView].title}
-                  </p>
-                  <p className="mt-0.5 text-xs text-[#5a606e]">
-                    {BUILDER_MODE_SUMMARIES[activeView].subtitle}
-                  </p>
-                </div>
+            {isBuildStudioView && (
+              <div className="space-y-4 bento-enter">
+                {/* FOTO 1 (PALING ATAS): Overview Workspace Bento + Live 2x2 Metrics Bento */}
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+                  <section className="bento-card flex flex-col justify-between p-6 lg:col-span-8">
+                    <div>
+                      <p className="text-xs font-medium text-[#5a606e]">
+                        Workspace Pribadi: <strong className="text-[#111216]">{currentUser.email}</strong> ·{" "}
+                        {currentUser.isOwner
+                          ? "Owner SaaS Unlimited"
+                          : `${currentUser.planName} (${currentUser.monthlyBuildUsed}/${currentUser.monthlyBuildLimit} build sukses)`}
+                      </p>
+                      <h1 className="font-display mt-2.5 max-w-2xl text-2xl font-bold tracking-tight text-[#111216] text-balance sm:text-3xl">
+                        {activeOverviewMeta.headline}
+                      </h1>
+                      <p className="mt-2.5 max-w-2xl text-sm leading-relaxed text-[#5a606e]">
+                        {activeOverviewMeta.description}
+                      </p>
+                    </div>
 
-                <div className="w-full shrink-0 sm:w-[370px]">
-                  <ModernSelect<BuilderMode>
-                    id="builder-mode-selector"
-                    ariaLabel="Pilih mode kompilasi APK atau EXE"
-                    value={activeView}
-                    options={BUILDER_MODE_OPTIONS}
-                    onChange={(nextMode) => setActiveView(nextMode)}
-                    align="right"
-                    icon={<Layers className="h-4 w-4 text-[#b91c1c]" aria-hidden="true" />}
-                  />
-                </div>
-              </section>
-            )}
+                    <div className="mt-5 flex flex-wrap items-center justify-between gap-4 border-t border-[#e2e4ea] pt-4 text-xs text-[#5a606e]">
+                      <span>
+                        Penyimpanan:{" "}
+                        <strong className="font-semibold text-[#111216]">
+                          {configStatus?.supabaseConfigured
+                            ? "Cloud Terenkripsi"
+                            : "Pratinjau Terisolasi"}
+                        </strong>{" "}
+                        · Mesin Build:{" "}
+                        <strong className="font-semibold text-[#111216]">
+                          {configStatus?.githubActionsConfigured
+                            ? `${activeOverviewMeta.runnerLabel} Aktif`
+                            : "Siap Dihubungkan"}
+                        </strong>
+                      </span>
 
-            {activeView === "console" && (
-              <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 bento-enter">
-                {/* Tenant Workspace Overview Bento */}
-                <section className="bento-card flex flex-col justify-between p-6 lg:col-span-8">
-                  <div>
-                    <p className="text-xs font-medium text-[#5a606e]">
-                      Workspace Pribadi: <strong className="text-[#111216]">{currentUser.email}</strong> ·{" "}
-                      {currentUser.isOwner
-                        ? "Owner SaaS Unlimited"
-                        : `${currentUser.planName} (${currentUser.monthlyBuildUsed}/${currentUser.monthlyBuildLimit} build)`}
-                    </p>
-                    <h1 className="font-display mt-2.5 max-w-2xl text-2xl font-bold tracking-tight text-[#111216] text-balance sm:text-3xl">
-                      Build File .APK Langsung dari Arsip Proyek Android Anda.
-                    </h1>
-                    <p className="mt-2.5 max-w-2xl text-sm leading-relaxed text-[#5a606e]">
-                      Unggah arsip proyek Gradle langsung ke penyimpanan cloud pribadi akun Anda,
-                      kompilasi otomatis via runner JDK 21, dan unduh file .apk hasil build secara
-                      real-time.
-                    </p>
-                  </div>
-
-                  <div className="mt-5 flex flex-wrap items-center justify-between gap-4 border-t border-[#e2e4ea] pt-4 text-xs text-[#5a606e]">
-                    <span>
-                      Penyimpanan:{" "}
-                      <strong className="font-semibold text-[#111216]">
-                        {configStatus?.supabaseConfigured
-                          ? "Cloud Terenkripsi"
-                          : "Pratinjau Terisolasi"}
-                      </strong>{" "}
-                      · Mesin Build:{" "}
-                      <strong className="font-semibold text-[#111216]">
-                        {configStatus?.githubActionsConfigured
-                          ? "Cloud Runner Aktif"
-                          : "Siap Dihubungkan"}
-                      </strong>
-                    </span>
-
-                    <div className="flex items-center gap-3">
                       <button
                         type="button"
                         onClick={() => setActiveView("saas")}
@@ -974,275 +1135,236 @@ export default function App() {
                       >
                         Kelola Kuota
                       </button>
-                      <span aria-hidden="true" className="text-[#cbd0dc]">·</span>
-                      <button
-                        type="button"
-                        onClick={() => setActiveView("web2apk")}
-                        className="font-semibold text-[#b91c1c] hover:underline whitespace-nowrap"
-                      >
-                        Pindah ke Web ke .APK →
-                      </button>
                     </div>
-                  </div>
-                </section>
+                  </section>
 
-                {/* Live Metrics 2x2 Bento */}
+                  <section
+                    aria-label="Ringkasan metrik Build Studio"
+                    className="bento-card grid grid-cols-2 lg:col-span-4"
+                  >
+                    <div className="border-b border-r border-[#e2e4ea] p-5">
+                      <span className="text-xs font-medium text-[#5a606e]">
+                        {activeOverviewMeta.metricLabel}
+                      </span>
+                      <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#111216]">
+                        {studioMetrics.total}
+                      </p>
+                    </div>
+                    <div className="border-b border-[#e2e4ea] p-5">
+                      <span className="text-xs font-medium text-[#5a606e]">Rasio Sukses</span>
+                      <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#16a34a]">
+                        {studioMetrics.successRate}%
+                      </p>
+                    </div>
+                    <div className="border-r border-[#e2e4ea] p-5">
+                      <span className="text-xs font-medium text-[#5a606e]">Antrean Aktif</span>
+                      <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#d97706]">
+                        {studioMetrics.activeCount}
+                      </p>
+                    </div>
+                    <div className="p-5">
+                      <span className="text-xs font-medium text-[#5a606e]">Rata-rata Durasi</span>
+                      <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#111216]">
+                        {studioMetrics.avgSec > 0 ? `${studioMetrics.avgSec}d` : "—"}
+                      </p>
+                    </div>
+                  </section>
+                </div>
+
+                {/* FOTO 2 (STEP 1): Mode Pipeline Build Studio — Default Kosong */}
                 <section
-                  aria-label="Ringkasan metrik build"
-                  className="bento-card grid grid-cols-2 lg:col-span-4"
+                  aria-label="Langkah 1 Mode Pipeline Build Studio"
+                  className="bento-card flex flex-col justify-between gap-3.5 px-5 py-4 sm:flex-row sm:items-center"
                 >
-                  <div className="border-b border-r border-[#e2e4ea] p-5">
-                    <span className="text-xs font-medium text-[#5a606e]">Build Langsung .APK</span>
-                    <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#111216]">
-                      {directMetrics.total}
-                    </p>
-                  </div>
-                  <div className="border-b border-[#e2e4ea] p-5">
-                    <span className="text-xs font-medium text-[#5a606e]">Rasio Sukses</span>
-                    <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#16a34a]">
-                      {directMetrics.successRate}%
-                    </p>
-                  </div>
-                  <div className="border-r border-[#e2e4ea] p-5">
-                    <span className="text-xs font-medium text-[#5a606e]">Antrean Aktif</span>
-                    <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#d97706]">
-                      {directMetrics.activeCount}
-                    </p>
-                  </div>
-                  <div className="p-5">
-                    <span className="text-xs font-medium text-[#5a606e]">Rata-rata Durasi</span>
-                    <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#111216]">
-                      {directMetrics.avgSec > 0 ? `${directMetrics.avgSec}d` : "—"}
-                    </p>
-                  </div>
-                </section>
-
-                <BuildUploadBento
-                  onBuildCreated={handleBuildCreated}
-                  onSwitchToWebToApk={() => setActiveView("web2apk")}
-                  inputRef={projectInputRef}
-                  saasUser={currentUser}
-                  authHeaders={saasAuthHeaders}
-                />
-
-                <BuildHistoryBento
-                  builds={directApkBuilds}
-                  loading={loadingBuilds}
-                  error={buildsError}
-                  selectedId={selectedDirectBuild?.id || null}
-                  realtimeActive={Boolean(configStatus?.supabaseRealtimeConfigured)}
-                  notificationsEnabled={notificationsEnabled}
-                  notificationPermission={notificationPermission}
-                  onToggleNotifications={handleToggleNotifications}
-                  onSelect={setSelectedId}
-                  onRefresh={loadBuilds}
-                  onFocusUpload={handleStartBuild}
-                  onInstallUsb={setUsbInstallBuild}
-                  onOpenQr={setQrBuild}
-                  onSyncBuild={handleSyncBuild}
-                  onCancelBuild={handleCancelBuild}
-                  onDeleteBuild={handleDeleteBuild}
-                  busyBuildId={busyBuildId}
-                  title="Riwayat Build & Unduhan APK (Build Langsung)"
-                  subtitle="Menampilkan khusus kompilasi proyek Android Gradle (.ZIP / GitHub)"
-                  emptyTitle="Belum ada build proyek Android langsung"
-                  emptyDescription="Unggah file .zip proyek Android Gradle atau pilih repository GitHub pada panel sebelah kiri untuk memulai."
-                  emptyActionLabel="Mulai Build .APK Pertama"
-                />
-
-                <LogInspectorBento
-                  build={selectedDirectBuild}
-                  title="Inspeksi Log & Jejak Build (Build Langsung)"
-                  subtitle="Menampilkan ringkasan tugas Gradle, ID runner GitHub Actions & pesan error proyek Android"
-                  emptyMessage="Pilih baris build Android langsung di atas untuk memeriksa log kompilasi Gradle dan status APK."
-                  onOpenQr={setQrBuild}
-                  onSyncBuild={handleSyncBuild}
-                  onCancelBuild={handleCancelBuild}
-                  busyBuildId={busyBuildId}
-                />
-              </div>
-            )}
-
-            {activeView === "web2apk" && (
-              <div className="bento-enter">
-                <WebToApkView
-                  onBuildCreated={handleWebBuildCreated}
-                  saasUser={currentUser}
-                  saasAuthHeaders={saasAuthHeaders}
-                  builds={web2ApkBuilds}
-                  loadingBuilds={loadingBuilds}
-                  buildsError={buildsError}
-                  selectedBuild={selectedWebBuild}
-                  realtimeActive={Boolean(configStatus?.supabaseRealtimeConfigured)}
-                  notificationsEnabled={notificationsEnabled}
-                  notificationPermission={notificationPermission}
-                  onToggleNotifications={handleToggleNotifications}
-                  onSelectBuild={setSelectedId}
-                  onRefreshBuilds={loadBuilds}
-                  onInstallUsb={setUsbInstallBuild}
-                  onOpenQr={setQrBuild}
-                  onSyncBuild={handleSyncBuild}
-                  onCancelBuild={handleCancelBuild}
-                  onDeleteBuild={handleDeleteBuild}
-                  busyBuildId={busyBuildId}
-                  onSwitchToDirectApk={() => setActiveView("console")}
-                />
-              </div>
-            )}
-
-            {activeView === "exe" && (
-              <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 bento-enter">
-                {/* Tenant EXE Workspace Overview Bento */}
-                <section className="bento-card flex flex-col justify-between p-6 lg:col-span-8">
-                  <div>
-                    <p className="text-xs font-medium text-[#5a606e]">
-                      Workspace Pribadi: <strong className="text-[#111216]">{currentUser.email}</strong> ·{" "}
-                      {currentUser.isOwner
-                        ? "Owner SaaS Unlimited"
-                        : `${currentUser.planName} (${currentUser.monthlyBuildUsed}/${currentUser.monthlyBuildLimit} build)`}
-                    </p>
-                    <h1 className="font-display mt-2.5 max-w-2xl text-2xl font-bold tracking-tight text-[#111216] text-balance sm:text-3xl">
-                      Build File .EXE Portable dari Proyek Electron Windows Anda.
-                    </h1>
-                    <p className="mt-2.5 max-w-2xl text-sm leading-relaxed text-[#5a606e]">
-                      Unggah arsip proyek Electron (.zip) atau hubungkan repository GitHub untuk dikemas
-                      menjadi satu file Windows Portable .exe x64 mandiri tanpa installer.
-                    </p>
-                  </div>
-
-                  <div className="mt-5 flex flex-wrap items-center justify-between gap-4 border-t border-[#e2e4ea] pt-4 text-xs text-[#5a606e]">
-                    <span>
-                      Penyimpanan:{" "}
-                      <strong className="font-semibold text-[#111216]">
-                        {configStatus?.supabaseConfigured
-                          ? "Cloud Terenkripsi"
-                          : "Pratinjau Terisolasi"}
-                      </strong>{" "}
-                      · Mesin Windows:{" "}
-                      <strong className="font-semibold text-[#111216]">
-                        {configStatus?.githubActionsConfigured
-                          ? "Windows Runner Aktif"
-                          : "Siap Dihubungkan"}
-                      </strong>
+                  <div className="min-w-0">
+                    <span className="font-mono-tabular block text-[11px] font-semibold uppercase tracking-wide text-[#b91c1c]">
+                      1. Mode Pipeline Build Studio
                     </span>
+                    <p className="mt-0.5 text-sm font-bold text-[#111216]">
+                      {studioPipelineMode
+                        ? BUILDER_MODE_OPTIONS.find((o) => o.value === studioPipelineMode)?.label
+                        : "Pilih Mode Kompilasi (.APK / .EXE)"}
+                    </p>
+                    <p className="mt-0.5 text-xs text-[#5a606e]">
+                      {studioPipelineMode
+                        ? BUILDER_MODE_OPTIONS.find((o) => o.value === studioPipelineMode)?.description
+                        : "Tentukan apakah Anda ingin membuild .APK langsung, Web to .APK, .EXE langsung, atau Web to .EXE."}
+                    </p>
+                  </div>
 
-                    <div className="flex items-center gap-3">
-                      <button
-                        type="button"
-                        onClick={() => setActiveView("saas")}
-                        className="font-semibold text-[#111216] hover:text-[#b91c1c] whitespace-nowrap"
-                      >
-                        Kelola Kuota
-                      </button>
-                      <span aria-hidden="true" className="text-[#cbd0dc]">·</span>
-                      <button
-                        type="button"
-                        onClick={() => setActiveView("web2exe")}
-                        className="font-semibold text-[#b91c1c] hover:underline whitespace-nowrap"
-                      >
-                        Pindah ke Web ke .EXE →
-                      </button>
+                  <div className="w-full shrink-0 sm:w-[390px]">
+                    <ModernSelect<BuilderMode | "">
+                      id="builder-mode-selector"
+                      ariaLabel="Pilih Mode Pipeline Build Studio"
+                      value={studioPipelineMode}
+                      placeholder="-- Pilih Mode Pipeline Build Studio --"
+                      options={BUILDER_MODE_OPTIONS}
+                      onChange={(nextMode) => {
+                        setStudioPipelineMode(nextMode);
+                        setStudioSource("");
+                        if (nextMode) {
+                          setActiveView(nextMode);
+                        }
+                      }}
+                      align="right"
+                      icon={<Layers className="h-4 w-4 text-[#b91c1c]" aria-hidden="true" />}
+                    />
+                  </div>
+                </section>
+
+                {/* FOTO 3 (STEP 2): Pilih Sumber Proyek — Muncul HANYA setelah Mode Pipeline dipilih */}
+                {studioPipelineMode !== "" && (
+                  <section
+                    aria-label="Langkah 2 Pilih Sumber Proyek"
+                    className="bento-card flex flex-col justify-between gap-3.5 px-5 py-4 sm:flex-row sm:items-center bento-enter"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-mono-tabular block text-[11px] font-semibold uppercase tracking-wide text-[#b91c1c]">
+                        2. Pilih Sumber Proyek
+                      </span>
+                      <p className="mt-0.5 text-sm font-bold text-[#111216]">
+                        {studioSource
+                          ? activeSourceOptions.find((o) => o.value === studioSource)?.label
+                          : "Pilih Sumber Masukan Proyek"}
+                      </p>
+                      <p className="mt-0.5 text-xs text-[#5a606e]">
+                        {studioSource
+                          ? activeSourceOptions.find((o) => o.value === studioSource)?.description
+                          : "Pilih asal file proyek (URL Website, GitHub, Kode HTML, atau Arsip .ZIP) untuk membuka form konfigurasi."}
+                      </p>
                     </div>
-                  </div>
-                </section>
 
-                {/* Live Metrics 2x2 Bento */}
-                <section
-                  aria-label="Ringkasan metrik build EXE"
-                  className="bento-card grid grid-cols-2 lg:col-span-4"
-                >
-                  <div className="border-b border-r border-[#e2e4ea] p-5">
-                    <span className="text-xs font-medium text-[#5a606e]">Build Langsung .EXE</span>
-                    <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#111216]">
-                      {directExeMetrics.total}
-                    </p>
-                  </div>
-                  <div className="border-b border-[#e2e4ea] p-5">
-                    <span className="text-xs font-medium text-[#5a606e]">Rasio Sukses</span>
-                    <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#16a34a]">
-                      {directExeMetrics.successRate}%
-                    </p>
-                  </div>
-                  <div className="border-r border-[#e2e4ea] p-5">
-                    <span className="text-xs font-medium text-[#5a606e]">Antrean Aktif</span>
-                    <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#d97706]">
-                      {directExeMetrics.activeCount}
-                    </p>
-                  </div>
-                  <div className="p-5">
-                    <span className="text-xs font-medium text-[#5a606e]">Rata-rata Durasi</span>
-                    <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#111216]">
-                      {directExeMetrics.avgSec > 0 ? `${directExeMetrics.avgSec}d` : "—"}
-                    </p>
-                  </div>
-                </section>
+                    <div className="w-full shrink-0 sm:w-[390px]">
+                      <ModernSelect<StudioSourceMode | "">
+                        id="project-source-selector"
+                        ariaLabel="Pilih Sumber Proyek"
+                        value={studioSource}
+                        placeholder="-- Pilih Sumber Proyek --"
+                        options={activeSourceOptions}
+                        onChange={(nextSrc) => setStudioSource(nextSrc)}
+                        align="right"
+                        icon={<FolderOpen className="h-4 w-4 text-[#b91c1c]" aria-hidden="true" />}
+                      />
+                    </div>
+                  </section>
+                )}
 
-                <ExeUploadBento
-                  onBuildCreated={handleBuildCreated}
-                  onSwitchToWebToExe={() => setActiveView("web2exe")}
-                  onSwitchToApk={() => setActiveView("console")}
-                  inputRef={exeProjectInputRef}
-                  saasUser={currentUser}
-                  authHeaders={saasAuthHeaders}
-                />
+                {/* STEP 3: Form Konfigurasi — Muncul HANYA setelah Mode Pipeline & Sumber Proyek dipilih */}
+                {studioPipelineMode === "console" && studioSource !== "" && (
+                  <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 bento-enter">
+                    <BuildUploadBento
+                      controlledSourceMode={studioSource === "github" ? "github" : "zip"}
+                      colSpanClass="lg:col-span-12"
+                      onBuildCreated={handleBuildCreated}
+                      onSwitchToWebToApk={() => {
+                        setStudioPipelineMode("web2apk");
+                        setStudioSource("zip");
+                        setActiveView("web2apk");
+                      }}
+                      inputRef={projectInputRef}
+                      saasUser={currentUser}
+                      authHeaders={saasAuthHeaders}
+                    />
+                  </div>
+                )}
 
+                {studioPipelineMode === "web2apk" && studioSource !== "" && (
+                  <div className="bento-enter">
+                    <WebToApkView
+                      controlledSourceMode={studioSource as WebSourceMode}
+                      hideOverviewAndHistory
+                      onBuildCreated={handleWebBuildCreated}
+                      saasUser={currentUser}
+                      saasAuthHeaders={saasAuthHeaders}
+                    />
+                  </div>
+                )}
+
+                {studioPipelineMode === "exe" && studioSource !== "" && (
+                  <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 bento-enter">
+                    <ExeUploadBento
+                      controlledSourceMode={studioSource === "github" ? "github" : "zip"}
+                      colSpanClass="lg:col-span-12"
+                      onBuildCreated={handleBuildCreated}
+                      onSwitchToWebToExe={() => {
+                        setStudioPipelineMode("web2exe");
+                        setStudioSource("zip");
+                        setActiveView("web2exe");
+                      }}
+                      onSwitchToApk={() => {
+                        setStudioPipelineMode("console");
+                        setStudioSource("zip");
+                        setActiveView("console");
+                      }}
+                      inputRef={exeProjectInputRef}
+                      saasUser={currentUser}
+                      authHeaders={saasAuthHeaders}
+                    />
+                  </div>
+                )}
+
+                {studioPipelineMode === "web2exe" && studioSource !== "" && (
+                  <div className="bento-enter">
+                    <WebToExeView
+                      controlledSourceMode={studioSource as WebSourceMode}
+                      hideOverviewAndHistory
+                      onBuildCreated={handleWebBuildCreated}
+                      saasUser={currentUser}
+                      saasAuthHeaders={saasAuthHeaders}
+                    />
+                  </div>
+                )}
+
+                {/* Riwayat Build & Inspeksi Log di bagian bawah */}
                 <BuildHistoryBento
-                  builds={directExeBuilds}
+                  builds={studioVisibleBuilds}
                   loading={loadingBuilds}
                   error={buildsError}
-                  selectedId={selectedDirectExeBuild?.id || null}
+                  selectedId={selectedStudioBuild?.id || null}
                   realtimeActive={Boolean(configStatus?.supabaseRealtimeConfigured)}
                   notificationsEnabled={notificationsEnabled}
                   notificationPermission={notificationPermission}
                   onToggleNotifications={handleToggleNotifications}
                   onSelect={setSelectedId}
                   onRefresh={loadBuilds}
-                  onFocusUpload={handleStartExeBuild}
-                  onInstallUsb={() => {}}
+                  onFocusUpload={() => {
+                    if (!studioPipelineMode) {
+                      document.getElementById("builder-mode-selector")?.focus();
+                    } else if (!studioSource) {
+                      document.getElementById("project-source-selector")?.focus();
+                    } else {
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    }
+                  }}
+                  onInstallUsb={setUsbInstallBuild}
+                  onOpenQr={setQrBuild}
                   onSyncBuild={handleSyncBuild}
                   onCancelBuild={handleCancelBuild}
                   onDeleteBuild={handleDeleteBuild}
+                  onDownloadBuild={handleDownloadBuild}
                   busyBuildId={busyBuildId}
-                  title="Riwayat Build & Unduhan Windows (Build Langsung .EXE)"
-                  subtitle="Menampilkan khusus kompilasi proyek Electron desktop (.ZIP / GitHub)"
-                  emptyTitle="Belum ada build proyek Electron langsung"
-                  emptyDescription="Unggah file .zip proyek Electron atau pilih repository GitHub pada panel sebelah kiri untuk memulai."
-                  emptyActionLabel="Mulai Build .EXE Pertama"
+                  colSpanClass="lg:col-span-12"
+                  title={activeOverviewMeta.historyTitle}
+                  subtitle={activeOverviewMeta.historySubtitle}
+                  emptyTitle={activeOverviewMeta.emptyTitle}
+                  emptyDescription={activeOverviewMeta.emptyDescription}
+                  emptyActionLabel={
+                    studioPipelineMode === "exe" || studioPipelineMode === "web2exe"
+                      ? "Mulai Build .EXE Pertama"
+                      : "Mulai Build Pertama"
+                  }
                 />
 
                 <LogInspectorBento
-                  build={selectedDirectExeBuild}
-                  title="Inspeksi Log & Jejak Build (Build Langsung .EXE)"
-                  subtitle="Menampilkan ringkasan Electron Builder, ID runner Windows & pesan error proyek"
-                  emptyMessage="Pilih baris build Electron langsung di atas untuk memeriksa log packaging Portable .exe."
+                  build={selectedStudioBuild}
+                  title={activeOverviewMeta.logTitle}
+                  subtitle={activeOverviewMeta.logSubtitle}
+                  emptyMessage={activeOverviewMeta.logEmptyMessage}
+                  onOpenQr={setQrBuild}
                   onSyncBuild={handleSyncBuild}
                   onCancelBuild={handleCancelBuild}
+                  onDownloadBuild={handleDownloadBuild}
                   busyBuildId={busyBuildId}
-                />
-              </div>
-            )}
-
-            {activeView === "web2exe" && (
-              <div className="bento-enter">
-                <WebToExeView
-                  onBuildCreated={handleWebBuildCreated}
-                  saasUser={currentUser}
-                  saasAuthHeaders={saasAuthHeaders}
-                  builds={web2ExeBuilds}
-                  loadingBuilds={loadingBuilds}
-                  buildsError={buildsError}
-                  selectedBuild={selectedWebExeBuild}
-                  realtimeActive={Boolean(configStatus?.supabaseRealtimeConfigured)}
-                  notificationsEnabled={notificationsEnabled}
-                  notificationPermission={notificationPermission}
-                  onToggleNotifications={handleToggleNotifications}
-                  onSelectBuild={setSelectedId}
-                  onRefreshBuilds={loadBuilds}
-                  onSyncBuild={handleSyncBuild}
-                  onCancelBuild={handleCancelBuild}
-                  onDeleteBuild={handleDeleteBuild}
-                  busyBuildId={busyBuildId}
-                  onSwitchToDirectExe={() => setActiveView("exe")}
                 />
               </div>
             )}
@@ -1325,7 +1447,11 @@ export default function App() {
               <>
                 <button
                   type="button"
-                  onClick={() => setActiveView("console")}
+                  onClick={() => {
+                    setStudioPipelineMode("");
+                    setStudioSource("");
+                    setActiveView("console");
+                  }}
                   className="hover:text-[#111216]"
                 >
                   Build Studio
@@ -1378,7 +1504,13 @@ export default function App() {
       {currentUser && (
         <MobileBottomNav
           activeView={activeView}
-          onChangeView={setActiveView}
+          onChangeView={(next) => {
+            if (next === "console") {
+              setStudioPipelineMode("");
+              setStudioSource("");
+            }
+            setActiveView(next);
+          }}
           currentUser={currentUser}
         />
       )}

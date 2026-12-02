@@ -62,6 +62,8 @@ interface BuildUploadBentoProps {
   inputRef?: React.RefObject<HTMLInputElement | null>;
   saasUser?: SaasUser | null;
   authHeaders?: () => Record<string, string>;
+  controlledSourceMode?: DirectSourceMode;
+  colSpanClass?: string;
 }
 
 function parseGitHubRepoUrl(
@@ -106,10 +108,12 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
   inputRef,
   saasUser,
   authHeaders,
+  controlledSourceMode,
+  colSpanClass = "lg:col-span-5",
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [sourceMode, setSourceMode] = useState<DirectSourceMode>("zip");
+  const [sourceMode, setSourceMode] = useState<DirectSourceMode>(controlledSourceMode || "zip");
   const [projectName, setProjectName] = useState("");
   const [versionName, setVersionName] = useState("1.0.0");
   const [buildType, setBuildType] = useState<BuildType>("debug");
@@ -175,6 +179,14 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
     },
     [maxZipMb]
   );
+
+  useEffect(() => {
+    if (controlledSourceMode && controlledSourceMode !== sourceMode) {
+      setSourceMode(controlledSourceMode);
+      setErrorMsg(null);
+      setGhPublicUrlError(null);
+    }
+  }, [controlledSourceMode, sourceMode]);
 
   // Re-validate automatically when Varian Gradle (debug/release) changes
   useEffect(() => {
@@ -590,7 +602,7 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
     <section
       id="upload-bento"
       aria-labelledby="upload-bento-heading"
-      className="bento-card p-6 lg:col-span-5"
+      className={`bento-card p-6 ${colSpanClass}`}
     >
       <div className="flex items-start justify-between gap-4">
         <div>
@@ -604,42 +616,43 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
         </div>
       </div>
 
-      {/* Source Switcher: ZIP Upload vs GitHub Repo */}
-      <div className="mt-4 grid grid-cols-2 rounded-xl bg-[#f4f5f7] p-1">
-        <button
-          type="button"
-          onClick={() => {
-            setSourceMode("zip");
-            setErrorMsg(null);
-            setGhPublicUrlError(null);
-          }}
-          className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold whitespace-nowrap transition-colors ${
-            sourceMode === "zip"
-              ? "bg-white text-[#111216] shadow-xs"
-              : "text-[#5a606e] hover:text-[#111216]"
-          }`}
-        >
-          <FileArchive className="h-3.5 w-3.5 text-[#b91c1c]" aria-hidden="true" />
-          <span>1. Upload File .ZIP</span>
-        </button>
+      {!controlledSourceMode && (
+        <div className="mt-4 grid grid-cols-2 rounded-xl bg-[#f4f5f7] p-1">
+          <button
+            type="button"
+            onClick={() => {
+              setSourceMode("zip");
+              setErrorMsg(null);
+              setGhPublicUrlError(null);
+            }}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold whitespace-nowrap transition-colors ${
+              sourceMode === "zip"
+                ? "bg-white text-[#111216] shadow-xs"
+                : "text-[#5a606e] hover:text-[#111216]"
+            }`}
+          >
+            <FileArchive className="h-3.5 w-3.5 text-[#b91c1c]" aria-hidden="true" />
+            <span>1. Upload File .ZIP</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            setSourceMode("github");
-            setErrorMsg(null);
-            setGhPublicUrlError(null);
-          }}
-          className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold whitespace-nowrap transition-colors ${
-            sourceMode === "github"
-              ? "bg-white text-[#111216] shadow-xs"
-              : "text-[#5a606e] hover:text-[#111216]"
-          }`}
-        >
-          <FolderGit2 className="h-3.5 w-3.5 text-[#b91c1c]" aria-hidden="true" />
-          <span>2. Repo GitHub</span>
-        </button>
-      </div>
+          <button
+            type="button"
+            onClick={() => {
+              setSourceMode("github");
+              setErrorMsg(null);
+              setGhPublicUrlError(null);
+            }}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold whitespace-nowrap transition-colors ${
+              sourceMode === "github"
+                ? "bg-white text-[#111216] shadow-xs"
+                : "text-[#5a606e] hover:text-[#111216]"
+            }`}
+          >
+            <FolderGit2 className="h-3.5 w-3.5 text-[#b91c1c]" aria-hidden="true" />
+            <span>2. Repo GitHub</span>
+          </button>
+        </div>
+      )}
 
       <form onSubmit={handleSubmit} className="mt-4 space-y-4">
         <div>

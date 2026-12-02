@@ -1,3 +1,5 @@
+import { Readable } from "node:stream";
+import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import express from "express";
 import type { Request, Response } from "express";
 import crypto from "node:crypto";
@@ -15,16 +17,19 @@ import {
   broadcastSaasEvent,
   createRateLimiter,
   getClientIp,
+  getSaasCryptoKey,
   hashIpForAudit,
   resolveSaasSession,
   securityHeadersMiddleware,
 } from "./security.ts";
 import {
-  checkAndConsumeBuildQuota,
+  chargeQuotaForSuccessfulBuild,
+  checkBuildQuotaEligibility,
   getPlanById,
   getUserById,
+  markBuildQuotaPending,
+  reconcilePendingSuccessfulBuildsQuota,
   recordAuditLog,
-  refundBuildQuota,
 } from "./saasStore.ts";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -173,6 +178,70 @@ function safeCompareSecret(received: string, expected: string): boolean {
   const b = Buffer.from(expected, "utf8");
   if (a.length !== b.length) return false;
   return crypto.timingSafeEqual(a, b);
+}
+
+function signBuildDownloadToken(buildId: string, userId: string, expiresAtMs: number): string {
+  const payload = `${buildId}:${userId}:${expiresAtMs}`;
+  const sig = crypto
+    .createHmac("sha256", getSaasCryptoKey())
+    .update(`dl:${payload}`)
+    .digest("base64url");
+  return `${userId}.${expiresAtMs}.${sig}`;
+}
+
+function verifyBuildDownloadToken(
+  buildId: string,
+  token: string
+): { valid: boolean; userId?: string } {
+  const parts = token.split(".");
+  if (parts.length !== 3) return { valid: false };
+  const [userId, expStr, sig] = parts;
+  const exp = Number(expStr);
+  if (!userId || !sig || !Number.isFinite(exp) || Date.now() > exp) {
+    return { valid: false };
+  }
+  const expected = signBuildDownloadToken(buildId, userId, exp);
+  if (!safeCompareSecret(token, expected)) {
+    return { valid: false };
+  }
+  return { valid: true, userId };
+}
+
+function maybeParseAllowedGithubReleaseAssetUrl(
+  rawUrl: string,
+  gh: { owner: string; repo: string }
+): { tag: string; assetName: string } | null {
+  if (!gh.owner || !gh.repo) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:" || parsed.hostname.toLowerCase() !== "github.com") {
+      return null;
+    }
+    const prefix = `/${gh.owner}/${gh.repo}/releases/download/`;
+    if (!parsed.pathname.toLowerCase().startsWith(prefix.toLowerCase())) {
+      return null;
+    }
+    const rest = parsed.pathname.slice(prefix.length);
+    const segments = rest.split("/").filter(Boolean);
+    if (segments.length !== 2) return null;
+    const tag = decodeURIComponent(segments[0]);
+    const assetName = decodeURIComponent(segments[1]);
+    if (!tag || !assetName || tag.includes("..") || assetName.includes("..")) {
+      return null;
+    }
+    return { tag, assetName };
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeDownloadFilename(name: string, fallback: string): string {
+  const cleaned = (name || "")
+    .split("/")
+    .pop()
+    ?.replace(/[^a-zA-Z0-9._-]/g, "_")
+    .slice(0, 120);
+  return cleaned || fallback;
 }
 
 function isAllowedUploadSuffix(name: string): boolean {
@@ -854,7 +923,15 @@ export async function createApiApp() {
         res.status(500).json({ error: error.message });
         return;
       }
-      res.json({ builds: data || [], source: "supabase" });
+      const rows = (data as BuildRecord[]) || [];
+      const chargedUserIds = await reconcilePendingSuccessfulBuildsQuota(rows).catch(() => []);
+      for (const uid of chargedUserIds) {
+        const refreshed = await getUserById(uid).catch(() => null);
+        if (refreshed) {
+          broadcastSaasEvent("user:updated", refreshed, "all", uid);
+        }
+      }
+      res.json({ builds: rows, source: "supabase" });
       return;
     }
 
@@ -864,6 +941,13 @@ export async function createApiApp() {
     const builds = isVerifiedOwner
       ? allBuilds
       : allBuilds.filter((b) => b.user_id === session.userId);
+    const chargedUserIds = await reconcilePendingSuccessfulBuildsQuota(builds).catch(() => []);
+    for (const uid of chargedUserIds) {
+      const refreshed = await getUserById(uid).catch(() => null);
+      if (refreshed) {
+        broadcastSaasEvent("user:updated", refreshed, "all", uid);
+      }
+    }
     res.json({ builds, source: "local" });
   });
 
@@ -1142,7 +1226,13 @@ export async function createApiApp() {
         }
       }
 
-      const quota = await checkAndConsumeBuildQuota(session.userId);
+      const { count: activeCountRaw } = await supabase
+        .from("builds")
+        .select("id", { count: "exact", head: true })
+        .eq("user_id", session.userId)
+        .in("status", ["queued", "building"]);
+
+      const quota = await checkBuildQuotaEligibility(session.userId, activeCountRaw || 0);
       if (!quota.allowed) {
         res.status(402).json({ error: quota.reason || "Kuota build paket Anda telah habis." });
         return;
@@ -1186,7 +1276,6 @@ export async function createApiApp() {
       const insertError = insertResult.error;
 
       if (insertError || !buildRow) {
-        await refundBuildQuota(session.userId).catch(() => {});
         const rawMsg = insertError?.message || "Gagal menyimpan record build di Supabase.";
         const friendlyMsg =
           rawMsg.includes("builds_source_type_check")
@@ -1199,7 +1288,6 @@ export async function createApiApp() {
       if (!gh.configured) {
         const msg =
           "Record tercatat di Supabase (status queued), tetapi GITHUB_TOKEN / GITHUB_OWNER / GITHUB_REPO belum disetel untuk memicu runner GitHub Actions.";
-        await refundBuildQuota(session.userId).catch(() => {});
         await supabase
           .from("builds")
           .update({ status: "failed", error_log: msg })
@@ -1238,7 +1326,6 @@ export async function createApiApp() {
 
       if (!ghRes.ok) {
         const errText = await ghRes.text();
-        await refundBuildQuota(session.userId).catch(() => {});
         await supabase
           .from("builds")
           .update({
@@ -1252,11 +1339,12 @@ export async function createApiApp() {
             ? ` Pastikan file .github/workflows/${targetWorkflow} ada di branch "${gh.ref}" pada repo ${gh.owner}/${gh.repo}.`
             : "";
         res.status(502).json({
-          error: `Gagal memicu GitHub Actions (${targetWorkflow}, status ${ghRes.status}).${extraHint} Kuota build Anda dikembalikan.`,
+          error: `Gagal memicu GitHub Actions (${targetWorkflow}, status ${ghRes.status}).${extraHint} Kuota build Anda tidak berkurang.`,
         });
         return;
       }
 
+      await markBuildQuotaPending(session.userId, buildRow.id);
       broadcastSaasEvent("build:created", buildRow, "all", session.userId);
       res.status(201).json({ build: buildRow });
       return;
@@ -1317,7 +1405,14 @@ export async function createApiApp() {
       return;
     }
 
-    const quota = await checkAndConsumeBuildQuota(session.userId);
+    const existing = readLocalBuilds();
+    const localActiveCount = existing.filter(
+      (b) =>
+        b.user_id === session.userId &&
+        (b.status === "queued" || b.status === "building")
+    ).length;
+
+    const quota = await checkBuildQuotaEligibility(session.userId, localActiveCount);
     if (!quota.allowed) {
       res.status(402).json({ error: quota.reason || "Kuota build paket Anda telah habis." });
       return;
@@ -1346,8 +1441,8 @@ export async function createApiApp() {
       updated_at: now,
     };
 
-    const existing = readLocalBuilds();
     writeLocalBuilds([record, ...existing.slice(0, 199)]);
+    await markBuildQuotaPending(session.userId, record.id);
     broadcastSaasEvent("build:created", record, "all", session.userId);
 
     res.status(201).json({ build: record, mode: "local" });
@@ -1400,6 +1495,12 @@ export async function createApiApp() {
         return;
       }
       if (updatedRow) {
+        if (status === "success" && updatedRow.user_id) {
+          const charged = await chargeQuotaForSuccessfulBuild(updatedRow.user_id, updatedRow.id);
+          if (charged.charged && charged.user) {
+            broadcastSaasEvent("user:updated", charged.user, "all", updatedRow.user_id);
+          }
+        }
         broadcastSaasEvent("build:updated", updatedRow, "all", updatedRow.user_id || null);
       }
       res.json({ ok: true });
@@ -1432,6 +1533,12 @@ export async function createApiApp() {
       updated_at: new Date().toISOString(),
     };
     writeLocalBuilds(builds);
+    if (status === "success" && builds[idx].user_id) {
+      const charged = await chargeQuotaForSuccessfulBuild(builds[idx].user_id!, builds[idx].id);
+      if (charged.charged && charged.user) {
+        broadcastSaasEvent("user:updated", charged.user, "all", builds[idx].user_id);
+      }
+    }
     broadcastSaasEvent("build:updated", builds[idx], "all", builds[idx].user_id || null);
     res.json({ ok: true });
   });
@@ -1770,10 +1877,37 @@ export async function createApiApp() {
         nextLog = nextLog ? `${nextLog}\n${note}` : note;
       }
 
+      let nextOutputUrl = row.output_apk_url;
+      if (nextStatus === "success" && !nextOutputUrl && matchedRun.id) {
+        const expectedTag = (row.source_type || "").toLowerCase().startsWith("exe_")
+          ? `fiitools-exe-${row.id.slice(0, 8)}-${matchedRun.id}`
+          : `fiitools-${row.id.slice(0, 8)}-${matchedRun.id}`;
+        const relRes = await fetch(
+          `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(
+            gh.repo
+          )}/releases/tags/${encodeURIComponent(expectedTag)}`,
+          { headers: ghHeaders }
+        ).catch(() => null);
+        if (relRes && relRes.ok) {
+          const relJson = (await relRes.json()) as {
+            assets?: Array<{ name?: string; browser_download_url?: string }>;
+          };
+          const matchedAsset = (relJson.assets || []).find((a) =>
+            typeof a.name === "string" &&
+            (a.name.toLowerCase().endsWith(".exe") || a.name.toLowerCase().endsWith(".apk")) &&
+            typeof a.browser_download_url === "string"
+          );
+          if (matchedAsset?.browser_download_url) {
+            nextOutputUrl = matchedAsset.browser_download_url;
+          }
+        }
+      }
+
       const changed =
         nextStatus !== row.status ||
         matchedRun.id !== row.github_run_id ||
-        nextLog !== row.error_log;
+        nextLog !== row.error_log ||
+        nextOutputUrl !== row.output_apk_url;
 
       if (changed) {
         if (supabase) {
@@ -1783,6 +1917,7 @@ export async function createApiApp() {
               status: nextStatus,
               github_run_id: matchedRun.id,
               error_log: nextLog,
+              ...(nextOutputUrl ? { output_apk_url: nextOutputUrl } : {}),
             })
             .eq("id", buildId)
             .select()
@@ -1801,6 +1936,7 @@ export async function createApiApp() {
               status: nextStatus,
               github_run_id: matchedRun.id,
               error_log: nextLog,
+              output_apk_url: nextOutputUrl,
               updated_at: new Date().toISOString(),
             };
             writeLocalBuilds(all);
@@ -1808,6 +1944,13 @@ export async function createApiApp() {
           }
         }
         broadcastSaasEvent("build:updated", row, "all", row.user_id || session.userId);
+      }
+
+      if (row.status === "success" && row.user_id) {
+        const charged = await chargeQuotaForSuccessfulBuild(row.user_id, row.id);
+        if (charged.charged && charged.user) {
+          broadcastSaasEvent("user:updated", charged.user, "all", row.user_id);
+        }
       }
 
       res.json({
@@ -1922,6 +2065,226 @@ export async function createApiApp() {
       metadata: { buildId, projectName: row.project_name },
     });
     res.json({ build: row });
+  });
+
+  // Issue a short-lived signed download URL for completed build outputs (.apk / .exe)
+  app.post("/api/builds/:id/download-token", async (req: Request, res: Response) => {
+    const session = resolveSaasSession(req);
+    if (!session) {
+      res.status(401).json({ error: "Silakan login terlebih dahulu untuk mengunduh berkas." });
+      return;
+    }
+    const dbUser = await getUserById(session.userId);
+    if (!dbUser || dbUser.is_banned) {
+      res.status(403).json({ error: "Akun Anda tidak aktif atau dinonaktifkan oleh Owner." });
+      return;
+    }
+
+    const buildId = String(req.params.id || "").trim();
+    const isVerifiedOwner =
+      session.role === "owner" && session.email.toLowerCase() === OWNER_ADMIN_EMAIL;
+
+    const supabase = getServiceSupabase();
+    let row: BuildRecord | null = null;
+    if (supabase) {
+      const { data, error } = await supabase.from("builds").select("*").eq("id", buildId).maybeSingle();
+      if (error) {
+        res.status(500).json({ error: error.message });
+        return;
+      }
+      row = data as BuildRecord | null;
+    } else {
+      row = readLocalBuilds().find((b) => b.id === buildId) || null;
+    }
+
+    if (!row) {
+      res.status(404).json({ error: "Build ID tidak ditemukan." });
+      return;
+    }
+    if (!isVerifiedOwner && row.user_id !== session.userId) {
+      res.status(403).json({ error: "Akses unduhan berkas ditolak." });
+      return;
+    }
+    if (row.status !== "success" || !row.output_apk_url) {
+      res.status(400).json({ error: "Berkas build belum siap diunduh." });
+      return;
+    }
+
+    const expiresAtMs = Date.now() + 5 * 60 * 1000;
+    const token = signBuildDownloadToken(row.id, session.userId, expiresAtMs);
+    res.json({
+      downloadUrl: `/api/builds/${encodeURIComponent(row.id)}/download?token=${encodeURIComponent(token)}`,
+      expiresInSec: 300,
+    });
+  });
+
+  // Authenticated download proxy for Supabase Storage or private GitHub Release assets
+  app.get("/api/builds/:id/download", async (req: Request, res: Response) => {
+    const buildId = String(req.params.id || "").trim();
+    const tokenParam = typeof req.query.token === "string" ? req.query.token.trim() : "";
+
+    let actorUserId: string | null = null;
+    let isVerifiedOwner = false;
+
+    const session = resolveSaasSession(req);
+    if (session) {
+      actorUserId = session.userId;
+      isVerifiedOwner =
+        session.role === "owner" && session.email.toLowerCase() === OWNER_ADMIN_EMAIL;
+    } else if (tokenParam) {
+      const verified = verifyBuildDownloadToken(buildId, tokenParam);
+      if (!verified.valid || !verified.userId) {
+        res.status(401).json({ error: "Tautan unduhan tidak valid atau sudah kedaluwarsa." });
+        return;
+      }
+      actorUserId = verified.userId;
+    } else {
+      res.status(401).json({ error: "Silakan login terlebih dahulu untuk mengunduh berkas build." });
+      return;
+    }
+
+    const actorUser = await getUserById(actorUserId);
+    if (!actorUser || actorUser.is_banned) {
+      res.status(403).json({ error: "Akun Anda tidak aktif atau dinonaktifkan oleh Owner." });
+      return;
+    }
+    if (actorUser.role === "owner" && actorUser.email.toLowerCase() === OWNER_ADMIN_EMAIL) {
+      isVerifiedOwner = true;
+    }
+
+    const supabase = getServiceSupabase();
+    let row: BuildRecord | null = null;
+    if (supabase) {
+      const { data, error } = await supabase.from("builds").select("*").eq("id", buildId).maybeSingle();
+      if (error) {
+        res.status(500).json({ error: error.message });
+        return;
+      }
+      row = data as BuildRecord | null;
+    } else {
+      row = readLocalBuilds().find((b) => b.id === buildId) || null;
+    }
+
+    if (!row) {
+      res.status(404).json({ error: "Build ID tidak ditemukan." });
+      return;
+    }
+    if (!isVerifiedOwner && row.user_id !== actorUserId) {
+      res.status(403).json({ error: "Akses unduhan berkas ditolak." });
+      return;
+    }
+    if (row.status !== "success" || !row.output_apk_url) {
+      res.status(400).json({ error: "Berkas hasil build belum tersedia." });
+      return;
+    }
+
+    const isExe = (row.source_type || "").toLowerCase().startsWith("exe_");
+    const defaultName = isExe
+      ? `${row.project_name.replace(/[^a-zA-Z0-9._-]+/g, "-")}-${row.version_name}-win-portable.exe`
+      : `${row.project_name.replace(/[^a-zA-Z0-9._-]+/g, "-")}-${row.version_name}-${row.build_type}.apk`;
+    const gh = getGithubEnv();
+    const ghReleaseTarget = maybeParseAllowedGithubReleaseAssetUrl(row.output_apk_url, gh);
+
+    try {
+      if (ghReleaseTarget) {
+        if (!gh.configured) {
+          res.status(500).json({ error: "Konfigurasi GitHub Actions tidak tersedia untuk mengambil artefak." });
+          return;
+        }
+        const releaseRes = await fetch(
+          `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(
+            gh.repo
+          )}/releases/tags/${encodeURIComponent(ghReleaseTarget.tag)}`,
+          {
+            headers: {
+              Authorization: `Bearer ${gh.token}`,
+              Accept: "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+            },
+          }
+        );
+        if (!releaseRes.ok) {
+          res.status(502).json({
+            error: `Gagal mengambil metadata GitHub Release (${releaseRes.status}).`,
+          });
+          return;
+        }
+        const releaseJson = (await releaseRes.json()) as {
+          assets?: Array<{ id?: number; name?: string; url?: string }>;
+        };
+        const asset = (releaseJson.assets || []).find(
+          (a) => a.name === ghReleaseTarget.assetName && typeof a.url === "string"
+        );
+        if (!asset?.url) {
+          res.status(404).json({ error: "Berkas artefak tidak ditemukan di GitHub Release." });
+          return;
+        }
+
+        const assetRes = await fetch(asset.url, {
+          headers: {
+            Authorization: `Bearer ${gh.token}`,
+            Accept: "application/octet-stream",
+            "X-GitHub-Api-Version": "2022-11-28",
+          },
+          redirect: "follow",
+        });
+
+        if (!assetRes.ok || !assetRes.body) {
+          res.status(502).json({
+            error: `Gagal mengunduh artefak dari GitHub Release (${assetRes.status}).`,
+          });
+          return;
+        }
+
+        const safeName = sanitizeDownloadFilename(ghReleaseTarget.assetName, defaultName);
+        res.setHeader("Content-Disposition", `attachment; filename="${safeName}"`);
+        res.setHeader(
+          "Content-Type",
+          isExe
+            ? "application/vnd.microsoft.portable-executable"
+            : "application/vnd.android.package-archive"
+        );
+        const contentLen = assetRes.headers.get("content-length");
+        if (contentLen) res.setHeader("Content-Length", contentLen);
+
+        Readable.fromWeb(assetRes.body as unknown as WebReadableStream).pipe(res);
+        return;
+      }
+
+      const sb = getSupabaseEnv();
+      const sbBase = sb.url ? sb.url.replace(/\/+$/, "") : "";
+      if (sbBase && row.output_apk_url.startsWith(`${sbBase}/storage/v1/object/`)) {
+        const upstream = await fetch(row.output_apk_url);
+        if (!upstream.ok || !upstream.body) {
+          res.status(502).json({
+            error: `Gagal mengambil berkas dari cloud storage (${upstream.status}).`,
+          });
+          return;
+        }
+        const urlName = decodeURIComponent(row.output_apk_url.split("?")[0].split("/").pop() || "");
+        const safeName = sanitizeDownloadFilename(urlName, defaultName);
+        res.setHeader("Content-Disposition", `attachment; filename="${safeName}"`);
+        res.setHeader(
+          "Content-Type",
+          isExe
+            ? "application/vnd.microsoft.portable-executable"
+            : "application/vnd.android.package-archive"
+        );
+        const contentLen = upstream.headers.get("content-length");
+        if (contentLen) res.setHeader("Content-Length", contentLen);
+
+        Readable.fromWeb(upstream.body as unknown as WebReadableStream).pipe(res);
+        return;
+      }
+
+      res.status(400).json({ error: "URL artefak hasil build tidak berada pada host yang diizinkan." });
+    } catch (err) {
+      if (!res.headersSent) {
+        res.status(502).json({
+          error: err instanceof Error ? err.message : "Gagal mengalirkan berkas unduhan.",
+        });
+      }
+    }
   });
 
   return app;

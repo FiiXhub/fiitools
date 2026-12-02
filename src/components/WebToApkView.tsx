@@ -99,8 +99,11 @@ interface WebToApkViewProps {
   onSyncBuild?: (build: BuildRecord) => void;
   onCancelBuild?: (build: BuildRecord) => void;
   onDeleteBuild?: (build: BuildRecord) => void;
+  onDownloadBuild?: (build: BuildRecord) => void;
   busyBuildId?: string | null;
   onSwitchToDirectApk?: () => void;
+  controlledSourceMode?: WebSourceMode;
+  hideOverviewAndHistory?: boolean;
 }
 
 function parseGitHubRepoUrl(
@@ -151,8 +154,11 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
   onSyncBuild,
   onCancelBuild,
   onDeleteBuild,
+  onDownloadBuild,
   busyBuildId = null,
   onSwitchToDirectApk,
+  controlledSourceMode,
+  hideOverviewAndHistory = false,
 }) => {
   const maxZipMb = saasUser?.isOwner ? 200 : saasUser?.maxZipMb || 200;
   const sourceSectionRef = useRef<HTMLElement | null>(null);
@@ -160,7 +166,7 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
   const zipFileInputRef = useRef<HTMLInputElement | null>(null);
   const iconFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [sourceMode, setSourceMode] = useState<WebSourceMode>("url");
+  const [sourceMode, setSourceMode] = useState<WebSourceMode>(controlledSourceMode || "url");
 
   // Mode 1: Live URL
   const [websiteUrl, setWebsiteUrl] = useState<string>("");
@@ -961,149 +967,162 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
     );
   };
 
+  useEffect(() => {
+    if (controlledSourceMode && controlledSourceMode !== sourceMode) {
+      setSourceMode(controlledSourceMode);
+      setErrorMsg(null);
+      setGhPublicUrlError(null);
+    }
+  }, [controlledSourceMode, sourceMode]);
+
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-      {/* Top Overview + 2x2 Metrics for Menu 2 (Web ke .APK) */}
-      <section className="bento-card flex flex-col justify-between p-6 lg:col-span-8">
-        <div>
-          <p className="text-xs font-medium text-[#5a606e]">
-            Live WebView Engine · Auto-Build Node 22 + Vite/React · Strict MIME AssetLoader · DownloadManager
-          </p>
-          <h1 className="font-display mt-2 text-2xl font-bold tracking-tight text-[#111216] sm:text-3xl">
-            Konversi Website menjadi Android .APK
-          </h1>
-          <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[#5a606e]">
-            Pilih sumber website Anda: <strong>URL Website Live</strong> (untuk web full-stack seperti{" "}
-            <span className="font-mono-tabular">fiidownloaders.my.id</span> agar semua API &amp; menu berjalan
-            100%), <strong>Hubungkan GitHub</strong>, <strong>Mode HTML</strong>, atau <strong>FILE.ZIP</strong>.
-          </p>
-        </div>
+      {!hideOverviewAndHistory && (
+        <>
+          {/* Top Overview + 2x2 Metrics for Menu 2 (Web ke .APK) */}
+          <section className="bento-card flex flex-col justify-between p-6 lg:col-span-8">
+            <div>
+              <p className="text-xs font-medium text-[#5a606e]">
+                Live WebView Engine · Auto-Build Node 22 + Vite/React · Strict MIME AssetLoader · DownloadManager
+              </p>
+              <h1 className="font-display mt-2 text-2xl font-bold tracking-tight text-[#111216] sm:text-3xl">
+                Konversi Website menjadi Android .APK
+              </h1>
+              <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[#5a606e]">
+                Pilih sumber website Anda: <strong>URL Website Live</strong> (untuk web full-stack seperti{" "}
+                <span className="font-mono-tabular">fiidownloaders.my.id</span> agar semua API &amp; menu berjalan
+                100%), <strong>Hubungkan GitHub</strong>, <strong>Mode HTML</strong>, atau <strong>FILE.ZIP</strong>.
+              </p>
+            </div>
 
-        <div className="mt-5 flex flex-wrap items-center justify-between gap-4 border-t border-[#e2e4ea] pt-4 text-xs text-[#5a606e]">
-          <span>
-            Mode terpisah khusus build <strong>Web ke .APK</strong> · Riwayat &amp; log di bawah terisolasi dari Build File .APK Langsung.
-          </span>
-          {onSwitchToDirectApk && (
-            <button
-              type="button"
-              onClick={onSwitchToDirectApk}
-              className="font-semibold text-[#b91c1c] hover:underline whitespace-nowrap"
-            >
-              Pindah ke Build File .APK Langsung →
-            </button>
-          )}
-        </div>
-      </section>
-
-      <section
-        aria-label="Ringkasan metrik Web ke APK"
-        className="bento-card grid grid-cols-2 lg:col-span-4"
-      >
-        <div className="border-b border-r border-[#e2e4ea] p-5">
-          <span className="text-xs font-medium text-[#5a606e]">Build Web ke .APK</span>
-          <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#111216]">
-            {webMetrics.total}
-          </p>
-        </div>
-        <div className="border-b border-[#e2e4ea] p-5">
-          <span className="text-xs font-medium text-[#5a606e]">Rasio Sukses</span>
-          <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#16a34a]">
-            {webMetrics.successRate}%
-          </p>
-        </div>
-        <div className="border-r border-[#e2e4ea] p-5">
-          <span className="text-xs font-medium text-[#5a606e]">Antrean Aktif</span>
-          <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#d97706]">
-            {webMetrics.activeCount}
-          </p>
-        </div>
-        <div className="p-5">
-          <span className="text-xs font-medium text-[#5a606e]">Rata-rata Durasi</span>
-          <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#111216]">
-            {webMetrics.avgSec > 0 ? `${webMetrics.avgSec}d` : "—"}
-          </p>
-        </div>
-      </section>
-
-      {/* 4-Option Source Switcher */}
-      <section ref={sourceSectionRef} className="bento-card p-6 lg:col-span-12">
-        <div className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-display text-sm font-bold text-[#111216]">
-              Pilih Sumber Proyek Web ke .APK
-            </h2>
-            <span className="text-xs text-[#5a606e]">
-              Validasi otomatis berjalan sebelum arsip dikompilasi menjadi APK
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
-            {(
-              [
-                {
-                  id: "url",
-                  title: "1. URL Website Live",
-                  desc: "Tampilan & API 100% live dari domain online",
-                  icon: Globe,
-                },
-                {
-                  id: "github",
-                  title: "2. Hubungkan GitHub",
-                  desc: "Baca repository akun GitHub Anda langsung",
-                  icon: FolderGit2,
-                },
-                {
-                  id: "html",
-                  title: "3. Mode HTML",
-                  desc: "Editor kode langsung & unggah file .html",
-                  icon: FileCode2,
-                },
-                {
-                  id: "zip",
-                  title: "4. Mode FILE.ZIP",
-                  desc: "Bundel statis atau proyek Vite / React .zip",
-                  icon: FileArchive,
-                },
-              ] as const
-            ).map((opt) => {
-              const Icon = opt.icon;
-              const active = sourceMode === opt.id;
-              return (
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-4 border-t border-[#e2e4ea] pt-4 text-xs text-[#5a606e]">
+              <span>
+                Mode terpisah khusus build <strong>Web ke .APK</strong> · Riwayat &amp; log di bawah terisolasi dari Build File .APK Langsung.
+              </span>
+              {onSwitchToDirectApk && (
                 <button
-                  key={opt.id}
                   type="button"
-                  onClick={() => {
-                    setSourceMode(opt.id);
-                    setErrorMsg(null);
-                    setGhPublicUrlError(null);
-                  }}
-                  className={`flex items-start gap-3 rounded-2xl border p-3.5 text-left transition-colors ${
-                    active
-                      ? "border-[#b91c1c] bg-red-50/40"
-                      : "border-[#e2e4ea] bg-[#f8f9fb] hover:border-[#cfd4de]"
-                  }`}
+                  onClick={onSwitchToDirectApk}
+                  className="font-semibold text-[#b91c1c] hover:underline whitespace-nowrap"
                 >
-                  <div
-                    className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                  Pindah ke Build File .APK Langsung →
+                </button>
+              )}
+            </div>
+          </section>
+
+          <section
+            aria-label="Ringkasan metrik Web ke APK"
+            className="bento-card grid grid-cols-2 lg:col-span-4"
+          >
+            <div className="border-b border-r border-[#e2e4ea] p-5">
+              <span className="text-xs font-medium text-[#5a606e]">Build Web ke .APK</span>
+              <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#111216]">
+                {webMetrics.total}
+              </p>
+            </div>
+            <div className="border-b border-[#e2e4ea] p-5">
+              <span className="text-xs font-medium text-[#5a606e]">Rasio Sukses</span>
+              <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#16a34a]">
+                {webMetrics.successRate}%
+              </p>
+            </div>
+            <div className="border-r border-[#e2e4ea] p-5">
+              <span className="text-xs font-medium text-[#5a606e]">Antrean Aktif</span>
+              <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#d97706]">
+                {webMetrics.activeCount}
+              </p>
+            </div>
+            <div className="p-5">
+              <span className="text-xs font-medium text-[#5a606e]">Rata-rata Durasi</span>
+              <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#111216]">
+                {webMetrics.avgSec > 0 ? `${webMetrics.avgSec}d` : "—"}
+              </p>
+            </div>
+          </section>
+        </>
+      )}
+
+      {!controlledSourceMode && (
+        <section ref={sourceSectionRef} className="bento-card p-6 lg:col-span-12">
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-display text-sm font-bold text-[#111216]">
+                Pilih Sumber Proyek Web ke .APK
+              </h2>
+              <span className="text-xs text-[#5a606e]">
+                Validasi otomatis berjalan sebelum arsip dikompilasi menjadi APK
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
+              {(
+                [
+                  {
+                    id: "url",
+                    title: "1. URL Website Live",
+                    desc: "Tampilan & API 100% live dari domain online",
+                    icon: Globe,
+                  },
+                  {
+                    id: "github",
+                    title: "2. Hubungkan GitHub",
+                    desc: "Baca repository akun GitHub Anda langsung",
+                    icon: FolderGit2,
+                  },
+                  {
+                    id: "html",
+                    title: "3. Mode HTML",
+                    desc: "Editor kode langsung & unggah file .html",
+                    icon: FileCode2,
+                  },
+                  {
+                    id: "zip",
+                    title: "4. Mode FILE.ZIP",
+                    desc: "Bundel statis atau proyek Vite / React .zip",
+                    icon: FileArchive,
+                  },
+                ] as const
+              ).map((opt) => {
+                const Icon = opt.icon;
+                const active = sourceMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      setSourceMode(opt.id);
+                      setErrorMsg(null);
+                      setGhPublicUrlError(null);
+                    }}
+                    className={`flex items-start gap-3 rounded-2xl border p-3.5 text-left transition-colors ${
                       active
-                        ? "bg-[#b91c1c] text-white"
-                        : "border border-[#e2e4ea] bg-white text-[#111216]"
+                        ? "border-[#b91c1c] bg-red-50/40"
+                        : "border-[#e2e4ea] bg-[#f8f9fb] hover:border-[#cfd4de]"
                     }`}
                   >
-                    <Icon className="h-4 w-4" aria-hidden="true" />
-                  </div>
-                  <div className="min-w-0">
-                    <span className="block text-xs font-bold text-[#111216]">{opt.title}</span>
-                    <span className="mt-0.5 block text-[11px] leading-snug text-[#5a606e]">
-                      {opt.desc}
-                    </span>
-                  </div>
-                </button>
-              );
-            })}
+                    <div
+                      className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                        active
+                          ? "bg-[#b91c1c] text-white"
+                          : "border border-[#e2e4ea] bg-white text-[#111216]"
+                      }`}
+                    >
+                      <Icon className="h-4 w-4" aria-hidden="true" />
+                    </div>
+                    <div className="min-w-0">
+                      <span className="block text-xs font-bold text-[#111216]">{opt.title}</span>
+                      <span className="mt-0.5 block text-[11px] leading-snug text-[#5a606e]">
+                        {opt.desc}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        </div>
-      </section>
+        </section>
+      )}
 
       {/* Left Column: Active Source Workspace */}
       <section className="bento-card flex flex-col p-6 lg:col-span-7">
@@ -2196,45 +2215,50 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
         </form>
       </section>
 
-      {/* Dedicated Menu 2 History & Log Inspector */}
-      <BuildHistoryBento
-        builds={builds}
-        loading={loadingBuilds}
-        error={buildsError}
-        selectedId={selectedBuild?.id || null}
-        realtimeActive={realtimeActive}
-        notificationsEnabled={notificationsEnabled}
-        notificationPermission={notificationPermission}
-        onToggleNotifications={onToggleNotifications}
-        onSelect={onSelectBuild}
-        onRefresh={onRefreshBuilds}
-        onFocusUpload={() => {
-          sourceSectionRef.current?.scrollIntoView({ behavior: "smooth" });
-        }}
-        onInstallUsb={onInstallUsb}
-        onOpenQr={onOpenQr}
-        onSyncBuild={onSyncBuild}
-        onCancelBuild={onCancelBuild}
-        onDeleteBuild={onDeleteBuild}
-        busyBuildId={busyBuildId}
-        colSpanClass="lg:col-span-12"
-        title="Riwayat Build & Unduhan APK (Web ke .APK)"
-        subtitle="Menampilkan khusus hasil konversi URL Website, GitHub Web, HTML & FILE.ZIP Web"
-        emptyTitle="Belum ada riwayat konversi Web ke .APK"
-        emptyDescription="Pilih sumber URL Website Live, Repo GitHub Web, HTML, atau FILE.ZIP pada form di atas untuk membuat aplikasi Android pertama Anda."
-        emptyActionLabel="Mulai Konversi Web ke .APK"
-      />
+      {!hideOverviewAndHistory && (
+        <>
+          <BuildHistoryBento
+            builds={builds}
+            loading={loadingBuilds}
+            error={buildsError}
+            selectedId={selectedBuild?.id || null}
+            realtimeActive={realtimeActive}
+            notificationsEnabled={notificationsEnabled}
+            notificationPermission={notificationPermission}
+            onToggleNotifications={onToggleNotifications}
+            onSelect={onSelectBuild}
+            onRefresh={onRefreshBuilds}
+            onFocusUpload={() => {
+              sourceSectionRef.current?.scrollIntoView({ behavior: "smooth" });
+            }}
+            onInstallUsb={onInstallUsb}
+            onOpenQr={onOpenQr}
+            onSyncBuild={onSyncBuild}
+            onCancelBuild={onCancelBuild}
+            onDeleteBuild={onDeleteBuild}
+            onDownloadBuild={onDownloadBuild}
+            busyBuildId={busyBuildId}
+            colSpanClass="lg:col-span-12"
+            title="Riwayat Build & Unduhan APK (Web ke .APK)"
+            subtitle="Menampilkan khusus hasil konversi URL Website, GitHub Web, HTML & FILE.ZIP Web"
+            emptyTitle="Belum ada riwayat konversi Web ke .APK"
+            emptyDescription="Pilih sumber URL Website Live, Repo GitHub Web, HTML, atau FILE.ZIP pada form di atas untuk membuat aplikasi Android pertama Anda."
+            emptyActionLabel="Mulai Konversi Web ke .APK"
+          />
 
-      <LogInspectorBento
-        build={selectedBuild}
-        title="Inspeksi Log & Jejak Build (Web ke .APK)"
-        subtitle="Log perakitan aset WebView, build Node 22 / Vite, dan status kompilasi Gradle"
-        emptyMessage="Pilih baris build Web ke .APK di atas untuk memeriksa detail proyek WebView, run ID, dan log kompilasi APK."
-        onOpenQr={onOpenQr}
-        onSyncBuild={onSyncBuild}
-        onCancelBuild={onCancelBuild}
-        busyBuildId={busyBuildId}
-      />
+          <LogInspectorBento
+            build={selectedBuild}
+            title="Inspeksi Log & Jejak Build (Web ke .APK)"
+            subtitle="Log perakitan aset WebView, build Node 22 / Vite, dan status kompilasi Gradle"
+            emptyMessage="Pilih baris build Web ke .APK di atas untuk memeriksa detail proyek WebView, run ID, dan log kompilasi APK."
+            onOpenQr={onOpenQr}
+            onSyncBuild={onSyncBuild}
+            onCancelBuild={onCancelBuild}
+            onDownloadBuild={onDownloadBuild}
+            busyBuildId={busyBuildId}
+          />
+        </>
+      )}
     </div>
   );
 };

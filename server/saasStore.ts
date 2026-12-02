@@ -711,7 +711,13 @@ export async function getUserById(userId: string): Promise<SaasUserRecord | null
   return store.users.find((u) => u.id === userId) || null;
 }
 
-export async function checkAndConsumeBuildQuota(userId: string): Promise<{
+const pendingQuotaBuilds = new Set<string>();
+const chargedQuotaBuilds = new Set<string>();
+
+export async function checkBuildQuotaEligibility(
+  userId: string,
+  activeBuildsCount = 0
+): Promise<{
   allowed: boolean;
   reason?: string;
   user?: SaasUserRecord;
@@ -727,20 +733,158 @@ export async function checkAndConsumeBuildQuota(userId: string): Promise<{
   const now = new Date();
   let used = user.monthly_builds_used;
   let resetAt = user.quota_reset_at;
+  let periodRolledOver = false;
+  if (now.getTime() > new Date(resetAt).getTime()) {
+    used = 0;
+    resetAt = nextMonthResetIso();
+    periodRolledOver = true;
+  }
+
+  if (periodRolledOver) {
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      await supabase
+        .from("users")
+        .update({ monthly_builds_used: 0, quota_reset_at: resetAt })
+        .eq("id", user.id);
+    } else {
+      const store = readLocalStore();
+      const idx = store.users.findIndex((u) => u.id === user.id);
+      if (idx >= 0) {
+        store.users[idx] = {
+          ...store.users[idx],
+          monthly_builds_used: 0,
+          quota_reset_at: resetAt,
+        };
+        writeLocalStore(store);
+      }
+    }
+  }
+
+  const projectedUsed = used + Math.max(0, activeBuildsCount);
+  if (user.role !== "owner" && projectedUsed >= user.monthly_build_limit) {
+    const activeNote =
+      activeBuildsCount > 0 && used < user.monthly_build_limit
+        ? ` (${activeBuildsCount} build sedang berjalan di antrean)`
+        : "";
+    return {
+      allowed: false,
+      reason: `Kuota build bulanan paket ${user.plan_id.toUpperCase()} (${user.monthly_build_limit} build) telah mencapai batas${activeNote}. Upgrade paket di menu Paket & Kuota atau tunggu antrean selesai.`,
+      user: { ...user, monthly_builds_used: used, quota_reset_at: resetAt },
+    };
+  }
+
+  return {
+    allowed: true,
+    user: { ...user, monthly_builds_used: used, quota_reset_at: resetAt },
+  };
+}
+
+export async function markBuildQuotaPending(
+  userId: string,
+  buildId: string
+): Promise<void> {
+  if (!userId || !buildId) return;
+  pendingQuotaBuilds.add(buildId);
+  await recordAuditLog({
+    userId,
+    action: "quota.pending",
+    severity: "info",
+    metadata: { buildId },
+  });
+}
+
+async function hasAuditBuildAction(
+  action: "quota.pending" | "quota.charged",
+  buildId: string
+): Promise<boolean> {
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    try {
+      const { data } = await supabase
+        .from("audit_logs")
+        .select("id")
+        .eq("action", action)
+        .filter("metadata->>buildId", "eq", buildId)
+        .limit(1);
+      if (Array.isArray(data) && data.length > 0) {
+        return true;
+      }
+    } catch {
+      // Fallback below
+    }
+    return false;
+  }
+  const store = readLocalStore();
+  return store.auditLogs.some(
+    (entry) => entry.action === action && entry.metadata?.buildId === buildId
+  );
+}
+
+export async function chargeQuotaForSuccessfulBuild(
+  userId: string,
+  buildId: string,
+  options?: { requirePending?: boolean }
+): Promise<{
+  charged: boolean;
+  user: SaasUserRecord | null;
+}> {
+  if (!userId || !buildId) {
+    return { charged: false, user: null };
+  }
+
+  if (chargedQuotaBuilds.has(buildId)) {
+    return { charged: false, user: await getUserById(userId) };
+  }
+
+  const alreadyCharged = await hasAuditBuildAction("quota.charged", buildId);
+  if (alreadyCharged) {
+    chargedQuotaBuilds.add(buildId);
+    pendingQuotaBuilds.delete(buildId);
+    return { charged: false, user: await getUserById(userId) };
+  }
+
+  if (options?.requirePending && !pendingQuotaBuilds.has(buildId)) {
+    const hasPending = await hasAuditBuildAction("quota.pending", buildId);
+    if (!hasPending) {
+      return { charged: false, user: await getUserById(userId) };
+    }
+  }
+
+  const user = await getUserById(userId);
+  if (!user) {
+    return { charged: false, user: null };
+  }
+
+  chargedQuotaBuilds.add(buildId);
+  pendingQuotaBuilds.delete(buildId);
+
+  if (user.role === "owner") {
+    await recordAuditLog({
+      userId: user.id,
+      actorEmail: user.email,
+      action: "quota.charged",
+      severity: "info",
+      metadata: { buildId, ownerExempt: true },
+    });
+    return { charged: false, user };
+  }
+
+  const now = new Date();
+  let used = user.monthly_builds_used;
+  let resetAt = user.quota_reset_at;
   if (now.getTime() > new Date(resetAt).getTime()) {
     used = 0;
     resetAt = nextMonthResetIso();
   }
-
-  if (user.role !== "owner" && used >= user.monthly_build_limit) {
-    return {
-      allowed: false,
-      reason: `Kuota build bulanan paket ${user.plan_id.toUpperCase()} (${user.monthly_build_limit} build) telah habis. Upgrade paket di menu Paket & Kuota.`,
-      user,
-    };
-  }
-
   const nextUsed = used + 1;
+
+  let updatedUser: SaasUserRecord = {
+    ...user,
+    monthly_builds_used: nextUsed,
+    quota_reset_at: resetAt,
+  };
+
   const supabase = getSupabaseClient();
   if (supabase) {
     const { data: updated } = await supabase
@@ -749,37 +893,56 @@ export async function checkAndConsumeBuildQuota(userId: string): Promise<{
       .eq("id", user.id)
       .select("*")
       .single();
-    return { allowed: true, user: (updated as SaasUserRecord) || { ...user, monthly_builds_used: nextUsed } };
+    if (updated) {
+      updatedUser = updated as SaasUserRecord;
+    }
+  } else {
+    const store = readLocalStore();
+    const idx = store.users.findIndex((u) => u.id === user.id);
+    if (idx >= 0) {
+      store.users[idx] = updatedUser;
+      writeLocalStore(store);
+    }
   }
 
-  const store = readLocalStore();
-  const idx = store.users.findIndex((u) => u.id === user.id);
-  if (idx >= 0) {
-    store.users[idx] = { ...store.users[idx], monthly_builds_used: nextUsed, quota_reset_at: resetAt };
-    writeLocalStore(store);
-    return { allowed: true, user: store.users[idx] };
-  }
-  return { allowed: true, user };
+  await recordAuditLog({
+    userId: user.id,
+    actorEmail: user.email,
+    action: "quota.charged",
+    severity: "info",
+    metadata: { buildId, monthlyBuildsUsed: nextUsed },
+  });
+
+  return { charged: true, user: updatedUser };
 }
 
-export async function refundBuildQuota(userId: string): Promise<void> {
-  const user = await getUserById(userId);
-  if (!user || user.monthly_builds_used <= 0) return;
-  const nextUsed = Math.max(0, user.monthly_builds_used - 1);
-  const supabase = getSupabaseClient();
-  if (supabase) {
-    await supabase
-      .from("users")
-      .update({ monthly_builds_used: nextUsed })
-      .eq("id", user.id);
-    return;
+export async function reconcilePendingSuccessfulBuildsQuota(
+  builds: Array<{ id: string; user_id?: string | null; status: string }>
+): Promise<string[]> {
+  const chargedUserIds = new Set<string>();
+  for (const b of builds) {
+    if (b.status !== "success" || !b.user_id) continue;
+    if (chargedQuotaBuilds.has(b.id)) continue;
+    const res = await chargeQuotaForSuccessfulBuild(b.user_id, b.id, {
+      requirePending: true,
+    });
+    if (res.charged && res.user) {
+      chargedUserIds.add(res.user.id);
+    }
   }
-  const store = readLocalStore();
-  const idx = store.users.findIndex((u) => u.id === user.id);
-  if (idx >= 0) {
-    store.users[idx] = { ...store.users[idx], monthly_builds_used: nextUsed };
-    writeLocalStore(store);
-  }
+  return Array.from(chargedUserIds);
+}
+
+export async function checkAndConsumeBuildQuota(userId: string): Promise<{
+  allowed: boolean;
+  reason?: string;
+  user?: SaasUserRecord;
+}> {
+  return checkBuildQuotaEligibility(userId, 0);
+}
+
+export async function refundBuildQuota(_userId: string): Promise<void> {
+  // No-op: quota is deducted strictly upon build success.
 }
 
 export async function listAllUsers(): Promise<SaasUserRecord[]> {

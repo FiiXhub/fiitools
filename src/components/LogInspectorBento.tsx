@@ -24,6 +24,7 @@ interface LogInspectorBentoProps {
   onOpenQr?: (build: BuildRecord) => void;
   onSyncBuild?: (build: BuildRecord) => void;
   onCancelBuild?: (build: BuildRecord) => void;
+  onDownloadBuild?: (build: BuildRecord) => void;
   busyBuildId?: string | null;
 }
 
@@ -138,6 +139,7 @@ export const LogInspectorBento: React.FC<LogInspectorBentoProps> = ({
   onOpenQr,
   onSyncBuild,
   onCancelBuild,
+  onDownloadBuild,
   busyBuildId = null,
 }) => {
   const [copied, setCopied] = useState(false);
@@ -340,14 +342,30 @@ export const LogInspectorBento: React.FC<LogInspectorBentoProps> = ({
                   </button>
                 )}
 
-                <a
-                  href={build.output_apk_url}
-                  download
-                  className="bento-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold whitespace-nowrap"
-                >
-                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{isExe ? "Unduh .EXE" : "Unduh .APK"}</span>
-                </a>
+                {onDownloadBuild ? (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => onDownloadBuild(build)}
+                    className="bento-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold whitespace-nowrap disabled:opacity-50"
+                  >
+                    {isBusy ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    <span>{isExe ? "Unduh .EXE" : "Unduh .APK"}</span>
+                  </button>
+                ) : (
+                  <a
+                    href={build.output_apk_url}
+                    download
+                    className="bento-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold whitespace-nowrap"
+                  >
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{isExe ? "Unduh .EXE" : "Unduh .APK"}</span>
+                  </a>
+                )}
               </>
             )}
 
