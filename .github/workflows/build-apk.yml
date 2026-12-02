@@ -220,10 +220,26 @@ jobs:
             npm -v
 
             cd "$WEB_SRC"
+            if ! node -e "const p=require('./package.json'); if(!p.scripts||!p.scripts.build){process.exit(1)}"; then
+              echo "Error: web_source/package.json tidak memiliki script 'build' pada bagian scripts."
+              exit 1
+            fi
+
             if [ -f "package-lock.json" ]; then
-              npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+              if ! npm ci --no-audit --no-fund; then
+                echo "npm ci gagal; mencoba ulang dengan --legacy-peer-deps..."
+                rm -rf node_modules
+                if ! npm ci --legacy-peer-deps --no-audit --no-fund; then
+                  echo "Fallback ke npm install --legacy-peer-deps untuk menyelesaikan konflik peer dependency..."
+                  npm install --legacy-peer-deps --no-audit --no-fund
+                fi
+              fi
             else
-              npm install --no-audit --no-fund
+              if ! npm install --no-audit --no-fund; then
+                echo "Terdeteksi konflik peer dependency (ERESOLVE); mencoba ulang dengan --legacy-peer-deps..."
+                rm -rf node_modules
+                npm install --legacy-peer-deps --no-audit --no-fund
+              fi
             fi
 
             # Pastikan Next.js dengan output default tetap mencoba export bila tidak punya server API
@@ -251,6 +267,7 @@ jobs:
             rm -rf "$WWW_DEST"
             mkdir -p "$WWW_DEST"
             cp -a "$OUT_DIR/." "$WWW_DEST/"
+            find "$WWW_DEST" -type f \( -iname "*.apk" -o -iname "*.aab" -o -iname "*.exe" -o -iname "*.msi" -o -iname "*.dmg" -o -iname "*.ipa" \) -delete
             rm -rf "$WEB_SRC"
             echo "Berhasil memaketkan hasil build web dari $(basename "$OUT_DIR")/ ke app/src/main/assets/www/"
           } 2>&1 | tee "$RUNNER_TEMP/fiitools_work/web_build.log" || {
@@ -265,17 +282,16 @@ jobs:
           SRC_DIR="$RUNNER_TEMP/fiitools_work/src"
           ERR_FILE="$RUNNER_TEMP/fiitools_work/gradle_error.log"
 
-          # Prioritaskan ./android-admin-listener jika ada di workspace atau di dalam arsip ekstrak
-          if [ -d "$SRC_DIR/android-admin-listener" ] && ( [ -f "$SRC_DIR/android-admin-listener/gradlew" ] || [ -f "$SRC_DIR/android-admin-listener/settings.gradle.kts" ] || [ -f "$SRC_DIR/android-admin-listener/settings.gradle" ] || [ -f "$SRC_DIR/android-admin-listener/build.gradle.kts" ] || [ -f "$SRC_DIR/android-admin-listener/build.gradle" ] ); then
-            if [ -f "$SRC_DIR/android-admin-listener/gradlew" ]; then
-              GRADLEW_PATH="$SRC_DIR/android-admin-listener/gradlew"
-            else
-              PROJECT_DIR="$SRC_DIR/android-admin-listener"
-            fi
+          # Hapus folder web_source sisa jika masih ada agar tidak mengganggu pencarian modul Gradle
+          if [ -d "$SRC_DIR/web_source" ]; then
+            rm -rf "$SRC_DIR/web_source"
           fi
 
-          if [ -z "${GRADLEW_PATH:-}" ] && [ -z "${PROJECT_DIR:-}" ]; then
-            GRADLEW_PATH=$(find "$SRC_DIR" -maxdepth 4 -name "gradlew" | head -n 1 || true)
+          # Prioritaskan root $SRC_DIR terlebih dahulu, lalu cari proyek Gradle terdangkal di arsip pengguna
+          if [ -f "$SRC_DIR/gradlew" ]; then
+            GRADLEW_PATH="$SRC_DIR/gradlew"
+          else
+            GRADLEW_PATH=$(find "$SRC_DIR" -maxdepth 4 -name "gradlew" | awk '{ print gsub("/","/"), $0 }' | sort -n | head -n 1 | cut -d' ' -f2- || true)
           fi
 
           if [ -n "${GRADLEW_PATH:-}" ]; then
@@ -284,17 +300,13 @@ jobs:
             chmod +x "$PROJECT_DIR/gradlew"
             GRADLE_CMD="./gradlew"
           else
-            if [ -z "${PROJECT_DIR:-}" ]; then
-              SETTINGS_PATH=$(find "$SRC_DIR" -maxdepth 4 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) | awk '{ print gsub("/","/"), $0 }' | sort -n | head -n 1 | cut -d' ' -f2- || true)
-              if [ -n "$SETTINGS_PATH" ]; then
-                PROJECT_DIR=$(dirname "$SETTINGS_PATH")
-              else
-                BUILD_GRADLE_PATH=$(find "$SRC_DIR" -maxdepth 4 \( -name "build.gradle.kts" -o -name "build.gradle" \) | awk '{ print gsub("/","/"), $0 }' | sort -n | head -n 1 | cut -d' ' -f2- || true)
-                if [ -n "$BUILD_GRADLE_PATH" ]; then
-                  PROJECT_DIR=$(dirname "$BUILD_GRADLE_PATH")
-                elif [ -d "./android-admin-listener" ]; then
-                  PROJECT_DIR="$(pwd)/android-admin-listener"
-                fi
+            SETTINGS_PATH=$(find "$SRC_DIR" -maxdepth 4 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) | awk '{ print gsub("/","/"), $0 }' | sort -n | head -n 1 | cut -d' ' -f2- || true)
+            if [ -n "$SETTINGS_PATH" ]; then
+              PROJECT_DIR=$(dirname "$SETTINGS_PATH")
+            else
+              BUILD_GRADLE_PATH=$(find "$SRC_DIR" -maxdepth 4 \( -name "build.gradle.kts" -o -name "build.gradle" \) | awk '{ print gsub("/","/"), $0 }' | sort -n | head -n 1 | cut -d' ' -f2- || true)
+              if [ -n "$BUILD_GRADLE_PATH" ]; then
+                PROJECT_DIR=$(dirname "$BUILD_GRADLE_PATH")
               fi
             fi
 
@@ -481,10 +493,20 @@ jobs:
           ERR_FILE="$RUNNER_TEMP/fiitools_work/gradle_error.log"
           BUILD_LOG="$RUNNER_TEMP/fiitools_work/gradle_build.log"
 
+          # Bersihkan artefak APK/AAB lama sebelum kompilasi agar hanya 1 APK target hasil build baru yang diproses
+          find "$PROJECT_DIR" -type d -path "*/build/outputs/apk" -exec rm -rf {} + 2>/dev/null || true
+          find "$PROJECT_DIR" -type f \( -name "*.apk" -o -name "*.aab" \) ! -path "*/src/*" -delete 2>/dev/null || true
+
           if [ "$BUILD_TYPE" = "release" ]; then
-            TASK="assembleRelease"
+            VARIANT_TASK="assembleRelease"
           else
-            TASK="assembleDebug"
+            VARIANT_TASK="assembleDebug"
+          fi
+
+          if [ -f "$PROJECT_DIR/app/build.gradle.kts" ] || [ -f "$PROJECT_DIR/app/build.gradle" ]; then
+            TASK=":app:${VARIANT_TASK}"
+          else
+            TASK="$VARIANT_TASK"
           fi
 
           set -o pipefail
@@ -584,16 +606,41 @@ jobs:
             exit 1
           fi
 
-          APK_FILE=$(find "$PROJECT_DIR" -type f -path "*/build/outputs/apk/${BUILD_TYPE}/*.apk" ! -name "*-unaligned.apk" ! -name "*-unsigned.apk" | head -n 1)
-          if [ -z "$APK_FILE" ]; then
-            APK_FILE=$(find "$PROJECT_DIR" -type f -path "*/build/outputs/apk/${BUILD_TYPE}/*.apk" ! -name "*-unaligned.apk" | head -n 1)
+          # Pilih HANYA satu APK sesuai varian (debug/release), kecualikan androidTest, unaligned, dan varian berlawanan
+          if [ "$BUILD_TYPE" = "release" ]; then
+            OTHER_TYPE_EXCLUDE="debug"
+          else
+            OTHER_TYPE_EXCLUDE="release"
           fi
+
+          APK_FILE=$(find "$PROJECT_DIR/app/build/outputs/apk" -type f -name "*.apk" \
+            \( -path "*/${BUILD_TYPE}/*" -o -iname "*-${BUILD_TYPE}*.apk" \) \
+            ! -iname "*androidTest*" ! -iname "*-unaligned.apk" ! -iname "*-unsigned.apk" \
+            ! -iname "*-${OTHER_TYPE_EXCLUDE}*.apk" 2>/dev/null | head -n 1 || true)
+
           if [ -z "$APK_FILE" ]; then
-            APK_FILE=$(find "$PROJECT_DIR" -type f -name "*.apk" ! -name "*-unaligned.apk" | head -n 1)
+            APK_FILE=$(find "$PROJECT_DIR" -type f -path "*/build/outputs/apk/*" -name "*.apk" \
+              \( -path "*/${BUILD_TYPE}/*" -o -iname "*-${BUILD_TYPE}*.apk" \) \
+              ! -iname "*androidTest*" ! -iname "*-unaligned.apk" ! -iname "*-unsigned.apk" \
+              ! -iname "*-${OTHER_TYPE_EXCLUDE}*.apk" 2>/dev/null | head -n 1 || true)
           fi
 
           if [ -z "$APK_FILE" ]; then
-            echo "Build selesai tetapi file .apk output tidak ditemukan." > "$ERR_FILE"
+            APK_FILE=$(find "$PROJECT_DIR/app/build/outputs/apk" -type f -name "*.apk" \
+              \( -path "*/${BUILD_TYPE}/*" -o -iname "*-${BUILD_TYPE}*.apk" \) \
+              ! -iname "*androidTest*" ! -iname "*-unaligned.apk" \
+              ! -iname "*-${OTHER_TYPE_EXCLUDE}*.apk" 2>/dev/null | head -n 1 || true)
+          fi
+
+          if [ -z "$APK_FILE" ]; then
+            APK_FILE=$(find "$PROJECT_DIR" -type f -path "*/build/outputs/apk/*" -name "*.apk" \
+              \( -path "*/${BUILD_TYPE}/*" -o -iname "*-${BUILD_TYPE}*.apk" \) \
+              ! -iname "*androidTest*" ! -iname "*-unaligned.apk" \
+              ! -iname "*-${OTHER_TYPE_EXCLUDE}*.apk" 2>/dev/null | head -n 1 || true)
+          fi
+
+          if [ -z "$APK_FILE" ]; then
+            echo "Build selesai tetapi file .apk varian ${BUILD_TYPE} yang valid tidak ditemukan." > "$ERR_FILE"
             exit 1
           fi
 
@@ -634,10 +681,16 @@ jobs:
                 --key-pass "pass:fiitools_ci" \
                 --out "$SIGNED_APK" \
                 "$WORK_APK"
+              if [ "$SIGNED_APK" != "$APK_FILE" ]; then
+                rm -f "$APK_FILE"
+              fi
               APK_FILE="$SIGNED_APK"
               rm -f "$WORK_APK"
             fi
           fi
+
+          # Hapus APK sisa/intermediate lainnya di folder output agar hanya tersisa 1 APK target
+          find "$PROJECT_DIR" -type f -path "*/build/outputs/apk/*" -name "*.apk" ! -samefile "$APK_FILE" -delete 2>/dev/null || true
 
           echo "apk_file=$APK_FILE" >> "$GITHUB_OUTPUT"
           echo "APK ditemukan & terverifikasi: $APK_FILE"

@@ -74,7 +74,12 @@ function isSystemJunkEntry(normalizedPath: string): boolean {
 
 function isBloatBuildOrDepEntry(normalizedPath: string): boolean {
   const parts = normalizedPath.split("/").filter(Boolean);
-  return parts.some((p) => IGNORED_BLOAT_DIRS.has(p.toLowerCase()));
+  if (parts.some((p) => IGNORED_BLOAT_DIRS.has(p.toLowerCase()))) return true;
+  const lower = normalizedPath.toLowerCase();
+  if ((lower.endsWith(".apk") || lower.endsWith(".aab")) && !lower.includes("/src/")) {
+    return true;
+  }
+  return false;
 }
 
 function validateZipEntryPath(rawName: string): {
@@ -279,9 +284,9 @@ export async function analyzeAndroidProjectZip(
   if (skippedBloatCount > 0) {
     checks.push({
       id: "bloat-pruned",
-      label: "Filter Otomatis node_modules & Cache Gradle",
+      label: "Filter Otomatis node_modules, Cache & APK Lama",
       severity: "pass",
-      message: `${skippedBloatCount.toLocaleString("id-ID")} berkas dependensi/cache (node_modules/, .gradle/, build/, .git/) otomatis diabaikan & dipangkas sebelum kompilasi.`,
+      message: `${skippedBloatCount.toLocaleString("id-ID")} berkas dependensi/cache/artefak lama (node_modules/, .gradle/, build/, *.apk) otomatis diabaikan & dipangkas sebelum kompilasi.`,
     });
   }
 

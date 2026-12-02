@@ -13,6 +13,7 @@ import {
 } from "./security.ts";
 import {
   SAAS_PLANS,
+  cancelInvoiceByActor,
   createCheckoutInvoice,
   getUserById,
   listAllInvoices,
@@ -21,6 +22,7 @@ import {
   listInvoicesForUser,
   markInvoicePaidByOwner,
   recordAuditLog,
+  resetUserQuotaByOwner,
   toggleUserBanByOwner,
   updateUserPlanByOwner,
   type PlanId,
@@ -272,6 +274,104 @@ export function registerSaasRoutes(
 
     broadcastSaasEvent("invoice:paid", result.invoice, "all", result.invoice.user_id);
     res.json(result);
+  });
+
+  // 7b. Cancel user's own pending invoice
+  app.post("/api/saas/invoices/:id/cancel", async (req: Request, res: Response) => {
+    const session = requireAuthenticatedUser(req, res);
+    if (!session) return;
+
+    try {
+      const cancelled = await cancelInvoiceByActor({
+        invoiceId: req.params.id,
+        actorUserId: session.userId,
+        isOwner: false,
+      });
+      if (!cancelled) {
+        res.status(404).json({ error: "Invoice tidak ditemukan atau bukan milik akun Anda." });
+        return;
+      }
+
+      await recordAuditLog({
+        userId: session.userId,
+        actorEmail: session.email,
+        action: "saas.invoice.cancelled",
+        ipHash: hashIpForAudit(getClientIp(req)),
+        userAgent: req.headers["user-agent"],
+        severity: "info",
+        metadata: { invoiceId: cancelled.id, ref: cancelled.external_ref },
+      });
+
+      res.json({ invoice: cancelled });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : "Gagal membatalkan invoice.",
+      });
+    }
+  });
+
+  // 7c. Owner Action: Cancel/expire pending invoice
+  app.post("/api/admin/invoices/:id/cancel", async (req: Request, res: Response) => {
+    const owner = await requireOwnerAdmin(req, res);
+    if (!owner) return;
+
+    try {
+      const cancelled = await cancelInvoiceByActor({
+        invoiceId: req.params.id,
+        actorUserId: owner.dbUser.id,
+        isOwner: true,
+      });
+      if (!cancelled) {
+        res.status(404).json({ error: "Invoice tidak ditemukan." });
+        return;
+      }
+
+      await recordAuditLog({
+        userId: owner.dbUser.id,
+        actorEmail: owner.dbUser.email,
+        action: "admin.invoice.cancelled",
+        ipHash: hashIpForAudit(getClientIp(req)),
+        userAgent: req.headers["user-agent"],
+        severity: "warn",
+        metadata: { invoiceId: cancelled.id, targetEmail: cancelled.user_email },
+      });
+
+      res.json({ invoice: cancelled });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : "Gagal membatalkan invoice.",
+      });
+    }
+  });
+
+  // 7d. Owner Action: Reset monthly build quota for a user
+  app.post("/api/admin/users/:id/reset-quota", async (req: Request, res: Response) => {
+    const owner = await requireOwnerAdmin(req, res);
+    if (!owner) return;
+
+    const updated = await resetUserQuotaByOwner(req.params.id);
+    if (!updated) {
+      res.status(404).json({ error: "Pengguna tidak ditemukan." });
+      return;
+    }
+
+    await recordAuditLog({
+      userId: owner.dbUser.id,
+      actorEmail: owner.dbUser.email,
+      action: "admin.user.quota_reset",
+      ipHash: hashIpForAudit(getClientIp(req)),
+      userAgent: req.headers["user-agent"],
+      severity: "warn",
+      metadata: { targetEmail: updated.email },
+    });
+
+    broadcastSaasEvent(
+      "user:updated",
+      { userId: updated.id, monthlyBuildsUsed: 0 },
+      "all",
+      updated.id
+    );
+    res.json({ user: updated });
   });
 
   // 8. Real-time Server-Sent Events (SSE) stream for authenticated tenant build & SaaS telemetry updates

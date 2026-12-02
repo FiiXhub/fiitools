@@ -957,6 +957,127 @@ export async function markInvoicePaidByOwner(
   return { invoice: store.invoices[idx], user: updatedUser };
 }
 
+export async function resetUserQuotaByOwner(
+  targetUserId: string
+): Promise<SaasUserRecord | null> {
+  const nextReset = nextMonthResetIso();
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { data } = await supabase
+      .from("users")
+      .update({ monthly_builds_used: 0, quota_reset_at: nextReset })
+      .eq("id", targetUserId)
+      .select("*")
+      .maybeSingle();
+    return (data as SaasUserRecord) || null;
+  }
+
+  const store = readLocalStore();
+  const idx = store.users.findIndex((u) => u.id === targetUserId);
+  if (idx === -1) return null;
+  store.users[idx] = {
+    ...store.users[idx],
+    monthly_builds_used: 0,
+    quota_reset_at: nextReset,
+  };
+  writeLocalStore(store);
+  return store.users[idx];
+}
+
+export async function cancelInvoiceByActor(input: {
+  invoiceId: string;
+  actorUserId: string;
+  isOwner: boolean;
+}): Promise<SaasInvoiceRecord | null> {
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { data: inv } = await supabase
+      .from("invoices")
+      .select("*")
+      .eq("id", input.invoiceId)
+      .maybeSingle();
+    if (!inv) return null;
+    if (!input.isOwner && inv.user_id !== input.actorUserId) {
+      return null;
+    }
+    if (inv.status !== "pending") {
+      throw new Error("Hanya invoice berstatus pending yang dapat dibatalkan.");
+    }
+    const { data: updated } = await supabase
+      .from("invoices")
+      .update({ status: "expired" })
+      .eq("id", input.invoiceId)
+      .select("*")
+      .single();
+    return (updated as SaasInvoiceRecord) || null;
+  }
+
+  const store = readLocalStore();
+  const idx = store.invoices.findIndex((i) => i.id === input.invoiceId);
+  if (idx === -1) return null;
+  const inv = store.invoices[idx];
+  if (!input.isOwner && inv.user_id !== input.actorUserId) {
+    return null;
+  }
+  if (inv.status !== "pending") {
+    throw new Error("Hanya invoice berstatus pending yang dapat dibatalkan.");
+  }
+  store.invoices[idx] = { ...inv, status: "expired" };
+  writeLocalStore(store);
+  return store.invoices[idx];
+}
+
+export async function isDeviceOrIpBlockedForNewStarter(input: {
+  email: string;
+  deviceHash?: string | null;
+  ipHash?: string | null;
+  isNewDevice?: boolean;
+}): Promise<void> {
+  const normalizedEmail = input.email.trim().toLowerCase();
+  if (normalizedEmail === OWNER_ADMIN_EMAIL) return;
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { data: claims } = await supabase
+      .from("audit_logs")
+      .select("user_id, actor_email, ip_hash, metadata, created_at")
+      .eq("action", "auth.register.device_claim")
+      .order("created_at", { ascending: false })
+      .limit(200);
+    const list = Array.isArray(claims) ? claims : [];
+    const matched = input.deviceHash
+      ? list.find((c) => {
+          const meta = (c.metadata || {}) as Record<string, unknown>;
+          return meta.deviceHash === input.deviceHash && c.user_id;
+        })
+      : null;
+    if (matched) {
+      const meta = (matched.metadata || {}) as Record<string, unknown>;
+      const hint =
+        typeof meta.emailMasked === "string"
+          ? meta.emailMasked
+          : matched.actor_email
+          ? maskEmailAddress(String(matched.actor_email))
+          : "akun lain";
+      throw new OAuthAccountConflictError(
+        `Pendaftaran akun Starter baru ditolak: browser ini sudah terhubung dengan akun ${hint}. Gunakan akun tersebut untuk masuk.`,
+        409
+      );
+    }
+    return;
+  }
+
+  const store = readLocalStore();
+  if (input.deviceHash) {
+    const existingClaim = store.deviceClaims.find((c) => c.deviceHash === input.deviceHash);
+    if (existingClaim) {
+      throw new OAuthAccountConflictError(
+        `Pendaftaran akun Starter baru ditolak: browser ini sudah terhubung dengan akun ${existingClaim.emailMasked}. Gunakan akun tersebut untuk masuk.`,
+        409
+      );
+    }
+  }
+}
+
 export async function recordAuditLog(entry: {
   userId?: string | null;
   actorEmail?: string | null;

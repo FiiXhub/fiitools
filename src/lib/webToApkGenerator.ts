@@ -297,12 +297,15 @@ const IGNORED_WEB_BLOAT_DIRS = new Set([
   "__macosx",
 ]);
 
+const BUNDLED_BINARY_EXCLUDE_RE = /\.(apk|aab|ipa|exe|msi|dmg|appimage)$/i;
+
 function isIgnoredSystemZipEntry(normalizedPath: string): boolean {
   const parts = normalizedPath.split("/").filter(Boolean);
   if (parts.length === 0) return true;
   if (parts.some((seg) => IGNORED_WEB_BLOAT_DIRS.has(seg.toLowerCase()))) return true;
   const last = parts[parts.length - 1].toLowerCase();
   if (SYSTEM_JUNK_BASENAMES.has(last)) return true;
+  if (BUNDLED_BINARY_EXCLUDE_RE.test(last)) return true;
   return false;
 }
 
@@ -1291,10 +1294,13 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Base64
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
@@ -1377,6 +1383,16 @@ class MainActivity : AppCompatActivity() {
     private var lastBackPressedMs: Long = 0L
     private var pendingCustomTabAuth: Boolean = false
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var pullGestureEligible: Boolean = false
+    @Volatile
+    private var domReportsScrolledOrBlocked: Boolean = false
+    @Volatile
+    private var lastScrollActivityMs: Long = 0L
+    private var touchDownX: Float = 0f
+    private var touchDownY: Float = 0f
+    private val touchSlopPx: Int by lazy { ViewConfiguration.get(this).scaledTouchSlop }
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -1503,6 +1519,70 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    inner class AndroidScrollBridge {
+        @JavascriptInterface
+        fun onTouchStartState(blocked: Boolean) {
+            domReportsScrolledOrBlocked = blocked
+            if (blocked) {
+                pullGestureEligible = false
+            }
+        }
+
+        @JavascriptInterface
+        fun onDomScroll() {
+            lastScrollActivityMs = SystemClock.uptimeMillis()
+            pullGestureEligible = false
+        }
+    }
+
+    private inner class GuardedSwipeRefreshLayout(context: Context) : SwipeRefreshLayout(context) {
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+            if (!FEATURE_PULL_TO_REFRESH || !isEnabled) {
+                pullGestureEligible = false
+                return false
+            }
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    touchDownX = ev.x
+                    touchDownY = ev.y
+                    val elapsedSinceScroll = SystemClock.uptimeMillis() - lastScrollActivityMs
+                    val nativeAtTop = webView.scrollY == 0 && !webView.canScrollVertically(-1)
+                    pullGestureEligible =
+                        nativeAtTop &&
+                        !domReportsScrolledOrBlocked &&
+                        elapsedSinceScroll > 450L
+                    return if (pullGestureEligible) super.onInterceptTouchEvent(ev) else false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!pullGestureEligible || domReportsScrolledOrBlocked || webView.scrollY > 0 || webView.canScrollVertically(-1)) {
+                        pullGestureEligible = false
+                        return false
+                    }
+                    val dx = kotlin.math.abs(ev.x - touchDownX)
+                    val dy = ev.y - touchDownY
+                    if (dy < -touchSlopPx || (dx > touchSlopPx && dx * 1.4f > kotlin.math.abs(dy))) {
+                        pullGestureEligible = false
+                        return false
+                    }
+                    return super.onInterceptTouchEvent(ev)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val res = if (pullGestureEligible) super.onInterceptTouchEvent(ev) else false
+                    pullGestureEligible = false
+                    return res
+                }
+            }
+            return super.onInterceptTouchEvent(ev)
+        }
+
+        override fun onStartNestedScroll(child: View, target: View, nestedScrollAxes: Int): Boolean {
+            if (!FEATURE_PULL_TO_REFRESH || !pullGestureEligible || domReportsScrolledOrBlocked || webView.scrollY > 0 || webView.canScrollVertically(-1)) {
+                return false
+            }
+            return super.onStartNestedScroll(child, target, nestedScrollAxes)
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -1538,17 +1618,32 @@ class MainActivity : AppCompatActivity() {
             setLayerType(View.LAYER_TYPE_HARDWARE, null)
             setBackgroundColor(Color.WHITE)
             overScrollMode = View.OVER_SCROLL_NEVER
+            setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
+                if (scrollY != oldScrollY) {
+                    lastScrollActivityMs = SystemClock.uptimeMillis()
+                    if (scrollY > 0) {
+                        pullGestureEligible = false
+                    }
+                }
+            }
         }
 
-        swipeRefresh = SwipeRefreshLayout(this).apply {
+        val density = resources.displayMetrics.density
+        swipeRefresh = GuardedSwipeRefreshLayout(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
             setColorSchemeColors(Color.parseColor("#B91C1C"), Color.parseColor("#111216"))
+            setDistanceToTriggerSync((165 * density).toInt())
+            setSlingshotDistance((210 * density).toInt())
             isEnabled = FEATURE_PULL_TO_REFRESH
             setOnChildScrollUpCallback { _, _ ->
-                webView.scrollY > 0 || webView.canScrollVertically(-1)
+                !pullGestureEligible ||
+                    domReportsScrolledOrBlocked ||
+                    webView.scrollY > 0 ||
+                    webView.canScrollVertically(-1) ||
+                    (SystemClock.uptimeMillis() - lastScrollActivityMs) < 450L
             }
             setOnRefreshListener {
                 errorOverlay.visibility = View.GONE
@@ -1870,6 +1965,7 @@ ${runtimePermissionCheck}
         }
 
         webView.addJavascriptInterface(AndroidBlobBridge(), "AndroidBlobBridge")
+        webView.addJavascriptInterface(AndroidScrollBridge(), "AndroidScrollBridge")
 
         webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             if (url.startsWith("blob:") || url.startsWith("data:")) {
@@ -1999,6 +2095,8 @@ ${runtimePermissionCheck}
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
+                pullGestureEligible = false
+                domReportsScrolledOrBlocked = false
                 errorOverlay.visibility = View.GONE
                 progressBar.visibility = View.VISIBLE
             }
@@ -2010,6 +2108,7 @@ ${runtimePermissionCheck}
                 if (swipeRefresh.isRefreshing) {
                     swipeRefresh.isRefreshing = false
                 }
+                injectScrollProtectionScript()
                 CookieManager.getInstance().flush()
             }
 
@@ -2168,6 +2267,52 @@ ${runtimePermissionCheck}
                 }
             }
         }
+    }
+
+    private fun injectScrollProtectionScript() {
+        val js = """
+            (function(){
+              if (window.__fiitoolsScrollGuard) return;
+              window.__fiitoolsScrollGuard = true;
+              function hasScrolledContext(target) {
+                try {
+                  if ((window.scrollY || window.pageYOffset || 0) > 2) return true;
+                  var se = document.scrollingElement || document.documentElement;
+                  if (se && se.scrollTop > 2) return true;
+                  if (document.body && document.body.scrollTop > 2) return true;
+                  var el = target;
+                  while (el && el !== document && el !== document.documentElement) {
+                    if (el.nodeType === 1) {
+                      var tag = (el.tagName || '').toLowerCase();
+                      if (tag === 'input' || tag === 'textarea' || tag === 'select' || tag === 'canvas' || el.isContentEditable) {
+                        return true;
+                      }
+                      if (el.scrollTop > 2 && el.scrollHeight > el.clientHeight + 2) {
+                        var st = window.getComputedStyle(el);
+                        var oy = st ? st.overflowY : '';
+                        if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') {
+                          return true;
+                        }
+                      }
+                    }
+                    el = el.parentElement;
+                  }
+                } catch (e) {}
+                return false;
+              }
+              document.addEventListener('touchstart', function(ev) {
+                if (window.AndroidScrollBridge && window.AndroidScrollBridge.onTouchStartState) {
+                  window.AndroidScrollBridge.onTouchStartState(hasScrolledContext(ev.target));
+                }
+              }, { capture: true, passive: true });
+              document.addEventListener('scroll', function() {
+                if (window.AndroidScrollBridge && window.AndroidScrollBridge.onDomScroll) {
+                  window.AndroidScrollBridge.onDomScroll();
+                }
+              }, { capture: true, passive: true });
+            })();
+        """.trimIndent()
+        webView.evaluateJavascript(js, null)
     }
 
     private fun openExternalUri(uri: Uri) {
@@ -2574,11 +2719,21 @@ android {
 
     buildTypes {
         release {
+            isDebuggable = false
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+    }
+
+    splits {
+        abi {
+            isEnable = false
+        }
+        density {
+            isEnable = false
         }
     }
 

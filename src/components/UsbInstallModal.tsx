@@ -141,7 +141,7 @@ export const UsbInstallModal: React.FC<UsbInstallModalProps> = ({ build, onClose
     try {
       await installApkViaUsb({
         apkUrl,
-        allowTest,
+        allowTest: build.build_type === "release" ? false : allowTest,
         requestDowngrade,
         grantRuntimePermissions,
         onStage: setStage,
@@ -317,16 +317,22 @@ export const UsbInstallModal: React.FC<UsbInstallModalProps> = ({ build, onClose
 
             {/* Opsi instalasi ADB */}
             <div className="space-y-2 border-t border-[#e2e4ea] pt-4 text-xs text-[#5a606e]">
-              <label className="flex cursor-pointer items-center gap-2.5">
-                <input
-                  type="checkbox"
-                  checked={allowTest}
-                  disabled={isBusy}
-                  onChange={(e) => setAllowTest(e.target.checked)}
-                  className="h-4 w-4 rounded border-[#cfd4de] accent-[#b91c1c]"
-                />
-                <span>Izinkan build debug / test-only (-t)</span>
-              </label>
+              {build.build_type === "release" ? (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] font-medium text-emerald-900">
+                  Mode Release / Produksi aktif: hanya memasang 1 berkas aplikasi <span className="font-mono-tabular">.apk</span> rilis ini tanpa flag debug/test-only maupun berkas tambahan.
+                </div>
+              ) : (
+                <label className="flex cursor-pointer items-center gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={allowTest}
+                    disabled={isBusy}
+                    onChange={(e) => setAllowTest(e.target.checked)}
+                    className="h-4 w-4 rounded border-[#cfd4de] accent-[#b91c1c]"
+                  />
+                  <span>Izinkan build debug / test-only (-t)</span>
+                </label>
+              )}
 
               <label className="flex cursor-pointer items-center gap-2.5">
                 <input
@@ -457,7 +463,7 @@ export const UsbInstallModal: React.FC<UsbInstallModalProps> = ({ build, onClose
                             onClick={() =>
                               handleCopyCommand(
                                 "install",
-                                `adb install -r ${allowTest ? "-t " : ""}${requestDowngrade ? "-d " : ""}${grantRuntimePermissions ? "-g " : ""}"${apkFileName}"`
+                                `adb install -r ${build.build_type !== "release" && allowTest ? "-t " : ""}${requestDowngrade ? "-d " : ""}${grantRuntimePermissions ? "-g " : ""}"${apkFileName}"`
                               )
                             }
                             className="bento-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold"

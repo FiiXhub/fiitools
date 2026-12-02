@@ -95,6 +95,11 @@ interface WebToApkViewProps {
   onSelectBuild?: (id: string) => void;
   onRefreshBuilds?: () => void;
   onInstallUsb?: (build: BuildRecord) => void;
+  onOpenQr?: (build: BuildRecord) => void;
+  onSyncBuild?: (build: BuildRecord) => void;
+  onCancelBuild?: (build: BuildRecord) => void;
+  onDeleteBuild?: (build: BuildRecord) => void;
+  busyBuildId?: string | null;
   onSwitchToDirectApk?: () => void;
 }
 
@@ -142,6 +147,11 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
   onSelectBuild = () => {},
   onRefreshBuilds = () => {},
   onInstallUsb = () => {},
+  onOpenQr,
+  onSyncBuild,
+  onCancelBuild,
+  onDeleteBuild,
+  busyBuildId = null,
   onSwitchToDirectApk,
 }) => {
   const maxZipMb = saasUser?.isOwner ? 200 : saasUser?.maxZipMb || 200;
@@ -153,7 +163,7 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
   const [sourceMode, setSourceMode] = useState<WebSourceMode>("url");
 
   // Mode 1: Live URL
-  const [websiteUrl, setWebsiteUrl] = useState<string>("https://fiidownloaders.my.id");
+  const [websiteUrl, setWebsiteUrl] = useState<string>("");
 
   // Mode 2: GitHub OAuth & Repositories (session token held strictly in memory)
   const [ghSessionToken, setGhSessionToken] = useState<string | null>(null);
@@ -193,8 +203,8 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
   const [entryFile, setEntryFile] = useState<string>("index.html");
 
   // Android Config
-  const [appName, setAppName] = useState<string>("FiiDownloaders");
-  const [packageId, setPackageId] = useState<string>("id.web.fiitools.fiidownloaders");
+  const [appName, setAppName] = useState<string>("");
+  const [packageId, setPackageId] = useState<string>("");
   const [packageTouched, setPackageTouched] = useState<boolean>(false);
   const [versionName, setVersionName] = useState<string>("1.0.0");
   const [versionCode, setVersionCode] = useState<number>(1);
@@ -269,8 +279,16 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
     [ghSessionToken, saasAuthHeaders]
   );
 
-  // Reset tenant-scoped GitHub & archive state whenever logged-in user changes
+  const lastLoadedUserIdRef = useRef<string | null>(null);
+
+  // Reset tenant-scoped GitHub & archive state strictly when authenticated user ID changes
   useEffect(() => {
+    const nextUserId = saasUser?.id || null;
+    if (lastLoadedUserIdRef.current === nextUserId) {
+      return;
+    }
+    lastLoadedUserIdRef.current = nextUserId;
+
     setGhSessionToken(null);
     setGhUser(null);
     setGhRepos([]);
@@ -281,7 +299,7 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
     setWebsiteZipFile(null);
     setZipAnalysis(null);
 
-    if (!saasUser) return;
+    if (!nextUserId) return;
 
     const hdrs = saasAuthHeaders ? saasAuthHeaders() : {};
     fetch("/api/github/session", { headers: hdrs })
@@ -305,7 +323,7 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
         }
       })
       .catch(() => {});
-  }, [loadGitHubRepos, saasAuthHeaders, saasUser, saasUser?.id, saasUser?.githubConnected]);
+  }, [loadGitHubRepos, saasAuthHeaders, saasUser?.id]);
 
   useEffect(() => {
     const processMessage = (payload: unknown) => {
@@ -554,7 +572,7 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
           "Content-Type": "application/json",
           ...authHeaders(),
         },
-        body: JSON.stringify({ owner, repo, branch }),
+        body: JSON.stringify({ owner, repo, branch, subfolder: activeFolder }),
       });
 
       if (!res.ok) {
@@ -2194,6 +2212,11 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
           sourceSectionRef.current?.scrollIntoView({ behavior: "smooth" });
         }}
         onInstallUsb={onInstallUsb}
+        onOpenQr={onOpenQr}
+        onSyncBuild={onSyncBuild}
+        onCancelBuild={onCancelBuild}
+        onDeleteBuild={onDeleteBuild}
+        busyBuildId={busyBuildId}
         colSpanClass="lg:col-span-12"
         title="Riwayat Build & Unduhan APK (Web ke .APK)"
         subtitle="Menampilkan khusus hasil konversi URL Website, GitHub Web, HTML & FILE.ZIP Web"
@@ -2207,6 +2230,10 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
         title="Inspeksi Log & Jejak Build (Web ke .APK)"
         subtitle="Log perakitan aset WebView, build Node 22 / Vite, dan status kompilasi Gradle"
         emptyMessage="Pilih baris build Web ke .APK di atas untuk memeriksa detail proyek WebView, run ID, dan log kompilasi APK."
+        onOpenQr={onOpenQr}
+        onSyncBuild={onSyncBuild}
+        onCancelBuild={onCancelBuild}
+        busyBuildId={busyBuildId}
       />
     </div>
   );

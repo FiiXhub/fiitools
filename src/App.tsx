@@ -10,10 +10,13 @@ import { LogInspectorBento } from "./components/LogInspectorBento";
 import { BlueprintsView } from "./components/BlueprintsView";
 import { DomainSetupView } from "./components/DomainSetupView";
 import { UsbInstallModal } from "./components/UsbInstallModal";
+import { ApkQrModal } from "./components/ApkQrModal";
 import { WebToApkView } from "./components/WebToApkView";
 import { AuthModal } from "./components/AuthModal";
 import { SaasBillingView } from "./components/SaasBillingView";
 import { AdminSaasView } from "./components/AdminSaasView";
+import { AccountSettingsView } from "./components/AccountSettingsView";
+import { LegalView } from "./components/LegalView";
 import {
   isWebToApkBuild,
   type BuildRecord,
@@ -25,6 +28,32 @@ import { getAllowedOAuthOrigin } from "./lib/oauthClient";
 
 const NOTIFICATION_PREF_KEY = "fiitools_notifications_enabled";
 
+const VIEW_TO_PATH: Record<ActiveView, string> = {
+  console: "/",
+  web2apk: "/web-to-apk",
+  saas: "/pricing",
+  account: "/account",
+  privacy: "/privacy",
+  terms: "/terms",
+  admin: "/admin",
+  blueprints: "/blueprints",
+  setup: "/setup",
+};
+
+function resolveInitialViewFromPath(): ActiveView {
+  if (typeof window === "undefined") return "console";
+  const path = window.location.pathname.toLowerCase().replace(/\/+$/, "") || "/";
+  if (path === "/web-to-apk") return "web2apk";
+  if (path === "/pricing") return "saas";
+  if (path === "/account") return "account";
+  if (path === "/privacy") return "privacy";
+  if (path === "/terms") return "terms";
+  if (path === "/admin") return "admin";
+  if (path === "/blueprints") return "blueprints";
+  if (path === "/setup") return "setup";
+  return "console";
+}
+
 function getInitialPermission(): NotificationPermission | "unsupported" {
   if (typeof window === "undefined" || typeof Notification === "undefined") {
     return "unsupported";
@@ -33,12 +62,14 @@ function getInitialPermission(): NotificationPermission | "unsupported" {
 }
 
 export default function App() {
-  const [activeView, setActiveView] = useState<ActiveView>("console");
+  const [activeView, setActiveViewState] = useState<ActiveView>(resolveInitialViewFromPath);
   const [builds, setBuilds] = useState<BuildRecord[]>([]);
   const [loadingBuilds, setLoadingBuilds] = useState(false);
   const [buildsError, setBuildsError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [usbInstallBuild, setUsbInstallBuild] = useState<BuildRecord | null>(null);
+  const [qrBuild, setQrBuild] = useState<BuildRecord | null>(null);
+  const [busyBuildId, setBusyBuildId] = useState<string | null>(null);
   const [configStatus, setConfigStatus] = useState<ConfigStatus | null>(null);
   const [currentUser, setCurrentUser] = useState<SaasUser | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -47,6 +78,25 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<"login" | "register">("login");
   const [authError, setAuthError] = useState<string | null>(null);
+
+  const setActiveView = useCallback((nextView: ActiveView) => {
+    setActiveViewState(nextView);
+    if (typeof window !== "undefined") {
+      const targetPath = VIEW_TO_PATH[nextView] || "/";
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({ view: nextView }, "", targetPath + window.location.search);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onPopState = () => {
+      setActiveViewState(resolveInitialViewFromPath());
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
   const [notificationPermission, setNotificationPermission] = useState<
     NotificationPermission | "unsupported"
   >(getInitialPermission);
@@ -424,12 +474,24 @@ export default function App() {
       }
     };
 
+    const onBuildDeletedEvent = (ev: MessageEvent) => {
+      try {
+        const deleted = JSON.parse(ev.data) as { id?: string };
+        if (deleted.id) {
+          setBuilds((prev) => prev.filter((b) => b.id !== deleted.id));
+        }
+      } catch {
+        // ignore malformed event
+      }
+    };
+
     const onAccountUpdatedEvent = () => {
       refreshCurrentUser();
     };
 
     es.addEventListener("build:created", onBuildCreatedEvent);
     es.addEventListener("build:updated", onBuildUpdatedEvent);
+    es.addEventListener("build:deleted", onBuildDeletedEvent);
     es.addEventListener("user:updated", onAccountUpdatedEvent);
     es.addEventListener("invoice:paid", onAccountUpdatedEvent);
 
@@ -530,6 +592,7 @@ export default function App() {
     setBuilds([]);
     setSelectedId(null);
     setUsbInstallBuild(null);
+    setQrBuild(null);
     setActiveView("console");
   };
 
@@ -542,6 +605,84 @@ export default function App() {
   const handleWebBuildCreated = (build: BuildRecord) => {
     handleBuildCreated(build);
   };
+
+  const handleSyncBuild = useCallback(
+    async (build: BuildRecord) => {
+      setBusyBuildId(build.id);
+      setBuildsError(null);
+      try {
+        const res = await fetch(`/api/builds/${encodeURIComponent(build.id)}/sync`, {
+          method: "POST",
+          headers: saasAuthHeaders(),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "Gagal menyinkronkan status build.");
+        }
+        if (data.build) {
+          const updated = data.build as BuildRecord;
+          setBuilds((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+        }
+      } catch (err) {
+        setBuildsError(err instanceof Error ? err.message : "Gagal sinkronisasi status build.");
+      } finally {
+        setBusyBuildId(null);
+      }
+    },
+    [saasAuthHeaders]
+  );
+
+  const handleCancelBuild = useCallback(
+    async (build: BuildRecord) => {
+      setBusyBuildId(build.id);
+      setBuildsError(null);
+      try {
+        const res = await fetch(`/api/builds/${encodeURIComponent(build.id)}/cancel`, {
+          method: "POST",
+          headers: saasAuthHeaders(),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "Gagal membatalkan build.");
+        }
+        if (data.build) {
+          const updated = data.build as BuildRecord;
+          setBuilds((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+        }
+      } catch (err) {
+        setBuildsError(err instanceof Error ? err.message : "Gagal membatalkan build.");
+      } finally {
+        setBusyBuildId(null);
+      }
+    },
+    [saasAuthHeaders]
+  );
+
+  const handleDeleteBuild = useCallback(
+    async (build: BuildRecord) => {
+      setBusyBuildId(build.id);
+      setBuildsError(null);
+      try {
+        const res = await fetch(`/api/builds/${encodeURIComponent(build.id)}`, {
+          method: "DELETE",
+          headers: saasAuthHeaders(),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "Gagal menghapus riwayat build.");
+        }
+        setBuilds((prev) => prev.filter((b) => b.id !== build.id));
+        setSelectedId((prev) => (prev === build.id ? null : prev));
+        if (qrBuild?.id === build.id) setQrBuild(null);
+        if (usbInstallBuild?.id === build.id) setUsbInstallBuild(null);
+      } catch (err) {
+        setBuildsError(err instanceof Error ? err.message : "Gagal menghapus riwayat build.");
+      } finally {
+        setBusyBuildId(null);
+      }
+    },
+    [qrBuild?.id, saasAuthHeaders, usbInstallBuild?.id]
+  );
 
   const directApkBuilds = useMemo(
     () => builds.filter((b) => !isWebToApkBuild(b)),
@@ -603,7 +744,15 @@ export default function App() {
           onLogout={handleLogout}
         />
 
-        {authLoading ? (
+        {activeView === "privacy" || activeView === "terms" ? (
+          <main id="legal">
+            <LegalView
+              page={activeView}
+              onChangePage={(p) => setActiveView(p)}
+              onBack={() => setActiveView("console")}
+            />
+          </main>
+        ) : authLoading ? (
           <div className="bento-card flex min-h-[340px] flex-col items-center justify-center p-8 text-center">
             <div className="h-8 w-8 animate-spin rounded-full border-2 border-[#e2e4ea] border-t-[#b91c1c]" />
             <p className="mt-3 text-xs font-medium text-[#5a606e]">
@@ -618,6 +767,7 @@ export default function App() {
               onClearAuthError={() => setAuthError(null)}
               onRefreshSession={() => refreshCurrentUser()}
               onOpenAuthModal={openAuthModal}
+              onOpenLegal={(page) => setActiveView(page)}
             />
           </main>
         ) : (
@@ -842,6 +992,11 @@ export default function App() {
                   onRefresh={loadBuilds}
                   onFocusUpload={handleStartBuild}
                   onInstallUsb={setUsbInstallBuild}
+                  onOpenQr={setQrBuild}
+                  onSyncBuild={handleSyncBuild}
+                  onCancelBuild={handleCancelBuild}
+                  onDeleteBuild={handleDeleteBuild}
+                  busyBuildId={busyBuildId}
                   title="Riwayat Build & Unduhan APK (Build Langsung)"
                   subtitle="Menampilkan khusus kompilasi proyek Android Gradle (.ZIP / GitHub)"
                   emptyTitle="Belum ada build proyek Android langsung"
@@ -854,6 +1009,10 @@ export default function App() {
                   title="Inspeksi Log & Jejak Build (Build Langsung)"
                   subtitle="Menampilkan ringkasan tugas Gradle, ID runner GitHub Actions & pesan error proyek Android"
                   emptyMessage="Pilih baris build Android langsung di atas untuk memeriksa log kompilasi Gradle dan status APK."
+                  onOpenQr={setQrBuild}
+                  onSyncBuild={handleSyncBuild}
+                  onCancelBuild={handleCancelBuild}
+                  busyBuildId={busyBuildId}
                 />
               </div>
             )}
@@ -875,6 +1034,11 @@ export default function App() {
                   onSelectBuild={setSelectedId}
                   onRefreshBuilds={loadBuilds}
                   onInstallUsb={setUsbInstallBuild}
+                  onOpenQr={setQrBuild}
+                  onSyncBuild={handleSyncBuild}
+                  onCancelBuild={handleCancelBuild}
+                  onDeleteBuild={handleDeleteBuild}
+                  busyBuildId={busyBuildId}
                   onSwitchToDirectApk={() => setActiveView("console")}
                 />
               </div>
@@ -885,6 +1049,22 @@ export default function App() {
                   currentUser={currentUser}
                   authHeaders={saasAuthHeaders}
                   onOpenAuthModal={() => openAuthModal("login")}
+                />
+              </div>
+            )}
+            {activeView === "account" && (
+              <div className="bento-enter">
+                <AccountSettingsView
+                  currentUser={currentUser}
+                  builds={builds}
+                  configStatus={configStatus}
+                  authHeaders={saasAuthHeaders}
+                  notificationsEnabled={notificationsEnabled}
+                  notificationPermission={notificationPermission}
+                  onToggleNotifications={handleToggleNotifications}
+                  onRefreshSession={() => refreshCurrentUser()}
+                  onChangeView={setActiveView}
+                  onLogout={handleLogout}
                 />
               </div>
             )}
@@ -937,49 +1117,65 @@ export default function App() {
               IG: @fiicruzh
             </a>
           </div>
-          {currentUser && (
-            <div className="flex flex-wrap items-center gap-5">
-              <button
-                type="button"
-                onClick={() => setActiveView("console")}
-                className="hover:text-[#111216]"
-              >
-                Build File .APK
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveView("web2apk")}
-                className="hover:text-[#111216]"
-              >
-                Web ke .APK
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveView("saas")}
-                className="hover:text-[#111216]"
-              >
-                Paket &amp; Kuota
-              </button>
-              {currentUser.isOwner && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setActiveView("blueprints")}
-                    className="hover:text-[#111216]"
-                  >
-                    Skema SQL &amp; Workflow
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveView("setup")}
-                    className="hover:text-[#111216]"
-                  >
-                    Panduan Domain &amp; OAuth
-                  </button>
-                </>
-              )}
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-5">
+            {currentUser && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setActiveView("console")}
+                  className="hover:text-[#111216]"
+                >
+                  Build File .APK
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveView("web2apk")}
+                  className="hover:text-[#111216]"
+                >
+                  Web ke .APK
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveView("saas")}
+                  className="hover:text-[#111216]"
+                >
+                  Paket &amp; Kuota
+                </button>
+                {currentUser.isOwner && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setActiveView("blueprints")}
+                      className="hover:text-[#111216]"
+                    >
+                      Skema SQL &amp; Workflow
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveView("setup")}
+                      className="hover:text-[#111216]"
+                    >
+                      Panduan Domain &amp; OAuth
+                    </button>
+                  </>
+                )}
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => setActiveView("privacy")}
+              className="hover:text-[#111216]"
+            >
+              Kebijakan Privasi
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView("terms")}
+              className="hover:text-[#111216]"
+            >
+              Syarat &amp; Ketentuan
+            </button>
+          </div>
         </footer>
       </div>
 
@@ -1002,11 +1198,18 @@ export default function App() {
         onClearAuthError={() => setAuthError(null)}
         onRefreshSession={() => refreshCurrentUser()}
         onRefreshProviders={refreshProviders}
+        onAuthSuccess={handleAuthSuccess}
+        onOpenLegal={(page) => setActiveView(page)}
       />
 
       <UsbInstallModal
         build={usbInstallBuild}
         onClose={() => setUsbInstallBuild(null)}
+      />
+
+      <ApkQrModal
+        build={qrBuild}
+        onClose={() => setQrBuild(null)}
       />
     </div>
   );

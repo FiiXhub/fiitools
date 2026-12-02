@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import {
+  Ban,
   Bell,
   BellOff,
   Check,
@@ -8,8 +9,10 @@ import {
   Copy,
   Download,
   Loader2,
+  QrCode,
   RefreshCw,
   Search,
+  Trash2,
   Usb,
   X,
   XCircle,
@@ -30,6 +33,11 @@ interface BuildHistoryBentoProps {
   onRefresh: () => void;
   onFocusUpload: () => void;
   onInstallUsb: (build: BuildRecord) => void;
+  onOpenQr?: (build: BuildRecord) => void;
+  onSyncBuild?: (build: BuildRecord) => void;
+  onCancelBuild?: (build: BuildRecord) => void;
+  onDeleteBuild?: (build: BuildRecord) => void;
+  busyBuildId?: string | null;
   title?: string;
   subtitle?: string;
   emptyTitle?: string;
@@ -78,6 +86,11 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
   onRefresh,
   onFocusUpload,
   onInstallUsb,
+  onOpenQr,
+  onSyncBuild,
+  onCancelBuild,
+  onDeleteBuild,
+  busyBuildId = null,
   title = "Riwayat Build & Unduhan APK",
   subtitle,
   emptyTitle = "Belum ada permintaan build APK",
@@ -88,6 +101,7 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
   const [statusFilter, setStatusFilter] = useState<"all" | BuildStatus>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const filteredBuilds = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -286,6 +300,9 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
             const isSelected = selectedId === item.id;
             const canDownload =
               item.status === "success" && isSafeDownloadUrl(item.output_apk_url);
+            const isActiveJob = item.status === "queued" || item.status === "building";
+            const isBusy = busyBuildId === item.id;
+            const confirmingDelete = confirmDeleteId === item.id;
 
             return (
               <div
@@ -313,7 +330,7 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2.5 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <span
                     className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
                       item.status === "success"
@@ -342,7 +359,7 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
 
                   <button
                     type="button"
-                    aria-label="Salin ID build"
+                    aria-label="Salin ID atau URL APK"
                     onClick={(e) => {
                       e.stopPropagation();
                       handleCopy(item.id, item.output_apk_url || item.id);
@@ -362,8 +379,57 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
                     )}
                   </button>
 
+                  {isActiveJob && onSyncBuild && (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      aria-label="Sinkronkan status build"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSyncBuild(item);
+                      }}
+                      className="bento-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${isBusy ? "animate-spin" : ""}`}
+                        aria-hidden="true"
+                      />
+                      <span>Sync</span>
+                    </button>
+                  )}
+
+                  {isActiveJob && onCancelBuild && (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      aria-label="Batalkan antrean build"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onCancelBuild(item);
+                      }}
+                      className="bento-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-[#dc2626] hover:bg-red-50 whitespace-nowrap disabled:opacity-50"
+                    >
+                      <Ban className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Batalkan</span>
+                    </button>
+                  )}
+
                   {canDownload && item.output_apk_url && (
                     <>
+                      {onOpenQr && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenQr(item);
+                          }}
+                          className="bento-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap"
+                        >
+                          <QrCode className="h-3.5 w-3.5 text-[#b91c1c]" aria-hidden="true" />
+                          <span>QR HP</span>
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         onClick={(e) => {
@@ -386,6 +452,47 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
                         <span>Unduh .apk</span>
                       </a>
                     </>
+                  )}
+
+                  {onDeleteBuild && (
+                    confirmingDelete ? (
+                      <div
+                        className="inline-flex items-center gap-1"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => {
+                            setConfirmDeleteId(null);
+                            onDeleteBuild(item);
+                          }}
+                          className="rounded-lg bg-[#dc2626] px-2.5 py-1.5 text-[11px] font-semibold text-white whitespace-nowrap hover:bg-red-700 disabled:opacity-50"
+                        >
+                          Ya, Hapus
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="bento-btn-secondary px-2 py-1.5 text-[11px] font-semibold whitespace-nowrap"
+                        >
+                          Batal
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        aria-label={`Hapus build ${item.project_name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setConfirmDeleteId(item.id);
+                        }}
+                        className="bento-btn-secondary inline-flex items-center justify-center p-1.5 text-[#5a606e] hover:text-[#dc2626] disabled:opacity-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    )
                   )}
                 </div>
               </div>

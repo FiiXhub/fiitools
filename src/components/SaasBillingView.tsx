@@ -17,6 +17,8 @@ import type {
   SaasUser,
 } from "../types/saas";
 
+import { ModernSelect } from "./ModernSelect";
+
 interface SaasBillingViewProps {
   currentUser: SaasUser | null;
   authHeaders: () => Record<string, string>;
@@ -96,7 +98,9 @@ export const SaasBillingView: React.FC<SaasBillingViewProps> = ({
   const [plans, setPlans] = useState<SaasPlanInfo[]>([]);
   const [ownerContact, setOwnerContact] = useState<OwnerContactInfo | null>(null);
   const [invoices, setInvoices] = useState<SaasInvoice[]>([]);
+  const [paymentMethod, setPaymentMethod] = useState<string>("QRIS Instant");
   const [submittingPlan, setSubmittingPlan] = useState<PlanId | null>(null);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
   useEffect(() => {
@@ -138,7 +142,7 @@ export const SaasBillingView: React.FC<SaasBillingViewProps> = ({
           "Content-Type": "application/json",
           ...authHeaders(),
         },
-        body: JSON.stringify({ planId, paymentMethod: "QRIS / Transfer Bank" }),
+        body: JSON.stringify({ planId, paymentMethod }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -148,7 +152,7 @@ export const SaasBillingView: React.FC<SaasBillingViewProps> = ({
       setInvoices((prev) => [created, ...prev]);
       setFeedback({
         type: "ok",
-        text: `Invoice ${created.external_ref} (${formatRupiah(created.amount_idr)}) berhasil dibuat. Konfirmasi pembayaran via WhatsApp Owner untuk aktivasi instan.`,
+        text: `Invoice ${created.external_ref} (${formatRupiah(created.amount_idr)} · ${created.payment_method}) berhasil dibuat. Konfirmasi pembayaran via WhatsApp Owner untuk aktivasi instan.`,
       });
     } catch (err) {
       setFeedback({
@@ -157,6 +161,34 @@ export const SaasBillingView: React.FC<SaasBillingViewProps> = ({
       });
     } finally {
       setSubmittingPlan(null);
+    }
+  };
+
+  const handleCancelInvoice = async (invoiceId: string) => {
+    setFeedback(null);
+    setCancellingId(invoiceId);
+    try {
+      const res = await fetch(`/api/saas/invoices/${encodeURIComponent(invoiceId)}/cancel`, {
+        method: "POST",
+        headers: authHeaders(),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Gagal membatalkan tagihan.");
+      }
+      const updated = data.invoice as SaasInvoice;
+      setInvoices((prev) => prev.map((inv) => (inv.id === updated.id ? updated : inv)));
+      setFeedback({
+        type: "ok",
+        text: `Invoice ${updated.external_ref} telah dibatalkan.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: "err",
+        text: err instanceof Error ? err.message : "Gagal membatalkan tagihan.",
+      });
+    } finally {
+      setCancellingId(null);
     }
   };
 
@@ -397,15 +429,50 @@ export const SaasBillingView: React.FC<SaasBillingViewProps> = ({
         );
       })}
 
-      {/* User Invoices History */}
+      {/* User Invoices History & Payment Selector */}
       {currentUser && (
         <section className="bento-card p-6 lg:col-span-12">
-          <div className="flex items-center gap-2">
-            <CreditCard className="h-4 w-4 text-[#b91c1c]" aria-hidden="true" />
-            <h2 className="font-display text-base font-bold text-[#111216]">
-              Riwayat Tagihan &amp; Aktivasi Paket
-            </h2>
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-2">
+              <CreditCard className="h-4 w-4 text-[#b91c1c]" aria-hidden="true" />
+              <h2 className="font-display text-base font-bold text-[#111216]">
+                Riwayat Tagihan &amp; Metode Pembayaran Upgrade
+              </h2>
+            </div>
+
+            <div className="flex items-center gap-2.5">
+              <span className="text-xs font-semibold text-[#5a606e]">Kanal Checkout:</span>
+              <div className="w-56">
+                <ModernSelect<string>
+                  id="saas-payment-method"
+                  ariaLabel="Pilih metode pembayaran upgrade"
+                  size="sm"
+                  align="right"
+                  value={paymentMethod}
+                  onChange={setPaymentMethod}
+                  options={[
+                    { value: "QRIS Instant", label: "QRIS Instant", description: "Scan semua e-wallet & m-banking" },
+                    { value: "Transfer Bank BCA / BRI / Mandiri", label: "Transfer Bank", description: "BCA / BRI / Mandiri" },
+                    { value: "E-Wallet DANA / OVO / GoPay", label: "E-Wallet", description: "DANA / OVO / GoPay" },
+                  ]}
+                />
+              </div>
+            </div>
           </div>
+
+          {invoices.some((inv) => inv.status === "pending") && (
+            <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50/70 p-4 text-xs text-amber-950">
+              <p className="font-semibold">Panduan Konfirmasi Pembayaran Pending</p>
+              <p className="mt-1 leading-relaxed text-amber-900">
+                Klik <strong>Konfirmasi WA</strong> pada baris tagihan di bawah untuk mengirim kode
+                referensi invoice ke WhatsApp resmi Owner (
+                <span className="font-mono-tabular font-semibold">
+                  {ownerContact?.whatsapp || "0895386427676"}
+                </span>
+                ). Paket dan kuota akan langsung aktif otomatis setelah verifikasi lunas.
+              </p>
+            </div>
+          )}
 
           {invoices.length === 0 ? (
             <p className="mt-3 text-xs text-[#5a606e]">
@@ -419,6 +486,7 @@ export const SaasBillingView: React.FC<SaasBillingViewProps> = ({
                   <tr className="border-b border-[#e2e4ea] text-[#5a606e]">
                     <th className="py-2.5 pr-4 font-semibold">Referensi</th>
                     <th className="py-2.5 pr-4 font-semibold">Paket</th>
+                    <th className="py-2.5 pr-4 font-semibold">Metode</th>
                     <th className="py-2.5 pr-4 font-semibold">Nominal</th>
                     <th className="py-2.5 pr-4 font-semibold">Status</th>
                     <th className="py-2.5 pr-4 font-semibold">Dibuat</th>
@@ -432,6 +500,7 @@ export const SaasBillingView: React.FC<SaasBillingViewProps> = ({
                         {inv.external_ref}
                       </td>
                       <td className="py-2.5 pr-4 uppercase">{inv.plan_id}</td>
+                      <td className="py-2.5 pr-4 text-[#5a606e]">{inv.payment_method}</td>
                       <td className="font-mono-tabular py-2.5 pr-4 font-semibold text-[#111216]">
                         {formatRupiah(inv.amount_idr)}
                       </td>
@@ -442,13 +511,15 @@ export const SaasBillingView: React.FC<SaasBillingViewProps> = ({
                               ? "text-[#16a34a]"
                               : inv.status === "pending"
                               ? "text-[#d97706]"
-                              : "text-[#dc2626]"
+                              : "text-[#5a606e]"
                           }`}
                         >
                           {inv.status === "paid"
                             ? "Lunas · Aktif"
                             : inv.status === "pending"
                             ? "Menunggu Pembayaran"
+                            : inv.status === "expired"
+                            ? "Dibatalkan"
                             : inv.status}
                         </span>
                       </td>
@@ -457,16 +528,26 @@ export const SaasBillingView: React.FC<SaasBillingViewProps> = ({
                       </td>
                       <td className="py-2.5 text-right">
                         {inv.status === "pending" && (
-                          <a
-                            href={`https://wa.me/62895386427676?text=${encodeURIComponent(
-                              `Halo Owner FiiTools, mohon aktivasi invoice ${inv.external_ref} (${inv.plan_id.toUpperCase()} - ${formatRupiah(inv.amount_idr)}) untuk akun ${currentUser.email}.`
-                            )}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="font-semibold text-[#b91c1c] hover:underline whitespace-nowrap"
-                          >
-                            Konfirmasi WA
-                          </a>
+                          <div className="inline-flex items-center gap-3">
+                            <a
+                              href={`https://wa.me/62895386427676?text=${encodeURIComponent(
+                                `Halo Owner FiiTools, mohon aktivasi invoice ${inv.external_ref} (${inv.plan_id.toUpperCase()} - ${formatRupiah(inv.amount_idr)} via ${inv.payment_method}) untuk akun ${currentUser.email}.`
+                              )}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="font-semibold text-[#b91c1c] hover:underline whitespace-nowrap"
+                            >
+                              Konfirmasi WA
+                            </a>
+                            <button
+                              type="button"
+                              disabled={cancellingId === inv.id}
+                              onClick={() => handleCancelInvoice(inv.id)}
+                              className="font-semibold text-[#5a606e] hover:text-[#dc2626] whitespace-nowrap disabled:opacity-50"
+                            >
+                              {cancellingId === inv.id ? "Membatalkan..." : "Batalkan"}
+                            </button>
+                          </div>
                         )}
                       </td>
                     </tr>

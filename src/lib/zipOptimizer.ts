@@ -22,6 +22,7 @@ function shouldStripArchiveEntry(entryName: string): boolean {
   if (/(^|\/)\.idea(\/|$)/.test(lower)) return true;
   if (/(^|\/)local\.properties$/.test(lower)) return true;
   if (!lower.includes("/src/") && /(^|\/)build(\/|$)/.test(lower)) return true;
+  if (!lower.includes("/src/") && /\.(apk|aab)$/.test(lower)) return true;
   if (/\/outputs\/.*\.(apk|aab)$/.test(lower)) return true;
 
   return false;

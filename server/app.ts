@@ -193,8 +193,21 @@ interface ArchiveInspectionResult {
   hasBuildGradle: boolean;
   hasGradleProperties: boolean;
   hasManifest: boolean;
+  hasPackageJson: boolean;
+  packageJsonPaths: string[];
+  invalidPackageJsonError: string | null;
+  webSourceMissingBuildScript: boolean;
+  webSourceMissingToolError: string | null;
+  webSourcePeerNote: string | null;
   blockedEntry: string | null;
   summary: string;
+}
+
+function parseSemverMajorMinor(spec: unknown): { major: number; minor: number } | null {
+  if (typeof spec !== "string") return null;
+  const match = spec.match(/(\d+)\.(\d+)/);
+  if (!match) return null;
+  return { major: Number(match[1]), minor: Number(match[2]) };
 }
 
 function inspectZipArchive(fileOrBuffer: string | Buffer): ArchiveInspectionResult {
@@ -207,6 +220,16 @@ function inspectZipArchive(fileOrBuffer: string | Buffer): ArchiveInspectionResu
     let hasBuildGradle = false;
     let hasGradleProperties = false;
     let hasManifest = false;
+    let hasPackageJson = false;
+    const packageJsonPaths: string[] = [];
+    let invalidPackageJsonError: string | null = null;
+    let hasWebSourceTsxOrTs = false;
+    let hasWebSourceDistIndex = false;
+    let webSourceMissingBuildScript = false;
+    let webSourceMissingToolError: string | null = null;
+    let webSourcePeerNote: string | null = null;
+
+    const packageEntriesToParse: Array<{ path: string; entry: AdmZip.IZipEntry }> = [];
 
     for (const entry of entries) {
       const normalized = entry.entryName.replace(/\\/g, "/");
@@ -218,6 +241,12 @@ function inspectZipArchive(fileOrBuffer: string | Buffer): ArchiveInspectionResu
           hasBuildGradle: false,
           hasGradleProperties: false,
           hasManifest: false,
+          hasPackageJson: false,
+          packageJsonPaths: [],
+          invalidPackageJsonError: null,
+          webSourceMissingBuildScript: false,
+          webSourceMissingToolError: null,
+          webSourcePeerNote: null,
           blockedEntry: entry.entryName,
           summary: `Arsip ditolak: terdeteksi potensi Zip Slip path traversal pada entri "${entry.entryName}".`,
         };
@@ -232,6 +261,12 @@ function inspectZipArchive(fileOrBuffer: string | Buffer): ArchiveInspectionResu
           hasBuildGradle: false,
           hasGradleProperties: false,
           hasManifest: false,
+          hasPackageJson: false,
+          packageJsonPaths: [],
+          invalidPackageJsonError: null,
+          webSourceMissingBuildScript: false,
+          webSourceMissingToolError: null,
+          webSourcePeerNote: null,
           blockedEntry: entry.entryName,
           summary: `Arsip ditolak: path keluar dari direktori isolasi pada "${entry.entryName}".`,
         };
@@ -239,6 +274,8 @@ function inspectZipArchive(fileOrBuffer: string | Buffer): ArchiveInspectionResu
 
       const lower = normalized.toLowerCase();
       const baseName = lower.split("/").pop() || lower;
+      const inNodeModules = lower.split("/").includes("node_modules");
+
       if (baseName === "gradlew") hasGradleWrapper = true;
       if (baseName === "build.gradle" || baseName === "build.gradle.kts") {
         hasBuildGradle = true;
@@ -247,6 +284,67 @@ function inspectZipArchive(fileOrBuffer: string | Buffer): ArchiveInspectionResu
         hasGradleProperties = true;
       }
       if (baseName === "androidmanifest.xml") hasManifest = true;
+
+      if (!entry.isDirectory && !inNodeModules) {
+        if (baseName === "package.json") {
+          hasPackageJson = true;
+          packageJsonPaths.push(normalized);
+          packageEntriesToParse.push({ path: normalized, entry });
+        }
+        if (
+          (lower.includes("web_source/") || !hasBuildGradle) &&
+          (lower.endsWith(".tsx") || lower.endsWith(".jsx") || lower.endsWith(".ts")) &&
+          !lower.endsWith(".d.ts")
+        ) {
+          hasWebSourceTsxOrTs = true;
+        }
+        if (
+          lower.endsWith("web_source/dist/index.html") ||
+          lower.endsWith("web_source/build/index.html")
+        ) {
+          hasWebSourceDistIndex = true;
+        }
+      }
+    }
+
+    for (const pkgItem of packageEntriesToParse) {
+      try {
+        const rawText = pkgItem.entry.getData().toString("utf8");
+        const parsed = JSON.parse(rawText) as {
+          scripts?: Record<string, string>;
+          dependencies?: Record<string, string>;
+          devDependencies?: Record<string, string>;
+        };
+        const isWebSourcePkg = pkgItem.path.toLowerCase().includes("web_source/");
+        if (isWebSourcePkg) {
+          const allDeps: Record<string, string> = {
+            ...(parsed.dependencies || {}),
+            ...(parsed.devDependencies || {}),
+          };
+          const buildScript = parsed.scripts?.build || "";
+          if (hasWebSourceTsxOrTs && !hasWebSourceDistIndex && !buildScript.trim()) {
+            webSourceMissingBuildScript = true;
+          }
+          if (buildScript.includes("vite") && !allDeps.vite) {
+            webSourceMissingToolError = `Script build di ${pkgItem.path} memanggil Vite, tetapi paket "vite" belum tercantum di dependencies/devDependencies.`;
+          } else if (buildScript.includes("next") && !allDeps.next) {
+            webSourceMissingToolError = `Script build di ${pkgItem.path} memanggil Next.js, tetapi paket "next" belum tercantum di dependencies/devDependencies.`;
+          } else if (buildScript.includes("astro") && !allDeps.astro) {
+            webSourceMissingToolError = `Script build di ${pkgItem.path} memanggil Astro, tetapi paket "astro" belum tercantum di dependencies/devDependencies.`;
+          }
+
+          const viteVer = parseSemverMajorMinor(allDeps.vite);
+          const esbuildVer = parseSemverMajorMinor(allDeps.esbuild);
+          if (viteVer && esbuildVer && viteVer.major >= 8 && (esbuildVer.major === 0 && esbuildVer.minor < 27)) {
+            webSourcePeerNote = `Terdeteksi vite@${allDeps.vite} & esbuild@${allDeps.esbuild} (CI otomatis menggunakan --legacy-peer-deps).`;
+          }
+        }
+      } catch (jsonErr) {
+        invalidPackageJsonError = `Format JSON pada ${pkgItem.path} tidak valid: ${
+          jsonErr instanceof Error ? jsonErr.message : "Syntax error"
+        }`;
+        break;
+      }
     }
 
     const parts = [
@@ -255,7 +353,9 @@ function inspectZipArchive(fileOrBuffer: string | Buffer): ArchiveInspectionResu
       `gradle.properties: ${hasGradleProperties ? "ditemukan" : "tidak ditemukan"}`,
       `gradlew: ${hasGradleWrapper ? "ditemukan" : "runner otomatis"}`,
       `AndroidManifest.xml: ${hasManifest ? "ditemukan" : "tidak ditemukan"}`,
-    ];
+      hasPackageJson ? `package.json: ${packageJsonPaths.length} ditemukan` : null,
+      webSourcePeerNote,
+    ].filter(Boolean);
 
     return {
       valid: true,
@@ -264,6 +364,12 @@ function inspectZipArchive(fileOrBuffer: string | Buffer): ArchiveInspectionResu
       hasBuildGradle,
       hasGradleProperties,
       hasManifest,
+      hasPackageJson,
+      packageJsonPaths,
+      invalidPackageJsonError,
+      webSourceMissingBuildScript,
+      webSourceMissingToolError,
+      webSourcePeerNote,
       blockedEntry: null,
       summary: parts.join(" · "),
     };
@@ -275,6 +381,12 @@ function inspectZipArchive(fileOrBuffer: string | Buffer): ArchiveInspectionResu
       hasBuildGradle: false,
       hasGradleProperties: false,
       hasManifest: false,
+      hasPackageJson: false,
+      packageJsonPaths: [],
+      invalidPackageJsonError: null,
+      webSourceMissingBuildScript: false,
+      webSourceMissingToolError: null,
+      webSourcePeerNote: null,
       blockedEntry: null,
       summary:
         err instanceof Error
@@ -290,6 +402,15 @@ function validatePrebuildInspection(
 ): string | null {
   if (!inspection.valid) {
     return inspection.summary;
+  }
+  if (inspection.invalidPackageJsonError) {
+    return `Validasi Pra-Build Gagal: ${inspection.invalidPackageJsonError}`;
+  }
+  if (inspection.webSourceMissingBuildScript) {
+    return "Validasi Pra-Build Gagal: Ditemukan kode sumber TypeScript/React di web_source/, tetapi script \"build\" belum didefinisikan di web_source/package.json.";
+  }
+  if (inspection.webSourceMissingToolError) {
+    return `Validasi Pra-Build Gagal: ${inspection.webSourceMissingToolError}`;
   }
   if (!inspection.hasBuildGradle && !inspection.hasGradleProperties) {
     return "Validasi Pra-Build Gagal: Arsip .zip tidak memiliki file build.gradle(.kts) maupun gradle.properties. Pastikan Anda mengunggah folder proyek Android Gradle yang lengkap (atau gunakan menu Web ke .APK jika proyek berbentuk HTML/Vite/React).";
@@ -443,7 +564,7 @@ export async function createApiApp() {
     if (origin && allowedOrigins.has(origin)) {
       res.setHeader("Access-Control-Allow-Origin", origin);
       res.setHeader("Vary", "Origin");
-      res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
       res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
       res.setHeader("Access-Control-Allow-Credentials", "true");
     }
@@ -1250,6 +1371,381 @@ export async function createApiApp() {
       };
     });
     res.json({ blueprints: items });
+  });
+
+  // Delete a tenant-owned build record and clean up its storage artifacts
+  app.delete("/api/builds/:id", async (req: Request, res: Response) => {
+    const session = resolveSaasSession(req);
+    if (!session) {
+      res.status(401).json({ error: "Silakan login terlebih dahulu untuk menghapus riwayat build." });
+      return;
+    }
+
+    const buildId = String(req.params.id || "").trim();
+    if (!buildId) {
+      res.status(400).json({ error: "Build ID tidak valid." });
+      return;
+    }
+
+    const isVerifiedOwner =
+      session.role === "owner" && session.email.toLowerCase() === OWNER_ADMIN_EMAIL;
+
+    const supabase = getServiceSupabase();
+    if (supabase) {
+      const { data: row, error: fetchErr } = await supabase
+        .from("builds")
+        .select("*")
+        .eq("id", buildId)
+        .maybeSingle();
+
+      if (fetchErr) {
+        res.status(500).json({ error: fetchErr.message });
+        return;
+      }
+      if (!row) {
+        res.status(404).json({ error: "Riwayat build tidak ditemukan." });
+        return;
+      }
+      if (!isVerifiedOwner && row.user_id !== session.userId) {
+        res.status(403).json({ error: "Anda tidak memiliki izin menghapus build milik pengguna lain." });
+        return;
+      }
+
+      if (typeof row.input_file_path === "string" && row.input_file_path.startsWith("uploads/")) {
+        await supabase.storage.from("build-inputs").remove([row.input_file_path]).catch(() => {});
+      }
+      const marker = "/storage/v1/object/public/apk-outputs/";
+      if (typeof row.output_apk_url === "string" && row.output_apk_url.includes(marker)) {
+        const objPath = decodeURIComponent(row.output_apk_url.split(marker, 2)[1] || "");
+        if (objPath && !objPath.includes("..")) {
+          await supabase.storage.from("apk-outputs").remove([objPath]).catch(() => {});
+        }
+      }
+
+      const { error: delErr } = await supabase.from("builds").delete().eq("id", buildId);
+      if (delErr) {
+        res.status(500).json({ error: delErr.message });
+        return;
+      }
+
+      broadcastSaasEvent("build:deleted", { id: buildId }, "all", row.user_id || session.userId);
+      void recordAuditLog({
+        userId: session.userId,
+        actorEmail: session.email,
+        action: "build.deleted",
+        ipHash: hashIpForAudit(getClientIp(req)),
+        userAgent: req.headers["user-agent"],
+        metadata: { buildId, projectName: row.project_name },
+      });
+      res.json({ ok: true, id: buildId });
+      return;
+    }
+
+    const localBuilds = readLocalBuilds();
+    const target = localBuilds.find((b) => b.id === buildId);
+    if (!target) {
+      res.status(404).json({ error: "Riwayat build tidak ditemukan." });
+      return;
+    }
+    if (!isVerifiedOwner && target.user_id !== session.userId) {
+      res.status(403).json({ error: "Anda tidak memiliki izin menghapus build milik pengguna lain." });
+      return;
+    }
+
+    const confined = resolveConfinedUploadPath(target.input_file_path);
+    if (confined && fs.existsSync(confined)) {
+      try {
+        fs.unlinkSync(confined);
+      } catch {
+        // Ignore cleanup failure
+      }
+    }
+
+    writeLocalBuilds(localBuilds.filter((b) => b.id !== buildId));
+    broadcastSaasEvent("build:deleted", { id: buildId }, "all", target.user_id || session.userId);
+    void recordAuditLog({
+      userId: session.userId,
+      actorEmail: session.email,
+      action: "build.deleted",
+      ipHash: hashIpForAudit(getClientIp(req)),
+      userAgent: req.headers["user-agent"],
+      metadata: { buildId, projectName: target.project_name },
+    });
+    res.json({ ok: true, id: buildId });
+  });
+
+  // Manually sync status of a queued/building build against GitHub Actions workflow runs
+  app.post("/api/builds/:id/sync", async (req: Request, res: Response) => {
+    const session = resolveSaasSession(req);
+    if (!session) {
+      res.status(401).json({ error: "Silakan login terlebih dahulu untuk menyinkronkan status build." });
+      return;
+    }
+
+    const buildId = String(req.params.id || "").trim();
+    const isVerifiedOwner =
+      session.role === "owner" && session.email.toLowerCase() === OWNER_ADMIN_EMAIL;
+
+    const supabase = getServiceSupabase();
+    let row: BuildRecord | null = null;
+    if (supabase) {
+      const { data, error } = await supabase.from("builds").select("*").eq("id", buildId).maybeSingle();
+      if (error) {
+        res.status(500).json({ error: error.message });
+        return;
+      }
+      row = data as BuildRecord | null;
+    } else {
+      row = readLocalBuilds().find((b) => b.id === buildId) || null;
+    }
+
+    if (!row) {
+      res.status(404).json({ error: "Build ID tidak ditemukan." });
+      return;
+    }
+    if (!isVerifiedOwner && row.user_id !== session.userId) {
+      res.status(403).json({ error: "Akses sinkronisasi build ditolak." });
+      return;
+    }
+
+    const gh = getGithubEnv();
+    if (!gh.configured) {
+      res.json({
+        build: row,
+        synced: false,
+        message: "Runner GitHub Actions belum dikonfigurasi pada server.",
+      });
+      return;
+    }
+
+    const ghHeaders = {
+      Authorization: `Bearer ${gh.token}`,
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+    };
+
+    try {
+      let matchedRun: {
+        id: number;
+        status?: string;
+        conclusion?: string | null;
+        display_title?: string;
+        name?: string;
+        created_at?: string;
+      } | null = null;
+
+      if (row.github_run_id) {
+        const runRes = await fetch(
+          `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(
+            gh.repo
+          )}/actions/runs/${row.github_run_id}`,
+          { headers: ghHeaders }
+        );
+        if (runRes.ok) {
+          matchedRun = (await runRes.json()) as typeof matchedRun;
+        }
+      } else {
+        const runsRes = await fetch(
+          `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(
+            gh.repo
+          )}/actions/workflows/${encodeURIComponent(gh.workflow)}/runs?per_page=15`,
+          { headers: ghHeaders }
+        );
+        if (runsRes.ok) {
+          const runsJson = (await runsRes.json()) as {
+            workflow_runs?: Array<{
+              id: number;
+              status?: string;
+              conclusion?: string | null;
+              display_title?: string;
+              name?: string;
+              created_at?: string;
+            }>;
+          };
+          const createdMs = new Date(row.created_at).getTime();
+          matchedRun =
+            (runsJson.workflow_runs || []).find((r) => {
+              const title = `${r.display_title || ""} ${r.name || ""}`.toLowerCase();
+              const matchesName =
+                title.includes(row!.id.toLowerCase()) ||
+                title.includes(row!.project_name.toLowerCase());
+              const runMs = r.created_at ? new Date(r.created_at).getTime() : 0;
+              return matchesName && (!runMs || runMs >= createdMs - 120_000);
+            }) || null;
+        }
+      }
+
+      if (!matchedRun) {
+        res.json({
+          build: row,
+          synced: false,
+          message: "Run GitHub Actions untuk build ini belum ditemukan atau masih menunggu antrean.",
+        });
+        return;
+      }
+
+      let nextStatus: BuildStatus = row.status;
+      if (matchedRun.status === "queued" || matchedRun.status === "waiting" || matchedRun.status === "requested") {
+        nextStatus = "queued";
+      } else if (matchedRun.status === "in_progress") {
+        nextStatus = "building";
+      } else if (matchedRun.status === "completed") {
+        nextStatus = matchedRun.conclusion === "success" ? "success" : "failed";
+      }
+
+      let nextLog = row.error_log;
+      if (nextStatus === "failed" && matchedRun.conclusion && (!nextLog || !nextLog.includes("GitHub Actions"))) {
+        const note = `Sinkronisasi GitHub Actions (#${matchedRun.id}): workflow berakhir dengan status "${matchedRun.conclusion}".`;
+        nextLog = nextLog ? `${nextLog}\n${note}` : note;
+      }
+
+      const changed =
+        nextStatus !== row.status ||
+        matchedRun.id !== row.github_run_id ||
+        nextLog !== row.error_log;
+
+      if (changed) {
+        if (supabase) {
+          const { data: updated, error: upErr } = await supabase
+            .from("builds")
+            .update({
+              status: nextStatus,
+              github_run_id: matchedRun.id,
+              error_log: nextLog,
+            })
+            .eq("id", buildId)
+            .select()
+            .single();
+          if (upErr) {
+            res.status(500).json({ error: upErr.message });
+            return;
+          }
+          row = updated as BuildRecord;
+        } else {
+          const all = readLocalBuilds();
+          const idx = all.findIndex((b) => b.id === buildId);
+          if (idx !== -1) {
+            all[idx] = {
+              ...all[idx],
+              status: nextStatus,
+              github_run_id: matchedRun.id,
+              error_log: nextLog,
+              updated_at: new Date().toISOString(),
+            };
+            writeLocalBuilds(all);
+            row = all[idx];
+          }
+        }
+        broadcastSaasEvent("build:updated", row, "all", row.user_id || session.userId);
+      }
+
+      res.json({
+        build: row,
+        synced: true,
+        message: `Status tersinkron dengan GitHub Run #${matchedRun.id} (${nextStatus}).`,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : "Gagal menyinkronkan status dengan GitHub Actions.",
+      });
+    }
+  });
+
+  // Cancel a queued or building job
+  app.post("/api/builds/:id/cancel", async (req: Request, res: Response) => {
+    const session = resolveSaasSession(req);
+    if (!session) {
+      res.status(401).json({ error: "Silakan login terlebih dahulu untuk membatalkan build." });
+      return;
+    }
+
+    const buildId = String(req.params.id || "").trim();
+    const isVerifiedOwner =
+      session.role === "owner" && session.email.toLowerCase() === OWNER_ADMIN_EMAIL;
+
+    const supabase = getServiceSupabase();
+    let row: BuildRecord | null = null;
+    if (supabase) {
+      const { data, error } = await supabase.from("builds").select("*").eq("id", buildId).maybeSingle();
+      if (error) {
+        res.status(500).json({ error: error.message });
+        return;
+      }
+      row = data as BuildRecord | null;
+    } else {
+      row = readLocalBuilds().find((b) => b.id === buildId) || null;
+    }
+
+    if (!row) {
+      res.status(404).json({ error: "Build ID tidak ditemukan." });
+      return;
+    }
+    if (!isVerifiedOwner && row.user_id !== session.userId) {
+      res.status(403).json({ error: "Anda tidak memiliki izin membatalkan build milik pengguna lain." });
+      return;
+    }
+    if (row.status !== "queued" && row.status !== "building") {
+      res.status(400).json({ error: "Hanya build berstatus queued atau building yang dapat dibatalkan." });
+      return;
+    }
+
+    const gh = getGithubEnv();
+    if (gh.configured && row.github_run_id) {
+      await fetch(
+        `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(
+          gh.repo
+        )}/actions/runs/${row.github_run_id}/cancel`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${gh.token}`,
+            Accept: "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+          },
+        }
+      ).catch(() => {});
+    }
+
+    const cancelNote = "Kompilasi dibatalkan oleh pengguna.";
+    const nextLog = row.error_log ? `${row.error_log}\n${cancelNote}` : cancelNote;
+
+    if (supabase) {
+      const { data: updated, error: upErr } = await supabase
+        .from("builds")
+        .update({ status: "failed", error_log: nextLog })
+        .eq("id", buildId)
+        .select()
+        .single();
+      if (upErr) {
+        res.status(500).json({ error: upErr.message });
+        return;
+      }
+      row = updated as BuildRecord;
+    } else {
+      const all = readLocalBuilds();
+      const idx = all.findIndex((b) => b.id === buildId);
+      if (idx !== -1) {
+        all[idx] = {
+          ...all[idx],
+          status: "failed",
+          error_log: nextLog,
+          updated_at: new Date().toISOString(),
+        };
+        writeLocalBuilds(all);
+        row = all[idx];
+      }
+    }
+
+    broadcastSaasEvent("build:updated", row, "all", row.user_id || session.userId);
+    void recordAuditLog({
+      userId: session.userId,
+      actorEmail: session.email,
+      action: "build.cancelled",
+      ipHash: hashIpForAudit(getClientIp(req)),
+      userAgent: req.headers["user-agent"],
+      metadata: { buildId, projectName: row.project_name },
+    });
+    res.json({ build: row });
   });
 
   return app;

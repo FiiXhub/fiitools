@@ -1,12 +1,16 @@
 import React, { useMemo, useState } from "react";
 import {
   AlertCircle,
+  Ban,
   Check,
   CheckCircle2,
   Clock,
   Copy,
   Download,
+  Filter,
   Loader2,
+  QrCode,
+  RefreshCw,
   ShieldCheck,
   Terminal,
 } from "lucide-react";
@@ -17,6 +21,10 @@ interface LogInspectorBentoProps {
   title?: string;
   subtitle?: string;
   emptyMessage?: string;
+  onOpenQr?: (build: BuildRecord) => void;
+  onSyncBuild?: (build: BuildRecord) => void;
+  onCancelBuild?: (build: BuildRecord) => void;
+  busyBuildId?: string | null;
 }
 
 function sanitizeArchiveName(inputPath: string): string {
@@ -76,6 +84,31 @@ function isSafeDownloadUrl(url: string | null): boolean {
   return url.startsWith("https://") || url.startsWith("http://") || url.startsWith("/api/");
 }
 
+function classifyLogLine(line: string): "error" | "warn" | "ok" | "header" | "normal" {
+  const trimmed = line.trim();
+  if (
+    /ERESOLVE|FAILURE:|Execution failed|> Task .* FAILED|npm error|ERROR:|Exception:|e:\s|could not resolve|Conflicting peer|tidak ditemukan|gagal/i.test(
+      trimmed
+    )
+  ) {
+    return "error";
+  }
+  if (/warn|warning|dibatalkan|--legacy-peer-deps/i.test(trimmed)) {
+    return "warn";
+  }
+  if (/BUILD SUCCESSFUL|sukses|siap diunduh|ditemukan|selesai/i.test(trimmed)) {
+    return "ok";
+  }
+  if (
+    /^(Referensi Build|Proyek|Pipeline Mode|Tugas Gradle|Arsip Masukan|Status|Berkas APK|Pembaruan Akhir)\s*:/.test(
+      trimmed
+    )
+  ) {
+    return "header";
+  }
+  return "normal";
+}
+
 /**
  * Redacts internal cloud storage endpoints, internal bucket UUID paths, runner URLs,
  * and credentials so logs remain safe to view and share.
@@ -93,8 +126,13 @@ export const LogInspectorBento: React.FC<LogInspectorBentoProps> = ({
   title = "Inspeksi Log & Jejak Build",
   subtitle,
   emptyMessage = "Pilih baris build di atas untuk memeriksa tahapan kompilasi Gradle dan rincian log yang aman.",
+  onOpenQr,
+  onSyncBuild,
+  onCancelBuild,
+  busyBuildId = null,
 }) => {
   const [copied, setCopied] = useState(false);
+  const [errorsOnly, setErrorsOnly] = useState(false);
 
   const safeTrace = useMemo(() => {
     if (!build) return "";
@@ -138,6 +176,25 @@ export const LogInspectorBento: React.FC<LogInspectorBentoProps> = ({
     return `${headerLines.join("\n")}\n\nRingkasan Eksekusi:\n${stageSummary}`;
   }, [build]);
 
+  const parsedLines = useMemo(() => {
+    if (!safeTrace) return [];
+    return safeTrace.split("\n").map((line, index) => ({
+      index,
+      text: line,
+      kind: classifyLogLine(line),
+    }));
+  }, [safeTrace]);
+
+  const criticalCount = useMemo(
+    () => parsedLines.filter((l) => l.kind === "error").length,
+    [parsedLines]
+  );
+
+  const visibleLines = useMemo(() => {
+    if (!errorsOnly || criticalCount === 0) return parsedLines;
+    return parsedLines.filter((l) => l.kind === "header" || l.kind === "error" || l.kind === "warn");
+  }, [criticalCount, errorsOnly, parsedLines]);
+
   const handleCopyLog = () => {
     if (!safeTrace) return;
     navigator.clipboard.writeText(safeTrace);
@@ -148,6 +205,8 @@ export const LogInspectorBento: React.FC<LogInspectorBentoProps> = ({
   const canDownload = Boolean(
     build && build.status === "success" && isSafeDownloadUrl(build.output_apk_url)
   );
+  const isActiveJob = Boolean(build && (build.status === "queued" || build.status === "building"));
+  const isBusy = Boolean(build && busyBuildId === build.id);
 
   const stages = useMemo(() => {
     if (!build) return [];
@@ -193,7 +252,7 @@ export const LogInspectorBento: React.FC<LogInspectorBentoProps> = ({
         </div>
 
         {build && (
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1 text-xs font-medium text-[#16a34a]">
               <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Log Tersanitasi</span>
@@ -203,15 +262,72 @@ export const LogInspectorBento: React.FC<LogInspectorBentoProps> = ({
               #{build.id.slice(0, 8).toUpperCase()}
             </span>
 
-            {canDownload && build.output_apk_url && (
-              <a
-                href={build.output_apk_url}
-                download
-                className="bento-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold whitespace-nowrap"
+            {criticalCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setErrorsOnly((v) => !v)}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors ${
+                  errorsOnly
+                    ? "border-[#b91c1c] bg-red-50 text-[#b91c1c]"
+                    : "border-[#e2e4ea] bg-white text-[#111216] hover:bg-[#f8f9fb]"
+                }`}
               >
-                <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Unduh .APK</span>
-              </a>
+                <Filter className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
+                  {errorsOnly ? "Tampilkan Semua" : `Fokus Error (${criticalCount})`}
+                </span>
+              </button>
+            )}
+
+            {isActiveJob && onSyncBuild && (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => onSyncBuild(build)}
+                className="bento-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold whitespace-nowrap disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${isBusy ? "animate-spin" : ""}`}
+                  aria-hidden="true"
+                />
+                <span>Sync Status</span>
+              </button>
+            )}
+
+            {isActiveJob && onCancelBuild && (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => onCancelBuild(build)}
+                className="bento-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#dc2626] hover:bg-red-50 whitespace-nowrap disabled:opacity-50"
+              >
+                <Ban className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Batalkan</span>
+              </button>
+            )}
+
+            {canDownload && build.output_apk_url && (
+              <>
+                {onOpenQr && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenQr(build)}
+                    className="bento-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold whitespace-nowrap"
+                  >
+                    <QrCode className="h-3.5 w-3.5 text-[#b91c1c]" aria-hidden="true" />
+                    <span>QR HP</span>
+                  </button>
+                )}
+
+                <a
+                  href={build.output_apk_url}
+                  download
+                  className="bento-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold whitespace-nowrap"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Unduh .APK</span>
+                </a>
+              </>
             )}
 
             <button
@@ -264,8 +380,25 @@ export const LogInspectorBento: React.FC<LogInspectorBentoProps> = ({
             ))}
           </div>
 
-          <pre className="font-mono-tabular max-h-72 overflow-auto rounded-2xl border border-[#1f2430] bg-[#0f172a] p-4 text-xs leading-relaxed text-[#e2e8f0]">
-            {safeTrace}
+          <pre className="font-mono-tabular max-h-80 overflow-auto rounded-2xl border border-[#1f2430] bg-[#0f172a] p-4 text-xs leading-relaxed text-[#e2e8f0]">
+            {visibleLines.map((line) => (
+              <span
+                key={line.index}
+                className={`block whitespace-pre-wrap break-words ${
+                  line.kind === "error"
+                    ? "rounded bg-red-950/60 px-1.5 py-0.5 text-red-300 font-semibold"
+                    : line.kind === "warn"
+                    ? "text-amber-300"
+                    : line.kind === "ok"
+                    ? "text-emerald-300"
+                    : line.kind === "header"
+                    ? "text-slate-300"
+                    : "text-slate-200"
+                }`}
+              >
+                {line.text || " "}
+              </span>
+            ))}
           </pre>
         </div>
       ) : (

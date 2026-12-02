@@ -2,7 +2,16 @@ import React, { useEffect, useState } from "react";
 import { ChevronDown, LogIn, LogOut, Menu, ShieldCheck, UserPlus, X } from "lucide-react";
 import type { SaasUser } from "../types/saas";
 
-export type ActiveView = "console" | "web2apk" | "saas" | "blueprints" | "setup" | "admin";
+export type ActiveView =
+  | "console"
+  | "web2apk"
+  | "saas"
+  | "account"
+  | "blueprints"
+  | "setup"
+  | "admin"
+  | "privacy"
+  | "terms";
 
 interface BentoHeaderProps {
   activeView: ActiveView;
@@ -184,6 +193,16 @@ export const BentoHeader: React.FC<BentoHeaderProps> = ({
                     </p>
                   </div>
                   <div className="mt-2 space-y-1 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDesktopAccountOpen(false);
+                        onChangeView("account");
+                      }}
+                      className="block w-full rounded-lg px-2.5 py-1.5 text-left font-medium text-[#111216] hover:bg-[#f4f5f7]"
+                    >
+                      Profil &amp; Pengaturan Akun
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
@@ -387,6 +406,16 @@ export const BentoHeader: React.FC<BentoHeaderProps> = ({
                       : `${currentUser.planName} · ${currentUser.monthlyBuildUsed}/${currentUser.monthlyBuildLimit} build`}
                   </p>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onChangeView("account");
+                  }}
+                  className="flex min-h-[44px] w-full items-center rounded-xl px-3 text-left text-xs font-semibold text-[#111216] hover:bg-[#f4f5f7]"
+                >
+                  Profil &amp; Pengaturan Akun
+                </button>
                 <button
                   type="button"
                   onClick={() => {

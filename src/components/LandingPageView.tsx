@@ -25,6 +25,7 @@ interface LandingPageViewProps {
   onClearAuthError?: () => void;
   onRefreshSession?: () => void;
   onOpenAuthModal: (mode?: "login" | "register") => void;
+  onOpenLegal?: (page: "privacy" | "terms") => void;
 }
 
 const CAPABILITIES = [
@@ -83,6 +84,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
   onClearAuthError,
   onRefreshSession,
   onOpenAuthModal,
+  onOpenLegal,
 }) => {
   const [loadingProvider, setLoadingProvider] = useState<OAuthProvider | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -266,6 +268,17 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
               </button>
             </div>
 
+            {providers?.emailAuthEnabled !== false && (
+              <button
+                type="button"
+                onClick={() => onOpenAuthModal("login")}
+                className="bento-btn-secondary mt-3 flex min-h-[42px] w-full items-center justify-center gap-2 px-4 py-2 text-xs font-semibold"
+              >
+                <Mail className="h-3.5 w-3.5 text-[#b91c1c]" aria-hidden="true" />
+                <span>Atau Masuk / Daftar dengan Email</span>
+              </button>
+            )}
+
             {displayedError && (
               <div className="mt-4 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-[#dc2626]">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
@@ -275,8 +288,28 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
           </div>
 
           <p className="mt-6 border-t border-[#e2e4ea] pt-4 text-xs leading-relaxed text-[#5a606e]">
-            Autentikasi eksklusif dengan Google &amp; GitHub. Sesi aman terenkripsi AES-256-GCM
-            dengan isolasi data multi-tenant di Supabase.
+            Sesi aman terenkripsi AES-256-GCM dengan isolasi multi-tenant di Supabase.{" "}
+            {onOpenLegal && (
+              <>
+                Baca{" "}
+                <button
+                  type="button"
+                  onClick={() => onOpenLegal("privacy")}
+                  className="font-semibold text-[#111216] hover:text-[#b91c1c] hover:underline"
+                >
+                  Kebijakan Privasi
+                </button>{" "}
+                &amp;{" "}
+                <button
+                  type="button"
+                  onClick={() => onOpenLegal("terms")}
+                  className="font-semibold text-[#111216] hover:text-[#b91c1c] hover:underline"
+                >
+                  Syarat Layanan
+                </button>
+                .
+              </>
+            )}
           </p>
         </div>
       </section>

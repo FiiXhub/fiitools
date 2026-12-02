@@ -209,7 +209,15 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
     [authHeaders, ghSessionToken]
   );
 
+  const lastLoadedUserIdRef = useRef<string | null>(null);
+
   useEffect(() => {
+    const nextUserId = saasUser?.id || null;
+    if (lastLoadedUserIdRef.current === nextUserId) {
+      return;
+    }
+    lastLoadedUserIdRef.current = nextUserId;
+
     setGhSessionToken(null);
     setGhUser(null);
     setGhRepos([]);
@@ -218,7 +226,7 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
     setGhFolders([{ path: "" }]);
     setGhTargetSubfolder("");
 
-    if (!saasUser) return;
+    if (!nextUserId) return;
 
     const hdrs = authHeaders ? authHeaders() : {};
     fetch("/api/github/session", { headers: hdrs })
@@ -242,7 +250,7 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
         }
       })
       .catch(() => {});
-  }, [authHeaders, loadGitHubRepos, saasUser, saasUser?.id, saasUser?.githubConnected]);
+  }, [authHeaders, loadGitHubRepos, saasUser?.id]);
 
   useEffect(() => {
     const processMsg = (payload: unknown) => {
@@ -419,7 +427,7 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
           "Content-Type": "application/json",
           ...combinedAuthHeaders(),
         },
-        body: JSON.stringify({ owner, repo, branch }),
+        body: JSON.stringify({ owner, repo, branch, subfolder: activeFolder }),
       });
 
       if (!res.ok) {

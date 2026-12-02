@@ -15,9 +15,12 @@ import {
 } from "./security.ts";
 import {
   OAuthAccountConflictError,
+  authenticateEmailUser,
   getPlanById,
   getUserById,
+  isDeviceOrIpBlockedForNewStarter,
   recordAuditLog,
+  registerEmailUser,
   upsertOAuthUser,
 } from "./saasStore.ts";
 
@@ -218,9 +221,158 @@ export function registerAuthRoutes(app: Express) {
         callbackUrl: github.callbackUrl,
         ...(isOwner ? { clientId: github.clientId || null } : {}),
       },
-      emailAuthEnabled: false,
+      emailAuthEnabled: true,
       authRequiredForProduction: true,
     });
+  });
+
+  // 1b. Email + Password Registration
+  app.post("/api/auth/register", async (req: Request, res: Response) => {
+    const existingSession = resolveSaasSession(req);
+    if (existingSession) {
+      res.status(409).json({
+        error: `Anda masih masuk sebagai ${existingSession.email}. Keluar terlebih dahulu sebelum mendaftar akun baru.`,
+      });
+      return;
+    }
+
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+    const password = typeof req.body?.password === "string" ? req.body.password : "";
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      res.status(400).json({ error: "Format alamat email tidak valid." });
+      return;
+    }
+    if (name.length < 2 || name.length > 64) {
+      res.status(400).json({ error: "Nama lengkap harus antara 2 hingga 64 karakter." });
+      return;
+    }
+    if (password.length < 8 || password.length > 128) {
+      res.status(400).json({ error: "Kata sandi minimal 8 karakter." });
+      return;
+    }
+
+    const did = resolveOrMintDeviceId(req);
+    const ipHash = hashIpForAudit(getClientIp(req));
+
+    try {
+      await isDeviceOrIpBlockedForNewStarter({
+        email,
+        deviceHash: did.deviceHash,
+        ipHash,
+        isNewDevice: did.isNew,
+      });
+
+      const saasUser = await registerEmailUser({ email, name, password });
+
+      await recordAuditLog({
+        userId: saasUser.id,
+        actorEmail: saasUser.email,
+        action: "auth.register.device_claim",
+        ipHash,
+        userAgent: req.headers["user-agent"],
+        severity: "info",
+        metadata: {
+          deviceHash: did.deviceHash,
+          emailMasked: saasUser.email.replace(/^(..).*(@.*)$/, "$1***$2"),
+          provider: "email",
+        },
+      });
+
+      const sessionToken = sealSaasSession({
+        userId: saasUser.id,
+        email: saasUser.email,
+        name: saasUser.name,
+        avatarUrl: saasUser.avatar_url,
+        provider: "email",
+        role: saasUser.role,
+        githubAccessToken: null,
+        githubLogin: null,
+        exp: Date.now() + 24 * 60 * 60 * 1000,
+      });
+
+      res.setHeader("Set-Cookie", [
+        buildSessionCookie(req, SAAS_COOKIE_NAME, sessionToken),
+        buildSessionCookie(req, DEVICE_COOKIE_NAME, did.deviceCookieToken, 31536000),
+      ]);
+
+      res.status(201).json({
+        token: sessionToken,
+        user: buildPublicUserView(saasUser, false),
+      });
+    } catch (err) {
+      const status = err instanceof OAuthAccountConflictError ? err.statusCode : 400;
+      res.status(status).json({
+        error: err instanceof Error ? err.message : "Gagal mendaftarkan akun baru.",
+      });
+    }
+  });
+
+  // 1c. Email + Password Login
+  app.post("/api/auth/login", async (req: Request, res: Response) => {
+    const existingSession = resolveSaasSession(req);
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    const password = typeof req.body?.password === "string" ? req.body.password : "";
+
+    if (!email || !password) {
+      res.status(400).json({ error: "Email dan kata sandi wajib diisi." });
+      return;
+    }
+
+    if (existingSession && existingSession.email.toLowerCase() !== email) {
+      res.status(409).json({
+        error: `Anda masih masuk sebagai ${existingSession.email}. Silakan keluar terlebih dahulu sebelum beralih akun.`,
+      });
+      return;
+    }
+
+    const ipHash = hashIpForAudit(getClientIp(req));
+    try {
+      const saasUser = await authenticateEmailUser({ email, password });
+      if (!saasUser) {
+        await recordAuditLog({
+          actorEmail: email,
+          action: "auth.login.email_failed",
+          ipHash,
+          userAgent: req.headers["user-agent"],
+          severity: "warn",
+        });
+        res.status(401).json({ error: "Email atau kata sandi tidak sesuai." });
+        return;
+      }
+
+      const sessionToken = sealSaasSession({
+        userId: saasUser.id,
+        email: saasUser.email,
+        name: saasUser.name,
+        avatarUrl: saasUser.avatar_url,
+        provider: saasUser.primary_provider,
+        role: saasUser.role,
+        githubAccessToken: existingSession?.githubAccessToken || null,
+        githubLogin: existingSession?.githubLogin || saasUser.github_login,
+        exp: Date.now() + 24 * 60 * 60 * 1000,
+      });
+
+      await recordAuditLog({
+        userId: saasUser.id,
+        actorEmail: saasUser.email,
+        action: "auth.login.email",
+        ipHash,
+        userAgent: req.headers["user-agent"],
+        severity: "info",
+      });
+
+      res.setHeader("Set-Cookie", buildSessionCookie(req, SAAS_COOKIE_NAME, sessionToken));
+      res.json({
+        token: sessionToken,
+        user: buildPublicUserView(saasUser, Boolean(existingSession?.githubAccessToken)),
+      });
+    } catch (err) {
+      res.status(403).json({
+        error: err instanceof Error ? err.message : "Gagal masuk dengan email.",
+      });
+    }
   });
 
   // 2. Current authenticated SaaS profile
