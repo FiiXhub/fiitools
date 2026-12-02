@@ -5,6 +5,8 @@ import type { SaasUser } from "../types/saas";
 export type ActiveView =
   | "console"
   | "web2apk"
+  | "exe"
+  | "web2exe"
   | "saas"
   | "account"
   | "blueprints"
@@ -44,8 +46,8 @@ export const BentoHeader: React.FC<BentoHeaderProps> = ({
   }, [activeView, currentUser?.id]);
 
   const workspaceNavItems: Array<{ id: ActiveView; label: string }> = [
-    { id: "console", label: "Build File .APK" },
-    { id: "web2apk", label: "Web ke .APK" },
+    { id: "console", label: "APK" },
+    { id: "exe", label: "EXE" },
     { id: "saas", label: "Paket & Kuota" },
     ...(currentUser?.isOwner
       ? [
@@ -118,7 +120,12 @@ export const BentoHeader: React.FC<BentoHeaderProps> = ({
         ) : (
           <nav aria-label="Navigasi workspace desktop" className="flex items-center gap-6 lg:gap-7">
             {workspaceNavItems.map((item) => {
-              const active = activeView === item.id;
+              const active =
+                item.id === "console"
+                  ? activeView === "console" || activeView === "web2apk"
+                  : item.id === "exe"
+                  ? activeView === "exe" || activeView === "web2exe"
+                  : activeView === item.id;
               return (
                 <button
                   key={item.id}
@@ -298,7 +305,7 @@ export const BentoHeader: React.FC<BentoHeaderProps> = ({
                   ? currentUser.isOwner
                     ? "Owner · Unlimited"
                     : `${currentUser.monthlyBuildUsed}/${currentUser.monthlyBuildLimit} build`
-                  : "APK SaaS"}
+                  : "APK & EXE SaaS"}
               </span>
             </div>
           </a>

@@ -179,7 +179,7 @@ function sendOAuthPopupOrRedirectError(
             var handledOpener = false;
             try {
               if (window.opener && !window.opener.closed) {
-                window.opener.postMessage(payload, "*");
+                window.opener.postMessage(payload, window.location.origin);
                 handledOpener = true;
                 window.close();
               }
@@ -650,7 +650,7 @@ export function registerAuthRoutes(app: Express) {
                 var handledOpener = false;
                 try {
                   if (window.opener && !window.opener.closed) {
-                    window.opener.postMessage(payload, "*");
+                    window.opener.postMessage(payload, window.location.origin);
                     handledOpener = true;
                     window.close();
                   }

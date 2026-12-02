@@ -14,7 +14,7 @@ import {
   ShieldCheck,
   Terminal,
 } from "lucide-react";
-import type { BuildRecord } from "../types/build";
+import { isExeBuild, type BuildRecord } from "../types/build";
 
 interface LogInspectorBentoProps {
   build: BuildRecord | null;
@@ -33,10 +33,11 @@ function sanitizeArchiveName(inputPath: string): string {
   return fileOnly.replace(/^\d{10,}-[a-f0-9-]{6,}-/i, "") || fileOnly;
 }
 
-function formatApkArtifactName(build: BuildRecord): string {
+function formatArtifactName(build: BuildRecord): string {
+  const exe = isExeBuild(build);
   if (build.output_apk_url) {
     const tail = build.output_apk_url.split("?")[0].split("/").pop();
-    if (tail && tail.toLowerCase().endsWith(".apk")) {
+    if (tail && (tail.toLowerCase().endsWith(".apk") || tail.toLowerCase().endsWith(".exe"))) {
       return tail;
     }
   }
@@ -45,11 +46,18 @@ function formatApkArtifactName(build: BuildRecord): string {
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-|-$/g, "") || "app";
-  return `${slug}-${build.version_name}-${build.build_type}.apk`;
+  return exe
+    ? `${slug}-${build.version_name}-win-portable.exe`
+    : `${slug}-${build.version_name}-${build.build_type}.apk`;
 }
 
 function formatSourceKind(sourceType?: string): string {
   const st = (sourceType || "").toLowerCase();
+  if (st === "exe_zip") return "Build File .EXE Langsung (Electron Portable)";
+  if (st === "exe_web_url") return "Web ke .EXE (URL Live)";
+  if (st === "exe_web_github") return "Web ke .EXE (Repo GitHub)";
+  if (st === "exe_web_html") return "Web ke .EXE (Kode HTML)";
+  if (st === "exe_web_zip") return "Web ke .EXE (Arsip ZIP)";
   if (st === "web_url" || st === "url") return "Web ke .APK (URL Live)";
   if (st === "web_github" || st === "github") return "Web ke .APK (Repo GitHub)";
   if (st === "web_html" || st === "html") return "Web ke .APK (Kode HTML)";
@@ -57,8 +65,9 @@ function formatSourceKind(sourceType?: string): string {
   return "Build File .APK Langsung (Gradle)";
 }
 
-function formatStatusLabel(status: BuildRecord["status"]): string {
-  if (status === "success") return "Sukses · APK Siap Diunduh";
+function formatStatusLabel(status: BuildRecord["status"], isExe: boolean): string {
+  const ext = isExe ? "EXE" : "APK";
+  if (status === "success") return `Sukses · ${ext} Siap Diunduh`;
   if (status === "building") return "Sedang Dikompilasi di Runner Cloud";
   if (status === "failed") return "Kompilasi Gagal";
   return "Dalam Antrean Build";
@@ -87,20 +96,20 @@ function isSafeDownloadUrl(url: string | null): boolean {
 function classifyLogLine(line: string): "error" | "warn" | "ok" | "header" | "normal" {
   const trimmed = line.trim();
   if (
-    /ERESOLVE|FAILURE:|Execution failed|> Task .* FAILED|npm error|ERROR:|Exception:|e:\s|could not resolve|Conflicting peer|tidak ditemukan|gagal/i.test(
+    /ERESOLVE|ERR_ELECTRON|electron-builder.*error|Cannot find module|npm ERR!|FAILURE:|Execution failed|> Task .* FAILED|npm error|ERROR:|Exception:|e:\s|could not resolve|Conflicting peer|tidak ditemukan|gagal/i.test(
       trimmed
     )
   ) {
     return "error";
   }
-  if (/warn|warning|dibatalkan|--legacy-peer-deps/i.test(trimmed)) {
+  if (/warn|warning|dibatalkan|--legacy-peer-deps|signtool/i.test(trimmed)) {
     return "warn";
   }
-  if (/BUILD SUCCESSFUL|sukses|siap diunduh|ditemukan|selesai/i.test(trimmed)) {
+  if (/BUILD SUCCESSFUL|sukses|siap diunduh|ditemukan|selesai|Electron Portable/i.test(trimmed)) {
     return "ok";
   }
   if (
-    /^(Referensi Build|Proyek|Pipeline Mode|Tugas Gradle|Arsip Masukan|Status|Berkas APK|Pembaruan Akhir)\s*:/.test(
+    /^(Referensi Build|Proyek|Pipeline Mode|Tugas Gradle|Target Windows|Tugas Electron|Arsip Masukan|Status|Berkas APK|Berkas EXE|Pembaruan Akhir)\s*:/.test(
       trimmed
     )
   ) {
@@ -134,24 +143,28 @@ export const LogInspectorBento: React.FC<LogInspectorBentoProps> = ({
   const [copied, setCopied] = useState(false);
   const [errorsOnly, setErrorsOnly] = useState(false);
 
+  const isExe = Boolean(build && isExeBuild(build));
+
   const safeTrace = useMemo(() => {
     if (!build) return "";
 
-    const apkName = formatApkArtifactName(build);
+    const exe = isExeBuild(build);
+    const artifactName = formatArtifactName(build);
     const archiveName = sanitizeArchiveName(build.input_file_path);
-    const gradleTask = `./gradlew assemble${build.build_type === "release" ? "Release" : "Debug"}`;
     const refCode = build.id.slice(0, 8).toUpperCase();
 
     const headerLines = [
       `Referensi Build : #${refCode}`,
       `Proyek          : ${build.project_name} (v${build.version_name})`,
       `Pipeline Mode   : ${formatSourceKind(build.source_type)}`,
-      `Tugas Gradle    : ${gradleTask}`,
+      exe
+        ? `Target Windows  : Electron Portable (win-x64 .exe)`
+        : `Tugas Gradle    : ./gradlew assemble${build.build_type === "release" ? "Release" : "Debug"}`,
       `Arsip Masukan   : ${archiveName}`,
-      `Status          : ${formatStatusLabel(build.status)}`,
-      `Berkas APK      : ${
+      `Status          : ${formatStatusLabel(build.status, exe)}`,
+      `${exe ? "Berkas EXE" : "Berkas APK"}      : ${
         build.status === "success" && build.output_apk_url
-          ? `${apkName} (Tersimpan terenkripsi, siap diunduh)`
+          ? `${artifactName} (Tersimpan terenkripsi, siap diunduh)`
           : build.status === "failed"
           ? "Tidak dihasilkan karena proses build gagal"
           : "Sedang diproses oleh runner cloud"
@@ -164,14 +177,21 @@ export const LogInspectorBento: React.FC<LogInspectorBentoProps> = ({
       return `${headerLines.join("\n")}\n\nCatatan Runner & Diagnostik:\n${cleanedError}`;
     }
 
-    const stageSummary =
-      build.status === "success"
-        ? "Seluruh tahap validasi arsip, kompilasi JDK 21, dan penandatanganan APK selesai tanpa error."
+    const stageSummary = exe
+      ? build.status === "success"
+        ? "Seluruh tahap validasi arsip, kompilasi Node 22, dan pengemasan Electron Portable (.exe) selesai tanpa error."
         : build.status === "building"
-        ? "Runner JDK 21 sedang mengeksekusi kompilasi Gradle dan mengemas berkas .apk..."
+        ? "Runner Windows sedang mengemas Electron Portable x64 (.exe)..."
         : build.status === "failed"
-        ? "Kompilasi terhenti di runner cloud. Periksa struktur build.gradle / dependensi proyek Anda."
-        : "Menunggu giliran antrean eksekusi pada runner FiiTools Cloud.";
+        ? "Pengemasan Electron terhenti di runner Windows. Periksa package.json, script build, atau file entry Electron."
+        : "Menunggu giliran antrean eksekusi pada runner Windows FiiTools Cloud."
+      : build.status === "success"
+      ? "Seluruh tahap validasi arsip, kompilasi JDK 21, dan penandatanganan APK selesai tanpa error."
+      : build.status === "building"
+      ? "Runner JDK 21 sedang mengeksekusi kompilasi Gradle dan mengemas berkas .apk..."
+      : build.status === "failed"
+      ? "Kompilasi terhenti di runner cloud. Periksa struktur build.gradle / dependensi proyek Anda."
+      : "Menunggu giliran antrean eksekusi pada runner FiiTools Cloud.";
 
     return `${headerLines.join("\n")}\n\nRingkasan Eksekusi:\n${stageSummary}`;
   }, [build]);
@@ -211,6 +231,7 @@ export const LogInspectorBento: React.FC<LogInspectorBentoProps> = ({
   const stages = useMemo(() => {
     if (!build) return [];
     const s = build.status;
+    const exe = isExeBuild(build);
     return [
       { label: "Validasi Arsip", state: "done" as const },
       {
@@ -218,7 +239,7 @@ export const LogInspectorBento: React.FC<LogInspectorBentoProps> = ({
         state: s === "queued" ? ("active" as const) : ("done" as const),
       },
       {
-        label: "Kompilasi Gradle",
+        label: exe ? "Kompilasi Electron" : "Kompilasi Gradle",
         state:
           s === "queued"
             ? ("pending" as const)
@@ -229,7 +250,7 @@ export const LogInspectorBento: React.FC<LogInspectorBentoProps> = ({
             : ("done" as const),
       },
       {
-        label: "APK Siap Unduh",
+        label: exe ? "EXE Siap Unduh" : "APK Siap Unduh",
         state: s === "success" ? ("done" as const) : s === "failed" ? ("failed" as const) : ("pending" as const),
       },
     ];
@@ -308,7 +329,7 @@ export const LogInspectorBento: React.FC<LogInspectorBentoProps> = ({
 
             {canDownload && build.output_apk_url && (
               <>
-                {onOpenQr && (
+                {!isExe && onOpenQr && (
                   <button
                     type="button"
                     onClick={() => onOpenQr(build)}
@@ -325,7 +346,7 @@ export const LogInspectorBento: React.FC<LogInspectorBentoProps> = ({
                   className="bento-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold whitespace-nowrap"
                 >
                   <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Unduh .APK</span>
+                  <span>{isExe ? "Unduh .EXE" : "Unduh .APK"}</span>
                 </a>
               </>
             )}

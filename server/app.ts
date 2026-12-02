@@ -24,6 +24,7 @@ import {
   getPlanById,
   getUserById,
   recordAuditLog,
+  refundBuildQuota,
 } from "./saasStore.ts";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -113,12 +114,14 @@ function getGithubEnv() {
   const owner = process.env.GITHUB_OWNER || "";
   const repo = process.env.GITHUB_REPO || "";
   const workflow = process.env.GITHUB_WORKFLOW_FILE || "build-apk.yml";
+  const exeWorkflow = process.env.GITHUB_EXE_WORKFLOW_FILE || "build-exe.yml";
   const ref = process.env.GITHUB_REF || "main";
   return {
     token,
     owner,
     repo,
     workflow,
+    exeWorkflow,
     ref,
     configured: Boolean(token && owner && repo),
   };
@@ -194,6 +197,7 @@ interface ArchiveInspectionResult {
   hasGradleProperties: boolean;
   hasManifest: boolean;
   hasPackageJson: boolean;
+  hasElectronDependency: boolean;
   packageJsonPaths: string[];
   invalidPackageJsonError: string | null;
   webSourceMissingBuildScript: boolean;
@@ -221,6 +225,7 @@ function inspectZipArchive(fileOrBuffer: string | Buffer): ArchiveInspectionResu
     let hasGradleProperties = false;
     let hasManifest = false;
     let hasPackageJson = false;
+    let hasElectronDependency = false;
     const packageJsonPaths: string[] = [];
     let invalidPackageJsonError: string | null = null;
     let hasWebSourceTsxOrTs = false;
@@ -242,6 +247,7 @@ function inspectZipArchive(fileOrBuffer: string | Buffer): ArchiveInspectionResu
           hasGradleProperties: false,
           hasManifest: false,
           hasPackageJson: false,
+          hasElectronDependency: false,
           packageJsonPaths: [],
           invalidPackageJsonError: null,
           webSourceMissingBuildScript: false,
@@ -262,6 +268,7 @@ function inspectZipArchive(fileOrBuffer: string | Buffer): ArchiveInspectionResu
           hasGradleProperties: false,
           hasManifest: false,
           hasPackageJson: false,
+          hasElectronDependency: false,
           packageJsonPaths: [],
           invalidPackageJsonError: null,
           webSourceMissingBuildScript: false,
@@ -315,12 +322,15 @@ function inspectZipArchive(fileOrBuffer: string | Buffer): ArchiveInspectionResu
           dependencies?: Record<string, string>;
           devDependencies?: Record<string, string>;
         };
+        const allDeps: Record<string, string> = {
+          ...(parsed.dependencies || {}),
+          ...(parsed.devDependencies || {}),
+        };
+        if (allDeps.electron) {
+          hasElectronDependency = true;
+        }
         const isWebSourcePkg = pkgItem.path.toLowerCase().includes("web_source/");
         if (isWebSourcePkg) {
-          const allDeps: Record<string, string> = {
-            ...(parsed.dependencies || {}),
-            ...(parsed.devDependencies || {}),
-          };
           const buildScript = parsed.scripts?.build || "";
           if (hasWebSourceTsxOrTs && !hasWebSourceDistIndex && !buildScript.trim()) {
             webSourceMissingBuildScript = true;
@@ -347,15 +357,23 @@ function inspectZipArchive(fileOrBuffer: string | Buffer): ArchiveInspectionResu
       }
     }
 
-    const parts = [
-      `Verifikasi pra-build selesai (${entries.length} entri, bebas Zip-Slip).`,
-      `build.gradle: ${hasBuildGradle ? "ditemukan" : "tidak ditemukan"}`,
-      `gradle.properties: ${hasGradleProperties ? "ditemukan" : "tidak ditemukan"}`,
-      `gradlew: ${hasGradleWrapper ? "ditemukan" : "runner otomatis"}`,
-      `AndroidManifest.xml: ${hasManifest ? "ditemukan" : "tidak ditemukan"}`,
-      hasPackageJson ? `package.json: ${packageJsonPaths.length} ditemukan` : null,
-      webSourcePeerNote,
-    ].filter(Boolean);
+    const parts =
+      hasElectronDependency && !hasBuildGradle
+        ? [
+            `Verifikasi pra-build selesai (${entries.length} entri, bebas Zip-Slip).`,
+            `package.json: ${packageJsonPaths.length} ditemukan`,
+            `Engine: Electron Portable x64`,
+            webSourcePeerNote,
+          ].filter(Boolean)
+        : [
+            `Verifikasi pra-build selesai (${entries.length} entri, bebas Zip-Slip).`,
+            `build.gradle: ${hasBuildGradle ? "ditemukan" : "tidak ditemukan"}`,
+            `gradle.properties: ${hasGradleProperties ? "ditemukan" : "tidak ditemukan"}`,
+            `gradlew: ${hasGradleWrapper ? "ditemukan" : "runner otomatis"}`,
+            `AndroidManifest.xml: ${hasManifest ? "ditemukan" : "tidak ditemukan"}`,
+            hasPackageJson ? `package.json: ${packageJsonPaths.length} ditemukan` : null,
+            webSourcePeerNote,
+          ].filter(Boolean);
 
     return {
       valid: true,
@@ -365,6 +383,7 @@ function inspectZipArchive(fileOrBuffer: string | Buffer): ArchiveInspectionResu
       hasGradleProperties,
       hasManifest,
       hasPackageJson,
+      hasElectronDependency,
       packageJsonPaths,
       invalidPackageJsonError,
       webSourceMissingBuildScript,
@@ -382,6 +401,7 @@ function inspectZipArchive(fileOrBuffer: string | Buffer): ArchiveInspectionResu
       hasGradleProperties: false,
       hasManifest: false,
       hasPackageJson: false,
+      hasElectronDependency: false,
       packageJsonPaths: [],
       invalidPackageJsonError: null,
       webSourceMissingBuildScript: false,
@@ -412,6 +432,17 @@ function validatePrebuildInspection(
   if (inspection.webSourceMissingToolError) {
     return `Validasi Pra-Build Gagal: ${inspection.webSourceMissingToolError}`;
   }
+
+  if (sourceType.startsWith("exe_")) {
+    if (!inspection.hasPackageJson) {
+      return "Validasi Pra-Build Gagal: Arsip .zip tidak memiliki file package.json untuk proyek Windows Electron .EXE.";
+    }
+    if (!inspection.hasElectronDependency) {
+      return "Validasi Pra-Build Gagal: File package.json ditemukan, tetapi dependensi 'electron' belum tercantum. Gunakan sub-mode Web ke .EXE jika proyek berupa HTML/Vite/React.";
+    }
+    return null;
+  }
+
   if (!inspection.hasBuildGradle && !inspection.hasGradleProperties) {
     return "Validasi Pra-Build Gagal: Arsip .zip tidak memiliki file build.gradle(.kts) maupun gradle.properties. Pastikan Anda mengunggah folder proyek Android Gradle yang lengkap (atau gunakan menu Web ke .APK jika proyek berbentuk HTML/Vite/React).";
   }
@@ -451,6 +482,13 @@ const BLUEPRINT_ALLOWLIST: Array<{
     filePath: ".github/workflows/build-apk.yml",
     category: "GitHub Actions",
     diskPath: path.resolve(ROOT_DIR, ".github/workflows/build-apk.yml"),
+  },
+  {
+    id: "github-exe-workflow",
+    title: "Workflow Runner Windows .EXE (Electron Portable)",
+    filePath: ".github/workflows/build-exe.yml",
+    category: "GitHub Actions",
+    diskPath: path.resolve(ROOT_DIR, ".github/workflows/build-exe.yml"),
   },
   {
     id: "api-upload-url",
@@ -523,6 +561,20 @@ export async function createApiApp() {
       });
     },
   });
+  const strictAuthActionLimiter = createRateLimiter({
+    bucketName: "auth_strict",
+    windowMs: 60_000,
+    maxRequests: 12,
+    onLimitExceeded: (req) => {
+      void recordAuditLog({
+        action: "security.rate_limit.auth_strict",
+        ipHash: hashIpForAudit(getClientIp(req)),
+        userAgent: req.headers["user-agent"],
+        severity: "warn",
+        metadata: { path: req.originalUrl },
+      });
+    },
+  });
   const buildLimiter = createRateLimiter({
     bucketName: "builds",
     windowMs: 60_000,
@@ -542,6 +594,8 @@ export async function createApiApp() {
     maxRequests: 60,
   });
 
+  app.use("/api/auth/login", strictAuthActionLimiter);
+  app.use("/api/auth/register", strictAuthActionLimiter);
   app.use("/api/auth", authLimiter);
   app.use("/api/builds/trigger", buildLimiter);
   app.use("/api/builds/upload-url", buildLimiter);
@@ -754,6 +808,14 @@ export async function createApiApp() {
       return;
     }
 
+    const dbUser = await getUserById(session.userId);
+    if (!dbUser || dbUser.is_banned) {
+      res.status(403).json({
+        error: "Akun Anda tidak aktif atau dinonaktifkan oleh Owner.",
+      });
+      return;
+    }
+
     const isVerifiedOwner =
       session.role === "owner" &&
       session.email.toLowerCase() === OWNER_ADMIN_EMAIL &&
@@ -809,7 +871,7 @@ export async function createApiApp() {
     const fileSize = typeof req.body?.fileSize === "number" ? req.body.fileSize : 0;
 
     if (!fileName || !isAllowedUploadSuffix(fileName)) {
-      res.status(400).json({ error: "Hanya file arsip .zip proyek Android yang diperbolehkan." });
+      res.status(400).json({ error: "Hanya file arsip .zip proyek yang diperbolehkan." });
       return;
     }
 
@@ -899,6 +961,14 @@ export async function createApiApp() {
       return;
     }
 
+    const activeUser = await getUserById(session.userId);
+    if (!activeUser || activeUser.is_banned) {
+      res.status(403).json({
+        error: "Akun Anda tidak aktif atau dinonaktifkan oleh Owner.",
+      });
+      return;
+    }
+
     const projectName =
       typeof req.body?.project_name === "string" ? req.body.project_name.trim() : "";
     const versionName =
@@ -915,7 +985,18 @@ export async function createApiApp() {
       typeof req.body?.source_type === "string"
         ? req.body.source_type.trim().toLowerCase()
         : "gradle_zip";
-    const sourceType: "gradle_zip" | "web_url" | "web_github" | "web_html" | "web_zip" =
+    type AllowedSourceType =
+      | "gradle_zip"
+      | "web_url"
+      | "web_github"
+      | "web_html"
+      | "web_zip"
+      | "exe_zip"
+      | "exe_web_url"
+      | "exe_web_github"
+      | "exe_web_html"
+      | "exe_web_zip";
+    const sourceType: AllowedSourceType =
       rawSourceType === "web_url" || rawSourceType === "url"
         ? "web_url"
         : rawSourceType === "web_github" || rawSourceType === "github"
@@ -924,6 +1005,16 @@ export async function createApiApp() {
         ? "web_html"
         : rawSourceType === "web_zip" || rawSourceType === "zip"
         ? "web_zip"
+        : rawSourceType === "exe_zip"
+        ? "exe_zip"
+        : rawSourceType === "exe_web_url"
+        ? "exe_web_url"
+        : rawSourceType === "exe_web_github"
+        ? "exe_web_github"
+        : rawSourceType === "exe_web_html"
+        ? "exe_web_html"
+        : rawSourceType === "exe_web_zip"
+        ? "exe_web_zip"
         : "gradle_zip";
     const createRelease = Boolean(req.body?.create_release);
 
@@ -967,7 +1058,7 @@ export async function createApiApp() {
     const gh = getGithubEnv();
 
     if (supabase) {
-      // Server-side pre-build inspection for uploaded ZIP before consuming quota
+      // Server-side pre-build inspection for uploaded ZIP or chunked manifest before consuming quota
       if (inputFilePath.endsWith(".zip")) {
         try {
           const { data: zipBlob, error: dlErr } = await supabase.storage
@@ -998,6 +1089,41 @@ export async function createApiApp() {
           });
           return;
         }
+      } else if (inputFilePath.endsWith(".manifest.json")) {
+        try {
+          const { data: manifestBlob, error: mErr } = await supabase.storage
+            .from("build-inputs")
+            .download(inputFilePath);
+          if (mErr || !manifestBlob) {
+            res.status(400).json({
+              error: "Manifest unggahan tidak ditemukan di cloud storage. Silakan unggah ulang.",
+            });
+            return;
+          }
+          const manifestJson = JSON.parse(await manifestBlob.text()) as { parts?: unknown };
+          const parts = Array.isArray(manifestJson.parts) ? manifestJson.parts : [];
+          if (parts.length === 0 || parts.length > 64) {
+            res.status(400).json({ error: "Struktur manifest chunked upload tidak valid atau melebihi batas." });
+            return;
+          }
+          for (const part of parts) {
+            if (
+              typeof part !== "string" ||
+              !SAFE_UPLOAD_PATH_REGEX.test(part) ||
+              part.includes("..") ||
+              !part.startsWith(expectedPrefix) ||
+              !part.toLowerCase().endsWith(".part.bin")
+            ) {
+              res.status(403).json({
+                error: "Bagian arsip pada manifest tidak sah atau bukan milik akun Anda.",
+              });
+              return;
+            }
+          }
+        } catch {
+          res.status(400).json({ error: "Format manifest unggahan tidak valid." });
+          return;
+        }
       }
 
       const quota = await checkAndConsumeBuildQuota(session.userId);
@@ -1025,9 +1151,10 @@ export async function createApiApp() {
         .select()
         .single();
 
-      // Graceful fallback if deployed Supabase table hasn't added source_type column yet
+      // Graceful fallback only if deployed Supabase table hasn't added source_type column yet
       if (
         insertResult.error &&
+        insertResult.error.message.toLowerCase().includes("column") &&
         insertResult.error.message.toLowerCase().includes("source_type")
       ) {
         insertResult = await supabase
@@ -1043,15 +1170,20 @@ export async function createApiApp() {
       const insertError = insertResult.error;
 
       if (insertError || !buildRow) {
-        res.status(500).json({
-          error: insertError?.message || "Gagal menyimpan record build di Supabase.",
-        });
+        await refundBuildQuota(session.userId).catch(() => {});
+        const rawMsg = insertError?.message || "Gagal menyimpan record build di Supabase.";
+        const friendlyMsg =
+          rawMsg.includes("builds_source_type_check")
+            ? "Skema tabel 'builds' di Supabase perlu diperbarui agar menerima tipe build Windows .EXE (builds_source_type_check). Jalankan ulang Skema SQL terbaru dari menu Blueprints Owner."
+            : rawMsg;
+        res.status(500).json({ error: friendlyMsg });
         return;
       }
 
       if (!gh.configured) {
         const msg =
           "Record tercatat di Supabase (status queued), tetapi GITHUB_TOKEN / GITHUB_OWNER / GITHUB_REPO belum disetel untuk memicu runner GitHub Actions.";
+        await refundBuildQuota(session.userId).catch(() => {});
         await supabase
           .from("builds")
           .update({ status: "failed", error_log: msg })
@@ -1060,10 +1192,11 @@ export async function createApiApp() {
         return;
       }
 
+      const targetWorkflow = sourceType.startsWith("exe_") ? gh.exeWorkflow : gh.workflow;
       const dispatchUrl = `https://api.github.com/repos/${encodeURIComponent(
         gh.owner
       )}/${encodeURIComponent(gh.repo)}/actions/workflows/${encodeURIComponent(
-        gh.workflow
+        targetWorkflow
       )}/dispatches`;
 
       const ghRes = await fetch(dispatchUrl, {
@@ -1089,6 +1222,7 @@ export async function createApiApp() {
 
       if (!ghRes.ok) {
         const errText = await ghRes.text();
+        await refundBuildQuota(session.userId).catch(() => {});
         await supabase
           .from("builds")
           .update({
@@ -1097,7 +1231,7 @@ export async function createApiApp() {
           })
           .eq("id", buildRow.id);
 
-        res.status(502).json({ error: `Gagal memicu GitHub Actions (${ghRes.status}).` });
+        res.status(502).json({ error: `Gagal memicu GitHub Actions (${ghRes.status}). Kuota build Anda dikembalikan.` });
         return;
       }
 
@@ -1182,7 +1316,9 @@ export async function createApiApp() {
       status: "queued",
       error_log: [
         inspection.summary,
-        "Mode Pratinjau Lokal: arsip lulus verifikasi pra-build (build.gradle & struktur proyek valid) dan siap dikirim ke runner GitHub Actions JDK 21.",
+        sourceType.startsWith("exe_")
+          ? "Mode Pratinjau Lokal: arsip lulus verifikasi pra-build (Electron Portable & package.json valid) dan siap dikirim ke runner Windows GitHub Actions."
+          : "Mode Pratinjau Lokal: arsip lulus verifikasi pra-build (build.gradle & struktur proyek valid) dan siap dikirim ke runner GitHub Actions JDK 21.",
       ].join("\n"),
       created_at: now,
       updated_at: now,
@@ -1380,6 +1516,11 @@ export async function createApiApp() {
       res.status(401).json({ error: "Silakan login terlebih dahulu untuk menghapus riwayat build." });
       return;
     }
+    const dbUser = await getUserById(session.userId);
+    if (!dbUser || dbUser.is_banned) {
+      res.status(403).json({ error: "Akun Anda tidak aktif atau dinonaktifkan oleh Owner." });
+      return;
+    }
 
     const buildId = String(req.params.id || "").trim();
     if (!buildId) {
@@ -1481,6 +1622,11 @@ export async function createApiApp() {
       res.status(401).json({ error: "Silakan login terlebih dahulu untuk menyinkronkan status build." });
       return;
     }
+    const dbUser = await getUserById(session.userId);
+    if (!dbUser || dbUser.is_banned) {
+      res.status(403).json({ error: "Akun Anda tidak aktif atau dinonaktifkan oleh Owner." });
+      return;
+    }
 
     const buildId = String(req.params.id || "").trim();
     const isVerifiedOwner =
@@ -1545,10 +1691,13 @@ export async function createApiApp() {
           matchedRun = (await runRes.json()) as typeof matchedRun;
         }
       } else {
+        const targetWorkflow = (row.source_type || "").toLowerCase().startsWith("exe_")
+          ? gh.exeWorkflow
+          : gh.workflow;
         const runsRes = await fetch(
           `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(
             gh.repo
-          )}/actions/workflows/${encodeURIComponent(gh.workflow)}/runs?per_page=15`,
+          )}/actions/workflows/${encodeURIComponent(targetWorkflow)}/runs?per_page=15`,
           { headers: ghHeaders }
         );
         if (runsRes.ok) {
@@ -1656,6 +1805,11 @@ export async function createApiApp() {
     const session = resolveSaasSession(req);
     if (!session) {
       res.status(401).json({ error: "Silakan login terlebih dahulu untuk membatalkan build." });
+      return;
+    }
+    const dbUser = await getUserById(session.userId);
+    if (!dbUser || dbUser.is_banned) {
+      res.status(403).json({ error: "Akun Anda tidak aktif atau dinonaktifkan oleh Owner." });
       return;
     }
 

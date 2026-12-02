@@ -28,13 +28,18 @@ import {
   type PlanId,
 } from "./saasStore.ts";
 
-function requireAuthenticatedUser(req: Request, res: Response) {
+async function requireActiveAuthenticatedUser(req: Request, res: Response) {
   const session = resolveSaasSession(req);
   if (!session) {
-    res.status(401).json({ error: "Silakan login dengan Google atau GitHub terlebih dahulu." });
+    res.status(401).json({ error: "Silakan login dengan Google, GitHub, atau Email terlebih dahulu." });
     return null;
   }
-  return session;
+  const dbUser = await getUserById(session.userId);
+  if (!dbUser || dbUser.is_banned) {
+    res.status(403).json({ error: "Akun tidak aktif atau dinonaktifkan oleh Owner." });
+    return null;
+  }
+  return { session, dbUser };
 }
 
 async function requireOwnerAdmin(req: Request, res: Response) {
@@ -93,16 +98,17 @@ export function registerSaasRoutes(
 
   // 2. Current user's invoices
   app.get("/api/saas/invoices", async (req: Request, res: Response) => {
-    const session = requireAuthenticatedUser(req, res);
-    if (!session) return;
-    const invoices = await listInvoicesForUser(session.userId);
+    const active = await requireActiveAuthenticatedUser(req, res);
+    if (!active) return;
+    const invoices = await listInvoicesForUser(active.session.userId);
     res.json({ invoices });
   });
 
   // 3. Create SaaS Plan Upgrade Checkout Invoice (server-validated pricing only)
   app.post("/api/saas/checkout", async (req: Request, res: Response) => {
-    const session = requireAuthenticatedUser(req, res);
-    if (!session) return;
+    const active = await requireActiveAuthenticatedUser(req, res);
+    if (!active) return;
+    const { dbUser } = active;
 
     const rawPlanId = typeof req.body?.planId === "string" ? req.body.planId.trim() : "";
     const paymentMethod =
@@ -112,12 +118,6 @@ export function registerSaasRoutes(
 
     if (rawPlanId !== "pro" && rawPlanId !== "enterprise") {
       res.status(400).json({ error: "Pilih paket Pro atau Studio Enterprise yang valid." });
-      return;
-    }
-
-    const dbUser = await getUserById(session.userId);
-    if (!dbUser || dbUser.is_banned) {
-      res.status(403).json({ error: "Akun tidak aktif." });
       return;
     }
 
@@ -278,8 +278,9 @@ export function registerSaasRoutes(
 
   // 7b. Cancel user's own pending invoice
   app.post("/api/saas/invoices/:id/cancel", async (req: Request, res: Response) => {
-    const session = requireAuthenticatedUser(req, res);
-    if (!session) return;
+    const active = await requireActiveAuthenticatedUser(req, res);
+    if (!active) return;
+    const { session } = active;
 
     try {
       const cancelled = await cancelInvoiceByActor({
@@ -375,11 +376,16 @@ export function registerSaasRoutes(
   });
 
   // 8. Real-time Server-Sent Events (SSE) stream for authenticated tenant build & SaaS telemetry updates
-  app.get("/api/events", (req: Request, res: Response) => {
+  app.get("/api/events", async (req: Request, res: Response) => {
     const queryToken = typeof req.query.token === "string" ? req.query.token.trim() : "";
     const session = resolveSaasSession(req) || (queryToken ? unsealSaasSession(queryToken) : null);
     if (!session) {
       res.status(401).json({ error: "Autentikasi diperlukan untuk stream real-time." });
+      return;
+    }
+    const dbUser = await getUserById(session.userId);
+    if (!dbUser || dbUser.is_banned) {
+      res.status(403).json({ error: "Akun tidak aktif atau dinonaktifkan oleh Owner." });
       return;
     }
 

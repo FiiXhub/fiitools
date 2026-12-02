@@ -5,7 +5,12 @@ export type BuildSourceType =
   | "web_url"
   | "web_github"
   | "web_html"
-  | "web_zip";
+  | "web_zip"
+  | "exe_zip"
+  | "exe_web_url"
+  | "exe_web_github"
+  | "exe_web_html"
+  | "exe_web_zip";
 
 export interface BuildRecord {
   id: string;
@@ -24,9 +29,48 @@ export interface BuildRecord {
   updated_at: string;
 }
 
-export function isWebToApkBuild(
+export function isExeBuild(
+  build: Pick<BuildRecord, "source_type" | "input_file_path" | "output_apk_url">
+): boolean {
+  const st = (build.source_type || "").trim().toLowerCase();
+  if (st.startsWith("exe_")) {
+    return true;
+  }
+  const inputPath = (build.input_file_path || "").toLowerCase();
+  if (
+    inputPath.includes("-win-electron.zip") ||
+    inputPath.includes("-win-portable") ||
+    inputPath.includes("-exe-project.zip")
+  ) {
+    return true;
+  }
+  const outUrl = (build.output_apk_url || "").toLowerCase().split("?")[0];
+  if (outUrl.endsWith(".exe")) {
+    return true;
+  }
+  return false;
+}
+
+export function isWebToExeBuild(
   build: Pick<BuildRecord, "source_type" | "input_file_path">
 ): boolean {
+  const st = (build.source_type || "").trim().toLowerCase();
+  if (
+    st === "exe_web_url" ||
+    st === "exe_web_github" ||
+    st === "exe_web_html" ||
+    st === "exe_web_zip"
+  ) {
+    return true;
+  }
+  const inputPath = (build.input_file_path || "").toLowerCase();
+  return inputPath.includes("-win-electron.zip");
+}
+
+export function isWebToApkBuild(
+  build: Pick<BuildRecord, "source_type" | "input_file_path" | "output_apk_url">
+): boolean {
+  if (isExeBuild(build)) return false;
   const st = (build.source_type || "").trim().toLowerCase();
   if (
     st === "web_url" ||

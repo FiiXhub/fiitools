@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createClient } from "@supabase/supabase-js";
-import { ArrowRight, CheckCircle2, FileArchive, Globe } from "lucide-react";
+import { ArrowRight, CheckCircle2, FileArchive, Globe, Monitor } from "lucide-react";
 import { BentoHeader, type ActiveView } from "./components/BentoHeader";
 import { MobileBottomNav } from "./components/MobileBottomNav";
 import { LandingPageView } from "./components/LandingPageView";
 import { BuildUploadBento } from "./components/BuildUploadBento";
+import { ExeUploadBento } from "./components/ExeUploadBento";
 import { BuildHistoryBento } from "./components/BuildHistoryBento";
 import { LogInspectorBento } from "./components/LogInspectorBento";
 import { BlueprintsView } from "./components/BlueprintsView";
@@ -12,13 +13,16 @@ import { DomainSetupView } from "./components/DomainSetupView";
 import { UsbInstallModal } from "./components/UsbInstallModal";
 import { ApkQrModal } from "./components/ApkQrModal";
 import { WebToApkView } from "./components/WebToApkView";
+import { WebToExeView } from "./components/WebToExeView";
 import { AuthModal } from "./components/AuthModal";
 import { SaasBillingView } from "./components/SaasBillingView";
 import { AdminSaasView } from "./components/AdminSaasView";
 import { AccountSettingsView } from "./components/AccountSettingsView";
 import { LegalView } from "./components/LegalView";
 import {
+  isExeBuild,
   isWebToApkBuild,
+  isWebToExeBuild,
   type BuildRecord,
   type BuildStatus,
   type ConfigStatus,
@@ -31,6 +35,8 @@ const NOTIFICATION_PREF_KEY = "fiitools_notifications_enabled";
 const VIEW_TO_PATH: Record<ActiveView, string> = {
   console: "/",
   web2apk: "/web-to-apk",
+  exe: "/exe",
+  web2exe: "/web-to-exe",
   saas: "/pricing",
   account: "/account",
   privacy: "/privacy",
@@ -43,7 +49,10 @@ const VIEW_TO_PATH: Record<ActiveView, string> = {
 function resolveInitialViewFromPath(): ActiveView {
   if (typeof window === "undefined") return "console";
   const path = window.location.pathname.toLowerCase().replace(/\/+$/, "") || "/";
+  if (path === "/apk") return "console";
   if (path === "/web-to-apk") return "web2apk";
+  if (path === "/exe") return "exe";
+  if (path === "/web-to-exe") return "web2exe";
   if (path === "/pricing") return "saas";
   if (path === "/account") return "account";
   if (path === "/privacy") return "privacy";
@@ -110,6 +119,7 @@ export default function App() {
   });
 
   const projectInputRef = useRef<HTMLInputElement | null>(null);
+  const exeProjectInputRef = useRef<HTMLInputElement | null>(null);
   const prevStatusMapRef = useRef<Map<string, BuildStatus>>(new Map());
   const hasSeededStatusMapRef = useRef(false);
   const sessionTokenRef = useRef<string | null>(null);
@@ -145,12 +155,15 @@ export default function App() {
       }
 
       const isSuccess = build.status === "success";
+      const isExe = isExeBuild(build);
+      const extLabel = isExe ? "EXE" : "APK";
+      const variantLabel = isExe ? "Portable x64" : build.build_type;
       const title = isSuccess
-        ? "FiiTools · Build APK Selesai"
-        : "FiiTools · Build APK Gagal";
+        ? `FiiTools · Build ${extLabel} Selesai`
+        : `FiiTools · Build ${extLabel} Gagal`;
       const body = isSuccess
-        ? `${build.project_name} (v${build.version_name} · ${build.build_type}) berhasil dikompilasi dan siap diunduh.`
-        : `${build.project_name} (v${build.version_name} · ${build.build_type}) gagal dikompilasi. Klik untuk periksa log.`;
+        ? `${build.project_name} (v${build.version_name} · ${variantLabel}) berhasil dikompilasi dan siap diunduh.`
+        : `${build.project_name} (v${build.version_name} · ${variantLabel}) gagal dikompilasi. Klik untuk periksa log.`;
 
       const notification = new Notification(title, {
         body,
@@ -160,11 +173,15 @@ export default function App() {
       notification.onclick = () => {
         window.focus();
         setSelectedId(build.id);
-        setActiveView(isWebToApkBuild(build) ? "web2apk" : "console");
+        if (isExe) {
+          setActiveView(isWebToExeBuild(build) ? "web2exe" : "exe");
+        } else {
+          setActiveView(isWebToApkBuild(build) ? "web2apk" : "console");
+        }
         notification.close();
       };
     },
-    [notificationsEnabled]
+    [notificationsEnabled, setActiveView]
   );
 
   // Track status transitions across all update sources (Realtime, polling, refresh)
@@ -583,6 +600,14 @@ export default function App() {
     }, 50);
   };
 
+  const handleStartExeBuild = () => {
+    setActiveView("exe");
+    setTimeout(() => {
+      exeProjectInputRef.current?.focus();
+      document.getElementById("exe-upload-bento")?.scrollIntoView({ behavior: "smooth" });
+    }, 50);
+  };
+
   const handleLogout = async () => {
     await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
     prevStatusMapRef.current.clear();
@@ -685,12 +710,22 @@ export default function App() {
   );
 
   const directApkBuilds = useMemo(
-    () => builds.filter((b) => !isWebToApkBuild(b)),
+    () => builds.filter((b) => !isExeBuild(b) && !isWebToApkBuild(b)),
     [builds]
   );
 
   const web2ApkBuilds = useMemo(
-    () => builds.filter((b) => isWebToApkBuild(b)),
+    () => builds.filter((b) => !isExeBuild(b) && isWebToApkBuild(b)),
+    [builds]
+  );
+
+  const directExeBuilds = useMemo(
+    () => builds.filter((b) => isExeBuild(b) && !isWebToExeBuild(b)),
+    [builds]
+  );
+
+  const web2ExeBuilds = useMemo(
+    () => builds.filter((b) => isExeBuild(b) && isWebToExeBuild(b)),
     [builds]
   );
 
@@ -708,6 +743,22 @@ export default function App() {
       web2ApkBuilds[0] ||
       null,
     [web2ApkBuilds, selectedId]
+  );
+
+  const selectedDirectExeBuild = useMemo(
+    () =>
+      directExeBuilds.find((b) => b.id === selectedId) ||
+      directExeBuilds[0] ||
+      null,
+    [directExeBuilds, selectedId]
+  );
+
+  const selectedWebExeBuild = useMemo(
+    () =>
+      web2ExeBuilds.find((b) => b.id === selectedId) ||
+      web2ExeBuilds[0] ||
+      null,
+    [web2ExeBuilds, selectedId]
   );
 
   const directMetrics = useMemo(() => {
@@ -732,6 +783,29 @@ export default function App() {
 
     return { total, successCount, activeCount, successRate, avgSec };
   }, [directApkBuilds]);
+
+  const directExeMetrics = useMemo(() => {
+    const total = directExeBuilds.length;
+    const successCount = directExeBuilds.filter((b) => b.status === "success").length;
+    const activeCount = directExeBuilds.filter(
+      (b) => b.status === "queued" || b.status === "building"
+    ).length;
+    const completed = directExeBuilds.filter(
+      (b) => b.status === "success" || b.status === "failed"
+    );
+    const successRate =
+      completed.length > 0 ? Math.round((successCount / completed.length) * 100) : 0;
+
+    const durationsMs = completed
+      .map((b) => new Date(b.updated_at).getTime() - new Date(b.created_at).getTime())
+      .filter((ms) => ms > 0);
+    const avgSec =
+      durationsMs.length > 0
+        ? Math.round(durationsMs.reduce((acc, v) => acc + v, 0) / durationsMs.length / 1000)
+        : 0;
+
+    return { total, successCount, activeCount, successRate, avgSec };
+  }, [directExeBuilds]);
 
   return (
     <div className={`min-h-screen px-3.5 py-4 sm:px-6 lg:px-8 ${currentUser ? "pb-24 md:pb-6" : ""}`}>
@@ -868,6 +942,117 @@ export default function App() {
                     }`}
                   >
                     {activeView === "web2apk" ? (
+                      <>
+                        <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                        <span>Aktif</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>Buka</span>
+                        <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                      </>
+                    )}
+                  </span>
+                </button>
+              </section>
+            )}
+
+            {(activeView === "exe" || activeView === "web2exe") && (
+              <section
+                aria-label="Pilih mode build EXE"
+                className="grid grid-cols-1 gap-3.5 sm:grid-cols-2"
+              >
+                <button
+                  type="button"
+                  aria-pressed={activeView === "exe"}
+                  onClick={() => setActiveView("exe")}
+                  className={`bento-card-interactive flex items-start justify-between gap-4 p-5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b91c1c] ${
+                    activeView === "exe"
+                      ? "border-[#b91c1c] bg-white shadow-sm"
+                      : "bg-[#fafbfc] hover:bg-white"
+                  }`}
+                >
+                  <div className="flex items-start gap-3.5 min-w-0">
+                    <div
+                      className={`mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition-colors ${
+                        activeView === "exe"
+                          ? "border-[#b91c1c] bg-[#b91c1c] text-white"
+                          : "border-[#e2e4ea] bg-white text-[#111216]"
+                      }`}
+                    >
+                      <Monitor className="h-5 w-5" aria-hidden="true" />
+                    </div>
+                    <div className="min-w-0">
+                      <span className="font-mono-tabular block text-[11px] font-semibold text-[#5a606e]">
+                        01 · Mode Proyek Windows Electron
+                      </span>
+                      <h2 className="font-display mt-0.5 text-base font-bold text-[#111216]">
+                        Build File .EXE Langsung
+                      </h2>
+                      <p className="mt-1 text-xs leading-relaxed text-[#5a606e]">
+                        Upload arsip proyek Electron (.zip) atau ambil dari GitHub untuk dikemas
+                        menjadi aplikasi Windows Portable .exe mandiri.
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    className={`inline-flex shrink-0 items-center gap-1 text-xs font-semibold whitespace-nowrap ${
+                      activeView === "exe" ? "text-[#b91c1c]" : "text-[#5a606e]"
+                    }`}
+                  >
+                    {activeView === "exe" ? (
+                      <>
+                        <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                        <span>Aktif</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>Buka</span>
+                        <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                      </>
+                    )}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  aria-pressed={activeView === "web2exe"}
+                  onClick={() => setActiveView("web2exe")}
+                  className={`bento-card-interactive flex items-start justify-between gap-4 p-5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b91c1c] ${
+                    activeView === "web2exe"
+                      ? "border-[#b91c1c] bg-white shadow-sm"
+                      : "bg-[#fafbfc] hover:bg-white"
+                  }`}
+                >
+                  <div className="flex items-start gap-3.5 min-w-0">
+                    <div
+                      className={`mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition-colors ${
+                        activeView === "web2exe"
+                          ? "border-[#b91c1c] bg-[#b91c1c] text-white"
+                          : "border-[#e2e4ea] bg-white text-[#111216]"
+                      }`}
+                    >
+                      <Globe className="h-5 w-5" aria-hidden="true" />
+                    </div>
+                    <div className="min-w-0">
+                      <span className="font-mono-tabular block text-[11px] font-semibold text-[#5a606e]">
+                        02 · Konverter Instan Desktop
+                      </span>
+                      <h2 className="font-display mt-0.5 text-base font-bold text-[#111216]">
+                        Web ke .EXE
+                      </h2>
+                      <p className="mt-1 text-xs leading-relaxed text-[#5a606e]">
+                        Ubah URL website live, repo GitHub, kode HTML, atau bundel Vite/React ZIP
+                        menjadi aplikasi Windows Portable .exe siap klik.
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    className={`inline-flex shrink-0 items-center gap-1 text-xs font-semibold whitespace-nowrap ${
+                      activeView === "web2exe" ? "text-[#b91c1c]" : "text-[#5a606e]"
+                    }`}
+                  >
+                    {activeView === "web2exe" ? (
                       <>
                         <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
                         <span>Aktif</span>
@@ -1043,6 +1228,163 @@ export default function App() {
                 />
               </div>
             )}
+
+            {activeView === "exe" && (
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 bento-enter">
+                {/* Tenant EXE Workspace Overview Bento */}
+                <section className="bento-card flex flex-col justify-between p-6 lg:col-span-8">
+                  <div>
+                    <p className="text-xs font-medium text-[#5a606e]">
+                      Workspace Pribadi: <strong className="text-[#111216]">{currentUser.email}</strong> ·{" "}
+                      {currentUser.isOwner
+                        ? "Owner SaaS Unlimited"
+                        : `${currentUser.planName} (${currentUser.monthlyBuildUsed}/${currentUser.monthlyBuildLimit} build)`}
+                    </p>
+                    <h1 className="font-display mt-2.5 max-w-2xl text-2xl font-bold tracking-tight text-[#111216] text-balance sm:text-3xl">
+                      Build File .EXE Portable dari Proyek Electron Windows Anda.
+                    </h1>
+                    <p className="mt-2.5 max-w-2xl text-sm leading-relaxed text-[#5a606e]">
+                      Unggah arsip proyek Electron (.zip) atau hubungkan repository GitHub untuk dikemas
+                      menjadi satu file Windows Portable .exe x64 mandiri tanpa installer.
+                    </p>
+                  </div>
+
+                  <div className="mt-5 flex flex-wrap items-center justify-between gap-4 border-t border-[#e2e4ea] pt-4 text-xs text-[#5a606e]">
+                    <span>
+                      Penyimpanan:{" "}
+                      <strong className="font-semibold text-[#111216]">
+                        {configStatus?.supabaseConfigured
+                          ? "Cloud Terenkripsi"
+                          : "Pratinjau Terisolasi"}
+                      </strong>{" "}
+                      · Mesin Windows:{" "}
+                      <strong className="font-semibold text-[#111216]">
+                        {configStatus?.githubActionsConfigured
+                          ? "Windows Runner Aktif"
+                          : "Siap Dihubungkan"}
+                      </strong>
+                    </span>
+
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setActiveView("saas")}
+                        className="font-semibold text-[#111216] hover:text-[#b91c1c] whitespace-nowrap"
+                      >
+                        Kelola Kuota
+                      </button>
+                      <span aria-hidden="true" className="text-[#cbd0dc]">·</span>
+                      <button
+                        type="button"
+                        onClick={() => setActiveView("web2exe")}
+                        className="font-semibold text-[#b91c1c] hover:underline whitespace-nowrap"
+                      >
+                        Pindah ke Web ke .EXE →
+                      </button>
+                    </div>
+                  </div>
+                </section>
+
+                {/* Live Metrics 2x2 Bento */}
+                <section
+                  aria-label="Ringkasan metrik build EXE"
+                  className="bento-card grid grid-cols-2 lg:col-span-4"
+                >
+                  <div className="border-b border-r border-[#e2e4ea] p-5">
+                    <span className="text-xs font-medium text-[#5a606e]">Build Langsung .EXE</span>
+                    <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#111216]">
+                      {directExeMetrics.total}
+                    </p>
+                  </div>
+                  <div className="border-b border-[#e2e4ea] p-5">
+                    <span className="text-xs font-medium text-[#5a606e]">Rasio Sukses</span>
+                    <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#16a34a]">
+                      {directExeMetrics.successRate}%
+                    </p>
+                  </div>
+                  <div className="border-r border-[#e2e4ea] p-5">
+                    <span className="text-xs font-medium text-[#5a606e]">Antrean Aktif</span>
+                    <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#d97706]">
+                      {directExeMetrics.activeCount}
+                    </p>
+                  </div>
+                  <div className="p-5">
+                    <span className="text-xs font-medium text-[#5a606e]">Rata-rata Durasi</span>
+                    <p className="font-mono-tabular mt-2 text-2xl font-bold text-[#111216]">
+                      {directExeMetrics.avgSec > 0 ? `${directExeMetrics.avgSec}d` : "—"}
+                    </p>
+                  </div>
+                </section>
+
+                <ExeUploadBento
+                  onBuildCreated={handleBuildCreated}
+                  onSwitchToWebToExe={() => setActiveView("web2exe")}
+                  onSwitchToApk={() => setActiveView("console")}
+                  inputRef={exeProjectInputRef}
+                  saasUser={currentUser}
+                  authHeaders={saasAuthHeaders}
+                />
+
+                <BuildHistoryBento
+                  builds={directExeBuilds}
+                  loading={loadingBuilds}
+                  error={buildsError}
+                  selectedId={selectedDirectExeBuild?.id || null}
+                  realtimeActive={Boolean(configStatus?.supabaseRealtimeConfigured)}
+                  notificationsEnabled={notificationsEnabled}
+                  notificationPermission={notificationPermission}
+                  onToggleNotifications={handleToggleNotifications}
+                  onSelect={setSelectedId}
+                  onRefresh={loadBuilds}
+                  onFocusUpload={handleStartExeBuild}
+                  onInstallUsb={() => {}}
+                  onSyncBuild={handleSyncBuild}
+                  onCancelBuild={handleCancelBuild}
+                  onDeleteBuild={handleDeleteBuild}
+                  busyBuildId={busyBuildId}
+                  title="Riwayat Build & Unduhan Windows (Build Langsung .EXE)"
+                  subtitle="Menampilkan khusus kompilasi proyek Electron desktop (.ZIP / GitHub)"
+                  emptyTitle="Belum ada build proyek Electron langsung"
+                  emptyDescription="Unggah file .zip proyek Electron atau pilih repository GitHub pada panel sebelah kiri untuk memulai."
+                  emptyActionLabel="Mulai Build .EXE Pertama"
+                />
+
+                <LogInspectorBento
+                  build={selectedDirectExeBuild}
+                  title="Inspeksi Log & Jejak Build (Build Langsung .EXE)"
+                  subtitle="Menampilkan ringkasan Electron Builder, ID runner Windows & pesan error proyek"
+                  emptyMessage="Pilih baris build Electron langsung di atas untuk memeriksa log packaging Portable .exe."
+                  onSyncBuild={handleSyncBuild}
+                  onCancelBuild={handleCancelBuild}
+                  busyBuildId={busyBuildId}
+                />
+              </div>
+            )}
+
+            {activeView === "web2exe" && (
+              <div className="bento-enter">
+                <WebToExeView
+                  onBuildCreated={handleWebBuildCreated}
+                  saasUser={currentUser}
+                  saasAuthHeaders={saasAuthHeaders}
+                  builds={web2ExeBuilds}
+                  loadingBuilds={loadingBuilds}
+                  buildsError={buildsError}
+                  selectedBuild={selectedWebExeBuild}
+                  realtimeActive={Boolean(configStatus?.supabaseRealtimeConfigured)}
+                  notificationsEnabled={notificationsEnabled}
+                  notificationPermission={notificationPermission}
+                  onToggleNotifications={handleToggleNotifications}
+                  onSelectBuild={setSelectedId}
+                  onRefreshBuilds={loadBuilds}
+                  onSyncBuild={handleSyncBuild}
+                  onCancelBuild={handleCancelBuild}
+                  onDeleteBuild={handleDeleteBuild}
+                  busyBuildId={busyBuildId}
+                  onSwitchToDirectExe={() => setActiveView("exe")}
+                />
+              </div>
+            )}
             {activeView === "saas" && (
               <div className="bento-enter">
                 <SaasBillingView
@@ -1125,14 +1467,14 @@ export default function App() {
                   onClick={() => setActiveView("console")}
                   className="hover:text-[#111216]"
                 >
-                  Build File .APK
+                  APK
                 </button>
                 <button
                   type="button"
-                  onClick={() => setActiveView("web2apk")}
+                  onClick={() => setActiveView("exe")}
                   className="hover:text-[#111216]"
                 >
-                  Web ke .APK
+                  EXE
                 </button>
                 <button
                   type="button"

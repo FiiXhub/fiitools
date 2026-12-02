@@ -58,6 +58,10 @@ jobs:
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       BUILD_WEBHOOK_SECRET: ${{ secrets.BUILD_WEBHOOK_SECRET }}
       FIITOOLS_CALLBACK_URL: ${{ secrets.FIITOOLS_CALLBACK_URL }}
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
 
     steps:
       - name: Validasi parameter input & secrets
@@ -644,24 +648,44 @@ jobs:
             exit 1
           fi
 
-          # Pastikan APK memiliki tanda tangan agar langsung bisa dipasang (termasuk release tanpa keystore)
+          # Pastikan APK memiliki tanda tangan agar langsung bisa dipasang (prioritaskan Keystore persisten jika disetel)
           ANDROID_SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           APKSIGNER_BIN=$(find "$ANDROID_SDK_DIR/build-tools" -maxdepth 2 -name "apksigner" 2>/dev/null | sort -V | tail -n 1 || true)
           ZIPALIGN_BIN=$(find "$ANDROID_SDK_DIR/build-tools" -maxdepth 2 -name "zipalign" 2>/dev/null | sort -V | tail -n 1 || true)
           if [ -n "$APKSIGNER_BIN" ]; then
             if ! "$APKSIGNER_BIN" verify "$APK_FILE" >/dev/null 2>&1; then
-              echo "APK belum memiliki signature; menandatangani otomatis agar siap dipasang di Android..."
-              CI_KS="$RUNNER_TEMP/fiitools_work/ci-autosign.keystore"
-              if [ ! -f "$CI_KS" ]; then
-                keytool -genkeypair -noprompt \
-                  -keystore "$CI_KS" \
-                  -storetype PKCS12 \
-                  -storepass "fiitools_ci" \
-                  -alias "fiitools_ci" \
-                  -keypass "fiitools_ci" \
-                  -keyalg RSA -keysize 2048 -validity 10000 \
-                  -dname "CN=FiiTools CI,O=FiiTools,C=ID"
+              KS_FILE=""
+              KS_PASS=""
+              KS_ALIAS=""
+              KS_KEY_PASS=""
+              CLEANUP_KS=""
+
+              if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && [ -n "${ANDROID_KEY_ALIAS:-}" ]; then
+                echo "Menandatangani APK menggunakan Persistent Release Keystore dari GitHub Secrets..."
+                KS_FILE="$RUNNER_TEMP/fiitools_work/release-persistent.keystore"
+                echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KS_FILE"
+                KS_PASS="$ANDROID_KEYSTORE_PASSWORD"
+                KS_ALIAS="$ANDROID_KEY_ALIAS"
+                KS_KEY_PASS="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+                CLEANUP_KS="$KS_FILE"
+              else
+                echo "APK belum memiliki signature; menandatangani otomatis dengan ci-autosign.keystore (setel ANDROID_KEYSTORE_* di Secrets untuk signature konsisten antar-versi)..."
+                KS_FILE="$RUNNER_TEMP/fiitools_work/ci-autosign.keystore"
+                if [ ! -f "$KS_FILE" ]; then
+                  keytool -genkeypair -noprompt \
+                    -keystore "$KS_FILE" \
+                    -storetype PKCS12 \
+                    -storepass "fiitools_ci" \
+                    -alias "fiitools_ci" \
+                    -keypass "fiitools_ci" \
+                    -keyalg RSA -keysize 2048 -validity 10000 \
+                    -dname "CN=FiiTools CI,O=FiiTools,C=ID"
+                fi
+                KS_PASS="fiitools_ci"
+                KS_ALIAS="fiitools_ci"
+                KS_KEY_PASS="fiitools_ci"
               fi
+
               WORK_APK="$RUNNER_TEMP/fiitools_work/aligned.apk"
               if [ -n "$ZIPALIGN_BIN" ]; then
                 "$ZIPALIGN_BIN" -p -f 4 "$APK_FILE" "$WORK_APK"
@@ -675,10 +699,10 @@ jobs:
                 SIGNED_APK="${SIGNED_APK}.apk"
               fi
               "$APKSIGNER_BIN" sign \
-                --ks "$CI_KS" \
-                --ks-pass "pass:fiitools_ci" \
-                --ks-key-alias "fiitools_ci" \
-                --key-pass "pass:fiitools_ci" \
+                --ks "$KS_FILE" \
+                --ks-pass "pass:${KS_PASS}" \
+                --ks-key-alias "$KS_ALIAS" \
+                --key-pass "pass:${KS_KEY_PASS}" \
                 --out "$SIGNED_APK" \
                 "$WORK_APK"
               if [ "$SIGNED_APK" != "$APK_FILE" ]; then
@@ -686,6 +710,9 @@ jobs:
               fi
               APK_FILE="$SIGNED_APK"
               rm -f "$WORK_APK"
+              if [ -n "$CLEANUP_KS" ] && [ -f "$CLEANUP_KS" ]; then
+                rm -f "$CLEANUP_KS"
+              fi
             fi
           fi
 

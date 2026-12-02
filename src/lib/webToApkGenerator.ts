@@ -1947,7 +1947,11 @@ ${runtimePermissionCheck}
         settings.setSupportZoom(FEATURE_ENABLE_ZOOM)
         settings.builtInZoomControls = FEATURE_ENABLE_ZOOM
         settings.displayZoomControls = false
-        settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+        settings.mixedContentMode = if (IS_LIVE_URL && ENTRY_URL.startsWith("http://", ignoreCase = true)) {
+            WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        } else {
+            WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        }
         settings.cacheMode = when {
             IS_LIVE_URL && FEATURE_OFFLINE_CACHE -> {
                 if (isNetworkAvailable()) WebSettings.LOAD_DEFAULT else WebSettings.LOAD_CACHE_ELSE_NETWORK
@@ -2468,6 +2472,8 @@ ${appLinkHosts
             </intent-filter>`
       : "";
 
+  const allowsCleartext = Boolean(liveUrl && liveUrl.trim().toLowerCase().startsWith("http://"));
+
   return `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
@@ -2490,14 +2496,14 @@ ${permissionLines.join("\n")}
     </queries>
 
     <application
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:hardwareAccelerated="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.FiiWebApp"
-        android:usesCleartextTraffic="true">
+        android:usesCleartextTraffic="${allowsCleartext ? "true" : "false"}">
         <activity
             android:name=".MainActivity"
             android:exported="true"

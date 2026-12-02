@@ -762,6 +762,26 @@ export async function checkAndConsumeBuildQuota(userId: string): Promise<{
   return { allowed: true, user };
 }
 
+export async function refundBuildQuota(userId: string): Promise<void> {
+  const user = await getUserById(userId);
+  if (!user || user.monthly_builds_used <= 0) return;
+  const nextUsed = Math.max(0, user.monthly_builds_used - 1);
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    await supabase
+      .from("users")
+      .update({ monthly_builds_used: nextUsed })
+      .eq("id", user.id);
+    return;
+  }
+  const store = readLocalStore();
+  const idx = store.users.findIndex((u) => u.id === user.id);
+  if (idx >= 0) {
+    store.users[idx] = { ...store.users[idx], monthly_builds_used: nextUsed };
+    writeLocalStore(store);
+  }
+}
+
 export async function listAllUsers(): Promise<SaasUserRecord[]> {
   const supabase = getSupabaseClient();
   if (supabase) {

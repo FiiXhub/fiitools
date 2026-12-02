@@ -17,7 +17,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import type { BuildRecord, BuildStatus } from "../types/build";
+import { isExeBuild, type BuildRecord, type BuildStatus } from "../types/build";
 import { ModernSelect } from "./ModernSelect";
 
 interface BuildHistoryBentoProps {
@@ -48,6 +48,11 @@ interface BuildHistoryBentoProps {
 
 function formatBuildSourceLabel(sourceType?: string): string {
   const st = (sourceType || "").toLowerCase();
+  if (st === "exe_zip") return "Electron .EXE";
+  if (st === "exe_web_url") return "Web URL -> .EXE";
+  if (st === "exe_web_github") return "Web GitHub -> .EXE";
+  if (st === "exe_web_html") return "Web HTML -> .EXE";
+  if (st === "exe_web_zip") return "Web ZIP -> .EXE";
   if (st === "web_url" || st === "url") return "Web URL";
   if (st === "web_github" || st === "github") return "Web GitHub";
   if (st === "web_html" || st === "html") return "Web HTML";
@@ -229,7 +234,7 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
                 { value: "all", label: "Semua Status" },
                 { value: "queued", label: "Queued", description: "Menunggu antrean" },
                 { value: "building", label: "Building", description: "Sedang dikompilasi" },
-                { value: "success", label: "Success", description: "APK siap diunduh" },
+                { value: "success", label: "Success", description: "Berkas siap diunduh" },
                 { value: "failed", label: "Failed", description: "Gagal kompilasi" },
               ]}
             />
@@ -298,6 +303,7 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
         ) : (
           filteredBuilds.map((item) => {
             const isSelected = selectedId === item.id;
+            const isExe = isExeBuild(item);
             const canDownload =
               item.status === "success" && isSafeDownloadUrl(item.output_apk_url);
             const isActiveJob = item.status === "queued" || item.status === "building";
@@ -325,7 +331,7 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
                     {item.project_name}
                   </p>
                   <p className="font-mono-tabular mt-0.5 truncate text-xs text-[#5a606e]">
-                    v{item.version_name} · {item.build_type} · {formatBuildSourceLabel(item.source_type)} ·{" "}
+                    v{item.version_name} · {isExe ? "Portable x64" : item.build_type} · {formatBuildSourceLabel(item.source_type)} ·{" "}
                     {item.id.slice(0, 8)} · {formatDateTime(item.created_at)}
                   </p>
                 </div>
@@ -359,7 +365,7 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
 
                   <button
                     type="button"
-                    aria-label="Salin ID atau URL APK"
+                    aria-label={isExe ? "Salin ID atau URL EXE" : "Salin ID atau URL APK"}
                     onClick={(e) => {
                       e.stopPropagation();
                       handleCopy(item.id, item.output_apk_url || item.id);
@@ -416,7 +422,7 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
 
                   {canDownload && item.output_apk_url && (
                     <>
-                      {onOpenQr && (
+                      {!isExe && onOpenQr && (
                         <button
                           type="button"
                           onClick={(e) => {
@@ -430,17 +436,19 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
                         </button>
                       )}
 
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onInstallUsb(item);
-                        }}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-[#b91c1c] bg-white px-3 py-1.5 text-xs font-semibold text-[#b91c1c] whitespace-nowrap transition-colors hover:bg-red-50/70 focus-visible:outline-2 focus-visible:outline-[#b91c1c]"
-                      >
-                        <Usb className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Install USB</span>
-                      </button>
+                      {!isExe && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onInstallUsb(item);
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-[#b91c1c] bg-white px-3 py-1.5 text-xs font-semibold text-[#b91c1c] whitespace-nowrap transition-colors hover:bg-red-50/70 focus-visible:outline-2 focus-visible:outline-[#b91c1c]"
+                        >
+                          <Usb className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Install USB</span>
+                        </button>
+                      )}
 
                       <a
                         href={item.output_apk_url}
@@ -449,7 +457,7 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
                         className="inline-flex items-center gap-1.5 rounded-xl bg-[#111216] px-3 py-1.5 text-xs font-semibold text-white whitespace-nowrap transition-transform active:scale-[0.98] hover:bg-[#b91c1c]"
                       >
                         <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Unduh .apk</span>
+                        <span>{isExe ? "Unduh .exe" : "Unduh .apk"}</span>
                       </a>
                     </>
                   )}

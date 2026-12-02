@@ -1,0 +1,676 @@
+name: FiiTools Windows EXE Builder
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_id:
+        description: "UUID record di tabel Supabase builds"
+        required: true
+        type: string
+      input_file_path:
+        description: "Path objek arsip .zip atau .manifest.json di bucket build-inputs"
+        required: true
+        type: string
+      build_type:
+        description: "Mode kompilasi Windows (release atau debug)"
+        required: true
+        default: "release"
+        type: choice
+        options:
+          - release
+          - debug
+      version_name:
+        description: "Nama versi aplikasi (misal 1.0.0)"
+        required: true
+        default: "1.0.0"
+        type: string
+      project_name:
+        description: "Nama proyek aplikasi"
+        required: false
+        default: "FiiToolsDesktop"
+        type: string
+      create_release:
+        description: "Opsional buat GitHub Release untuk hasil Portable .EXE"
+        required: false
+        default: false
+        type: boolean
+
+  repository_dispatch:
+    types: [fiitools-build-exe]
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  build-windows-exe:
+    runs-on: windows-latest
+    timeout-minutes: 25
+
+    env:
+      BUILD_ID: ${{ github.event.inputs.build_id || github.event.client_payload.build_id }}
+      INPUT_FILE_PATH: ${{ github.event.inputs.input_file_path || github.event.client_payload.input_file_path }}
+      BUILD_TYPE: ${{ github.event.inputs.build_type || github.event.client_payload.build_type || 'release' }}
+      VERSION_NAME: ${{ github.event.inputs.version_name || github.event.client_payload.version_name || '1.0.0' }}
+      PROJECT_NAME: ${{ github.event.inputs.project_name || github.event.client_payload.project_name || 'FiiToolsDesktop' }}
+      CREATE_RELEASE: ${{ github.event.inputs.create_release || github.event.client_payload.create_release || 'false' }}
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      BUILD_WEBHOOK_SECRET: ${{ secrets.BUILD_WEBHOOK_SECRET }}
+      FIITOOLS_CALLBACK_URL: ${{ secrets.FIITOOLS_CALLBACK_URL }}
+
+    steps:
+      - name: Validasi parameter input & secrets Windows .EXE
+        shell: bash
+        run: |
+          WORK_UNIX="$(cygpath -u "$RUNNER_TEMP")/fiitools_work"
+          WORK_WIN="$(cygpath -w "$WORK_UNIX")"
+          mkdir -p "$WORK_UNIX/src"
+          echo "WORK_UNIX=$WORK_UNIX" >> "$GITHUB_ENV"
+          echo "WORK_WIN=$WORK_WIN" >> "$GITHUB_ENV"
+
+          ERR_FILE="$WORK_UNIX/exe_error.log"
+          if [ -z "$BUILD_ID" ] || [ -z "$INPUT_FILE_PATH" ]; then
+            echo "Error: build_id dan input_file_path wajib diisi." | tee "$ERR_FILE"
+            exit 1
+          fi
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_SERVICE_ROLE_KEY" ]; then
+            echo "Error: SUPABASE_URL dan SUPABASE_SERVICE_ROLE_KEY belum dikonfigurasi di GitHub Secrets." | tee "$ERR_FILE"
+            exit 1
+          fi
+          if [[ "$BUILD_TYPE" != "debug" && "$BUILD_TYPE" != "release" ]]; then
+            echo "Error: build_type tidak valid: $BUILD_TYPE" | tee "$ERR_FILE"
+            exit 1
+          fi
+
+      - name: Tandai status build menjadi building di Supabase
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, os, urllib.request
+
+          base_url = os.environ["SUPABASE_URL"].rstrip("/")
+          service_key = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
+          build_id = os.environ["BUILD_ID"]
+          run_id = int("${{ github.run_id }}")
+          payload = json.dumps({"status": "building", "github_run_id": run_id}).encode("utf-8")
+          req = urllib.request.Request(
+              f"{base_url}/rest/v1/builds?id=eq.{build_id}",
+              data=payload,
+              method="PATCH",
+              headers={
+                  "apikey": service_key,
+                  "Authorization": f"Bearer {service_key}",
+                  "Content-Type": "application/json",
+                  "Prefer": "return=minimal",
+              },
+          )
+          with urllib.request.urlopen(req, timeout=20):
+              pass
+          print("Status Supabase diperbarui ke building.")
+          PY
+
+      - name: Setup Node.js 22 & Python 3.12
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Unduh arsip proyek dari Supabase Storage & ekstrak aman (Anti Zip-Slip)
+        shell: bash
+        run: |
+          set -o pipefail
+          ERR_FILE="$WORK_UNIX/exe_error.log"
+          {
+            python - <<'PY'
+          import json, os, sys, urllib.request, zipfile
+
+          base_url = os.environ["SUPABASE_URL"].rstrip("/")
+          service_key = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
+          input_path = os.environ["INPUT_FILE_PATH"]
+          work_dir = os.environ["WORK_WIN"]
+          zip_path = os.path.join(work_dir, "project.zip")
+          manifest_path = os.path.join(work_dir, "manifest.json")
+          dest_dir = os.path.realpath(os.path.join(work_dir, "src"))
+          os.makedirs(dest_dir, exist_ok=True)
+
+          headers = {
+              "apikey": service_key,
+              "Authorization": f"Bearer {service_key}",
+          }
+
+          def download_object(obj_path):
+              url = f"{base_url}/storage/v1/object/build-inputs/{obj_path}"
+              req = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(req, timeout=120) as resp:
+                  return resp.read()
+
+          if input_path.endswith(".manifest.json"):
+              print(f"Mengunduh manifest chunked upload: {input_path}")
+              manifest_bytes = download_object(input_path)
+              with open(manifest_path, "wb") as mf:
+                  mf.write(manifest_bytes)
+              manifest_json = json.loads(manifest_bytes.decode("utf-8"))
+              parts = manifest_json.get("parts") or []
+              with open(zip_path, "wb") as zout:
+                  for part_path in parts:
+                      if not isinstance(part_path, str) or not part_path.startswith("uploads/") or ".." in part_path:
+                          print(f"Error: path part dalam manifest tidak valid: {part_path}", file=sys.stderr)
+                          sys.exit(1)
+                      print(f"Mengunduh bagian: {part_path}")
+                      zout.write(download_object(part_path))
+          else:
+              print(f"Mengunduh arsip tunggal: {input_path}")
+              with open(zip_path, "wb") as zout:
+                  zout.write(download_object(input_path))
+
+          with zipfile.ZipFile(zip_path, "r") as zf:
+              for info in zf.infolist():
+                  if (info.external_attr >> 16) & 0o170000 == 0o120000:
+                      print(f"Blocked symlink entry in zip: {info.filename}", file=sys.stderr)
+                      sys.exit(1)
+                  clean_name = info.filename.replace("\\", "/")
+                  if clean_name.startswith("/") or ".." in clean_name.split("/"):
+                      print(f"Blocked Zip Slip path traversal: {info.filename}", file=sys.stderr)
+                      sys.exit(1)
+                  target = os.path.realpath(os.path.join(dest_dir, clean_name))
+                  if target != dest_dir and not target.startswith(dest_dir + os.sep):
+                      print(f"Blocked Zip Slip path traversal: {info.filename}", file=sys.stderr)
+                      sys.exit(1)
+                  is_dir_entry = (
+                      clean_name in ("", ".")
+                      or clean_name.endswith("/")
+                      or ((info.external_attr >> 16) & 0o170000 == 0o040000)
+                  )
+                  if is_dir_entry:
+                      os.makedirs(target, exist_ok=True)
+                  else:
+                      os.makedirs(os.path.dirname(target), exist_ok=True)
+                      with zf.open(info, "r") as src_f, open(target, "wb") as dst_f:
+                          dst_f.write(src_f.read())
+          print("Arsip berhasil diekstrak dengan aman ke:", dest_dir)
+          PY
+          } 2>&1 | tee "$WORK_UNIX/download_extract.log" || {
+            tail -n 80 "$WORK_UNIX/download_extract.log" > "$ERR_FILE"
+            exit 1
+          }
+
+      - name: Temukan root proyek Electron Portable
+        id: prepare
+        shell: bash
+        run: |
+          SRC_DIR="$WORK_UNIX/src"
+          ERR_FILE="$WORK_UNIX/exe_error.log"
+
+          if [ -f "$SRC_DIR/package.json" ]; then
+            PROJECT_DIR="$SRC_DIR"
+          else
+            PKG_PATH=$(find "$SRC_DIR" -maxdepth 4 -name "package.json" ! -path "*/node_modules/*" ! -path "*/web_source/*" | awk '{ print gsub("/","/"), $0 }' | sort -n | head -n 1 | cut -d' ' -f2- || true)
+            if [ -n "$PKG_PATH" ]; then
+              PROJECT_DIR=$(dirname "$PKG_PATH")
+            fi
+          fi
+
+          if [ -z "${PROJECT_DIR:-}" ] || [ ! -f "$PROJECT_DIR/package.json" ]; then
+            echo "Error: File package.json proyek Electron tidak ditemukan di dalam arsip .zip." | tee "$ERR_FILE"
+            find "$SRC_DIR" -maxdepth 3 >> "$ERR_FILE" 2>/dev/null || true
+            exit 1
+          fi
+
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "Root proyek Windows Electron ditemukan di: $PROJECT_DIR"
+
+      - name: Kompilasi otomatis web_source (Vite / React / Web App) bila tersedia
+        shell: bash
+        run: |
+          set -o pipefail
+          PROJECT_DIR="${{ steps.prepare.outputs.project_dir }}"
+          WEB_SRC="$PROJECT_DIR/web_source"
+          WWW_DEST="$PROJECT_DIR/app_www"
+          ERR_FILE="$WORK_UNIX/exe_error.log"
+
+          if [ ! -f "$WEB_SRC/package.json" ]; then
+            echo "Tidak ada web_source/package.json; lanjut langsung ke kompilasi Electron."
+            exit 0
+          fi
+
+          {
+            echo "Terdeteksi web_source/package.json. Menyiapkan build web statis untuk dibundel ke aplikasi Windows .EXE..."
+            node -v
+            npm -v
+            cd "$WEB_SRC"
+
+            if ! node -e "const p=require('./package.json'); if(!p.scripts||!p.scripts.build){process.exit(1)}"; then
+              echo "Error: web_source/package.json tidak memiliki script 'build' pada bagian scripts."
+              exit 1
+            fi
+
+            if [ -f "package-lock.json" ]; then
+              if ! npm ci --no-audit --no-fund; then
+                echo "npm ci gagal; mencoba ulang dengan --legacy-peer-deps..."
+                rm -rf node_modules
+                if ! npm ci --legacy-peer-deps --no-audit --no-fund; then
+                  echo "Fallback ke npm install --legacy-peer-deps..."
+                  npm install --legacy-peer-deps --no-audit --no-fund
+                fi
+              fi
+            else
+              if ! npm install --no-audit --no-fund; then
+                echo "Terdeteksi konflik peer dependency (ERESOLVE); mencoba ulang dengan --legacy-peer-deps..."
+                rm -rf node_modules
+                npm install --legacy-peer-deps --no-audit --no-fund
+              fi
+            fi
+
+            npm run build
+
+            OUT_DIR=""
+            for cand in "dist" "build" "out" ".output/public" "_site" "public"; do
+              if [ -f "$WEB_SRC/$cand/index.html" ]; then
+                OUT_DIR="$WEB_SRC/$cand"
+                break
+              fi
+            done
+
+            if [ -z "$OUT_DIR" ]; then
+              echo "Error: Build web selesai tetapi folder output statis berisi index.html (dist/, build/, out/) tidak ditemukan."
+              echo "Catatan: Jika proyek Anda memakai server backend/SSR (misal Next.js API routes atau Express), gunakan Mode URL Website Live di FiiTools agar seluruh fitur dan API berjalan 100%."
+              exit 1
+            fi
+
+            if grep -qE '/src/(main|index)\.(tsx|ts|jsx)' "$OUT_DIR/index.html"; then
+              echo "Error: index.html pada $OUT_DIR masih merujuk kode mentah TSX/JSX."
+              exit 1
+            fi
+
+            rm -rf "$WWW_DEST"
+            mkdir -p "$WWW_DEST"
+            cp -a "$OUT_DIR/." "$WWW_DEST/"
+            find "$WWW_DEST" -type f \( -iname "*.exe" -o -iname "*.msi" -o -iname "*.apk" -o -iname "*.aab" -o -iname "*.dmg" -o -iname "*.ipa" \) -delete
+            cd "$PROJECT_DIR"
+            rm -rf "$WEB_SRC"
+            echo "Berhasil memaketkan hasil build web dari $(basename "$OUT_DIR")/ ke app_www/"
+          } 2>&1 | tee "$WORK_UNIX/web_build.log" || {
+            tail -n 80 "$WORK_UNIX/web_build.log" > "$ERR_FILE"
+            exit 1
+          }
+
+      - name: Siapkan ikon Windows Multi-Resolusi (.ico) bila icon.png tersedia
+        shell: bash
+        run: |
+          PROJECT_DIR="${{ steps.prepare.outputs.project_dir }}"
+          ICON_PNG="$PROJECT_DIR/build/icon.png"
+          ICON_ICO="$PROJECT_DIR/build/icon.ico"
+
+          if [ -f "$ICON_PNG" ] && [ ! -f "$ICON_ICO" ]; then
+            echo "Mengonversi build/icon.png menjadi Windows build/icon.ico (256..16 px)..."
+            python -m pip install --quiet pillow || true
+            PROJECT_DIR_WIN="$(cygpath -w "$PROJECT_DIR")" python - <<'PY' || true
+          import os
+          from PIL import Image
+
+          project_dir = os.environ["PROJECT_DIR_WIN"]
+          png_path = os.path.join(project_dir, "build", "icon.png")
+          ico_path = os.path.join(project_dir, "build", "icon.ico")
+          if os.path.exists(png_path):
+              img = Image.open(png_path).convert("RGBA")
+              img.save(
+                  ico_path,
+                  format="ICO",
+                  sizes=[(256, 256), (128, 128), (64, 64), (48, 48), (32, 32), (16, 16)],
+              )
+              print("Berhasil membuat build/icon.ico")
+          PY
+          fi
+
+      - name: Kompilasi Aplikasi Windows Portable (.EXE) dengan Electron Builder
+        id: compile
+        working-directory: ${{ steps.prepare.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -o pipefail
+          PROJECT_DIR="${{ steps.prepare.outputs.project_dir }}"
+          ERR_FILE="$WORK_UNIX/exe_error.log"
+          BUILD_LOG="$WORK_UNIX/exe_build.log"
+
+          # Hapus artefak output EXE lama agar hasil build bersih
+          rm -rf "$PROJECT_DIR/dist_exe" "$PROJECT_DIR/out" 2>/dev/null || true
+
+          {
+            echo "Menyiapkan dependensi Electron di root proyek..."
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+            export ELECTRON_BUILDER_ALLOW_UNRESOLVED_DEPENDENCIES=true
+
+            if [ -f "package-lock.json" ]; then
+              if ! npm ci --no-audit --no-fund; then
+                echo "npm ci gagal; mencoba ulang dengan --legacy-peer-deps..."
+                rm -rf node_modules
+                npm ci --legacy-peer-deps --no-audit --no-fund || npm install --legacy-peer-deps --no-audit --no-fund
+              fi
+            else
+              if ! npm install --no-audit --no-fund; then
+                echo "npm install gagal; mencoba ulang dengan --legacy-peer-deps..."
+                rm -rf node_modules
+                npm install --legacy-peer-deps --no-audit --no-fund
+              fi
+            fi
+
+            # Jika proyek adalah repo Electron + Vite/TS sumber yang memiliki scripts.build non-packager, jalankan build renderer dahulu
+            SHOULD_RUN_BUILD=$(node -e "
+              const p = require('./package.json');
+              const s = p.scripts && p.scripts.build ? String(p.scripts.build) : '';
+              const fs = require('fs');
+              if (s && !s.includes('electron-builder') && !fs.existsSync('./dist/index.html') && !fs.existsSync('./app_www/index.html')) {
+                console.log('yes');
+              } else {
+                console.log('no');
+              }
+            ")
+            if [ "$SHOULD_RUN_BUILD" = "yes" ]; then
+              echo "Menjalankan npm run build untuk mengompilasi aset Electron renderer..."
+              npm run build
+            fi
+
+            if [ ! -d "node_modules/electron" ]; then
+              echo "Paket electron belum terpasang di node_modules; memasang electron@33.3.1..."
+              npm install --save-dev electron@33.3.1 --legacy-peer-deps --no-audit --no-fund
+            fi
+
+            if [ -f "node_modules/.bin/electron-builder.cmd" ] || [ -f "node_modules/.bin/electron-builder" ]; then
+              echo "Menjalankan electron-builder lokal untuk Windows Portable x64..."
+              npx --no-install electron-builder --win portable --x64 --publish never
+            else
+              echo "Menjalankan npx electron-builder@25.1.8 untuk Windows Portable x64..."
+              npx --yes electron-builder@25.1.8 --win portable --x64 --publish never
+            fi
+          } 2>&1 | tee "$BUILD_LOG" || {
+            {
+              echo "=== RINGKASAN ERROR KOMPILASI WINDOWS .EXE ==="
+              grep -inE "^(error:|err!|npm error|eresolve|cannot find|fatal error|failed to|⨯)" "$BUILD_LOG" | head -n 60 || true
+              echo ""
+              echo "=== 80 BARIS LOG TERAKHIR ==="
+              tail -n 80 "$BUILD_LOG"
+            } > "$ERR_FILE"
+            exit 1
+          }
+
+          # Cari 1 file .exe portable hasil kompilasi (hindari folder win-unpacked atau uninstaller)
+          EXE_FILE=""
+          for out_dir in "$PROJECT_DIR/dist_exe" "$PROJECT_DIR/dist" "$PROJECT_DIR/out"; do
+            if [ -d "$out_dir" ]; then
+              EXE_FILE=$(find "$out_dir" -maxdepth 2 -type f -iname "*.exe" \
+                ! -path "*/win-unpacked/*" \
+                ! -path "*/win-ia32-unpacked/*" \
+                ! -iname "*Uninstall*" \
+                ! -iname "elevate.exe" \
+                ! -iname "app-builder.exe" \
+                2>/dev/null | head -n 1 || true)
+              if [ -n "$EXE_FILE" ]; then
+                break
+              fi
+            fi
+          done
+
+          if [ -z "$EXE_FILE" ] || [ ! -f "$EXE_FILE" ]; then
+            {
+              echo "Kompilasi electron-builder selesai tetapi file Portable .exe tidak ditemukan di dist_exe/, dist/, maupun out/."
+              tail -n 60 "$BUILD_LOG" 2>/dev/null || true
+            } > "$ERR_FILE"
+            exit 1
+          fi
+
+          echo "exe_file=$EXE_FILE" >> "$GITHUB_OUTPUT"
+          echo "Portable .EXE ditemukan & terverifikasi: $EXE_FILE"
+
+      - name: Unggah Portable .EXE ke Supabase Storage (apk-outputs)
+        id: upload_exe
+        if: success()
+        shell: bash
+        run: |
+          BASE_URL="${SUPABASE_URL%/}"
+          EXE_FILE="${{ steps.compile.outputs.exe_file }}"
+          SAFE_PROJECT=$(echo "$PROJECT_NAME" | tr -cd '[:alnum:]._-' | head -c 40)
+          SAFE_VERSION=$(echo "$VERSION_NAME" | tr -cd '[:alnum:]._-' | head -c 20)
+          EXE_FILENAME="${SAFE_PROJECT:-desktop}-${SAFE_VERSION:-1.0.0}-portable-x64.exe"
+          STORAGE_PATH="${BUILD_ID}/${EXE_FILENAME}"
+
+          curl -fsSL -X POST \
+            "${BASE_URL}/storage/v1/object/apk-outputs/${STORAGE_PATH}" \
+            -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
+            -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
+            -H "Content-Type: application/octet-stream" \
+            -H "x-upsert: true" \
+            --data-binary "@${EXE_FILE}"
+
+          PUBLIC_EXE_URL="${BASE_URL}/storage/v1/object/public/apk-outputs/${STORAGE_PATH}"
+          echo "exe_url=$PUBLIC_EXE_URL" >> "$GITHUB_OUTPUT"
+          echo "exe_filename=$EXE_FILENAME" >> "$GITHUB_OUTPUT"
+
+      - name: Opsional buat GitHub Release
+        if: success() && env.CREATE_RELEASE == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: "exe-build-${{ env.VERSION_NAME }}-${{ github.run_number }}"
+          name: "${{ env.PROJECT_NAME }} v${{ env.VERSION_NAME }} (Windows Portable .EXE)"
+          files: ${{ steps.compile.outputs.exe_file }}
+
+      - name: Finalisasi status sukses di Supabase & Callback fiitools.web.id
+        if: success()
+        shell: bash
+        run: |
+          EXE_URL="${{ steps.upload_exe.outputs.exe_url }}"
+          EXE_URL="$EXE_URL" RUN_ID="${{ github.run_id }}" python - <<'PY'
+          import json, os, urllib.request
+
+          base_url = os.environ["SUPABASE_URL"].rstrip("/")
+          service_key = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
+          build_id = os.environ["BUILD_ID"]
+          exe_url = os.environ["EXE_URL"]
+          run_id = int(os.environ["RUN_ID"])
+
+          payload = json.dumps({
+              "status": "success",
+              "output_apk_url": exe_url,
+              "github_run_id": run_id,
+              "error_log": None,
+          }).encode("utf-8")
+
+          req = urllib.request.Request(
+              f"{base_url}/rest/v1/builds?id=eq.{build_id}",
+              data=payload,
+              method="PATCH",
+              headers={
+                  "apikey": service_key,
+                  "Authorization": f"Bearer {service_key}",
+                  "Content-Type": "application/json",
+                  "Prefer": "return=minimal",
+              },
+          )
+          with urllib.request.urlopen(req, timeout=20):
+              pass
+
+          cb_url = os.environ.get("FIITOOLS_CALLBACK_URL", "").strip()
+          cb_secret = os.environ.get("BUILD_WEBHOOK_SECRET", "").strip()
+          if cb_url and cb_secret:
+              cb_payload = json.dumps({
+                  "build_id": build_id,
+                  "status": "success",
+                  "output_apk_url": exe_url,
+                  "github_run_id": run_id,
+              }).encode("utf-8")
+              cb_req = urllib.request.Request(
+                  cb_url,
+                  data=cb_payload,
+                  method="POST",
+                  headers={
+                      "Authorization": f"Bearer {cb_secret}",
+                      "Content-Type": "application/json",
+                  },
+              )
+              try:
+                  with urllib.request.urlopen(cb_req, timeout=15):
+                      pass
+              except Exception as exc:
+                  print("Info callback:", exc)
+          PY
+
+      - name: Finalisasi status gagal & simpan error log ke Supabase
+        if: failure()
+        shell: bash
+        run: |
+          RUN_URL="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          RUN_URL="$RUN_URL" RUN_ID="${{ github.run_id }}" python - <<'PY'
+          import json, os, urllib.request
+
+          base_url = os.environ["SUPABASE_URL"].rstrip("/")
+          service_key = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
+          build_id = os.environ["BUILD_ID"]
+          run_url = os.environ["RUN_URL"]
+          run_id = int(os.environ["RUN_ID"])
+          err_path = os.path.join(os.environ["WORK_WIN"], "exe_error.log")
+
+          if os.path.exists(err_path) and os.path.getsize(err_path) > 0:
+              err_text = open(err_path, "r", encoding="utf-8", errors="replace").read().strip() + f"\n\nDetail workflow run: {run_url}"
+          else:
+              err_text = f"Build Windows .EXE gagal pada GitHub Actions Run #{run_id}.\nBuka detail log workflow: {run_url}"
+
+          payload = json.dumps({
+              "status": "failed",
+              "error_log": err_text[:12000],
+              "github_run_id": run_id,
+          }).encode("utf-8")
+
+          req = urllib.request.Request(
+              f"{base_url}/rest/v1/builds?id=eq.{build_id}",
+              data=payload,
+              method="PATCH",
+              headers={
+                  "apikey": service_key,
+                  "Authorization": f"Bearer {service_key}",
+                  "Content-Type": "application/json",
+                  "Prefer": "return=minimal",
+              },
+          )
+          with urllib.request.urlopen(req, timeout=20):
+              pass
+
+          cb_url = os.environ.get("FIITOOLS_CALLBACK_URL", "").strip()
+          cb_secret = os.environ.get("BUILD_WEBHOOK_SECRET", "").strip()
+          if cb_url and cb_secret:
+              cb_payload = json.dumps({
+                  "build_id": build_id,
+                  "status": "failed",
+                  "error_log": err_text[:12000],
+                  "github_run_id": run_id,
+              }).encode("utf-8")
+              cb_req = urllib.request.Request(
+                  cb_url,
+                  data=cb_payload,
+                  method="POST",
+                  headers={
+                      "Authorization": f"Bearer {cb_secret}",
+                      "Content-Type": "application/json",
+                  },
+              )
+              try:
+                  with urllib.request.urlopen(cb_req, timeout=15):
+                      pass
+              except Exception as exc:
+                  print("Info callback:", exc)
+          PY
+
+      - name: Bersihkan arsip input sementara & retensi penyimpanan Supabase
+        if: always()
+        shell: bash
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_SERVICE_ROLE_KEY" ]; then
+            exit 0
+          fi
+          python - <<'PY'
+          import json, os, urllib.parse, urllib.request
+          from datetime import datetime, timedelta, timezone
+
+          base_url = os.environ["SUPABASE_URL"].rstrip("/")
+          service_key = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
+          headers = {
+              "apikey": service_key,
+              "Authorization": f"Bearer {service_key}",
+              "Content-Type": "application/json",
+          }
+
+          def req(method, path, body=None):
+              data = json.dumps(body).encode("utf-8") if body is not None else None
+              r = urllib.request.Request(f"{base_url}{path}", data=data, headers=headers, method=method)
+              with urllib.request.urlopen(r, timeout=20) as resp:
+                  raw = resp.read().decode("utf-8", "replace")
+                  return json.loads(raw) if raw else None
+
+          manifest_path = os.path.join(os.environ.get("WORK_WIN", ""), "manifest.json")
+          paths_to_delete = []
+          if manifest_path and os.path.exists(manifest_path):
+              try:
+                  manifest = json.loads(open(manifest_path, "r", encoding="utf-8").read())
+                  for p in manifest.get("parts") or []:
+                      if isinstance(p, str) and p.startswith("uploads/") and ".." not in p:
+                          paths_to_delete.append(p)
+              except Exception:
+                  pass
+          input_path = os.environ.get("INPUT_FILE_PATH", "")
+          if input_path.startswith("uploads/") and ".." not in input_path:
+              paths_to_delete.append(input_path)
+
+          if paths_to_delete:
+              try:
+                  req("DELETE", "/storage/v1/object/build-inputs", {"prefixes": paths_to_delete})
+              except Exception:
+                  pass
+
+          try:
+              items = req("POST", "/storage/v1/object/list/build-inputs", {"prefix": "uploads", "limit": 100}) or []
+              cutoff = datetime.now(timezone.utc) - timedelta(hours=2)
+              stale = []
+              for item in items:
+                  name = item.get("name")
+                  ts_str = item.get("created_at") or item.get("updated_at")
+                  if not name or not ts_str:
+                      continue
+                  ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+                  if ts < cutoff:
+                      stale.append(f"uploads/{name}")
+              if stale:
+                  req("DELETE", "/storage/v1/object/build-inputs", {"prefixes": stale})
+          except Exception as e:
+              print("Info pembersihan build-inputs:", e)
+
+          try:
+              cutoff_7d = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+              expired_7d = req(
+                  "GET",
+                  f"/rest/v1/builds?select=id,output_apk_url&output_apk_url=not.is.null&created_at=lt.{urllib.parse.quote(cutoff_7d)}&limit=100"
+              ) or []
+              over_limit = req(
+                  "GET",
+                  "/rest/v1/builds?select=id,output_apk_url&status=eq.success&output_apk_url=not.is.null&order=created_at.desc&offset=10&limit=50"
+              ) or []
+              merged = {row["id"]: row for row in (expired_7d + over_limit)}.values()
+              marker = "/storage/v1/object/public/apk-outputs/"
+              pruned_count = 0
+              for row in merged:
+                  url = row.get("output_apk_url") or ""
+                  if marker in url:
+                      obj_path = urllib.parse.unquote(url.split(marker, 1)[1])
+                      try:
+                          req("DELETE", "/storage/v1/object/apk-outputs", {"prefixes": [obj_path]})
+                      except Exception:
+                          pass
+                  req("PATCH", f"/rest/v1/builds?id=eq.{row['id']}", {"output_apk_url": None})
+                  pruned_count += 1
+              if pruned_count:
+                  print(f"Retensi otomatis: {pruned_count} artefak lama dipangkas dari apk-outputs.")
+          except Exception as e:
+              print("Info retensi apk-outputs:", e)
+          PY

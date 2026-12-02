@@ -22,9 +22,11 @@ import {
 } from "./authRoutes.ts";
 import {
   OAuthAccountConflictError,
+  getPlanById,
   getUserById,
   recordAuditLog,
   upsertOAuthUser,
+  type SaasUserRecord,
 } from "./saasStore.ts";
 
 export interface GitHubUserSummary {
@@ -53,12 +55,15 @@ function validateBranchParam(branch: string): boolean {
   return Boolean(branch) && SAFE_BRANCH_REGEX.test(branch) && !branch.includes("..");
 }
 
-function resolveGitHubAccessToken(req: Request): {
+function resolveGitHubAccessToken(
+  req: Request,
+  expectedUserId?: string
+): {
   accessToken: string | null;
   login: string | null;
 } {
   const saas = resolveSaasSession(req);
-  if (saas?.githubAccessToken) {
+  if (saas?.githubAccessToken && (!expectedUserId || saas.userId === expectedUserId)) {
     return {
       accessToken: saas.githubAccessToken,
       login: saas.githubLogin || null,
@@ -68,7 +73,11 @@ function resolveGitHubAccessToken(req: Request): {
   const ghCookie = cookies.fiitools_gh_session;
   if (ghCookie) {
     const parsed = unsealSaasSession(ghCookie);
-    if (parsed?.githubAccessToken) {
+    if (
+      parsed?.githubAccessToken &&
+      (!expectedUserId || parsed.userId === expectedUserId) &&
+      (!saas || parsed.userId === saas.userId)
+    ) {
       return {
         accessToken: parsed.githubAccessToken,
         login: parsed.githubLogin || null,
@@ -76,6 +85,68 @@ function resolveGitHubAccessToken(req: Request): {
     }
   }
   return { accessToken: null, login: null };
+}
+
+async function requireActiveGitHubProxyUser(
+  req: Request,
+  res: Response
+): Promise<{ user: SaasUserRecord; accessToken: string | null; login: string | null } | null> {
+  const saas = resolveSaasSession(req);
+  if (!saas) {
+    res.status(401).json({ error: "Silakan login ke FiiTools terlebih dahulu untuk mengakses repository GitHub." });
+    return null;
+  }
+  const dbUser = await getUserById(saas.userId);
+  if (!dbUser || dbUser.is_banned) {
+    res.status(403).json({ error: "Akun Anda tidak aktif atau dinonaktifkan oleh Owner." });
+    return null;
+  }
+  const gh = resolveGitHubAccessToken(req, dbUser.id);
+  return { user: dbUser, accessToken: gh.accessToken, login: gh.login };
+}
+
+async function verifyRepoPlanAccess(
+  owner: string,
+  repo: string,
+  user: SaasUserRecord,
+  accessToken: string | null
+): Promise<{ ok: boolean; status?: number; error?: string }> {
+  const plan = getPlanById(user.plan_id);
+  const allowPrivate = plan.allow_private_github || user.role === "owner";
+  const headers: Record<string, string> = {
+    Accept: "application/vnd.github+json",
+    "User-Agent": "FiiTools-APK-Builder",
+  };
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
+  }
+  const metaRes = await fetch(
+    `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
+    { headers }
+  );
+  if (!metaRes.ok) {
+    if (metaRes.status === 404) {
+      return {
+        ok: false,
+        status: 404,
+        error: "Repository tidak ditemukan. Jika private, pastikan akun GitHub Anda terhubung.",
+      };
+    }
+    return {
+      ok: false,
+      status: metaRes.status,
+      error: `Gagal memeriksa metadata repository GitHub (${metaRes.status}).`,
+    };
+  }
+  const meta = (await metaRes.json()) as { private?: boolean };
+  if (meta.private && !allowPrivate) {
+    return {
+      ok: false,
+      status: 403,
+      error: `Repository "${owner}/${repo}" bersifat Private. Paket ${plan.name} hanya mendukung repository publik — upgrade ke paket Pro atau Studio Enterprise untuk mengompilasi repo Private.`,
+    };
+  }
+  return { ok: true };
 }
 
 async function fetchGitHubArchiveSafe(
@@ -143,7 +214,7 @@ function sendGitHubErrorResponse(res: Response, statusCode: number, message: str
             var handledOpener = false;
             try {
               if (window.opener && !window.opener.closed) {
-                window.opener.postMessage(payload, "*");
+                window.opener.postMessage(payload, window.location.origin);
                 handledOpener = true;
                 window.close();
               }
@@ -465,7 +536,7 @@ export function registerGitHubRoutes(app: Express) {
                 var handledOpener = false;
                 try {
                   if (window.opener && !window.opener.closed) {
-                    window.opener.postMessage(payload, "*");
+                    window.opener.postMessage(payload, window.location.origin);
                     handledOpener = true;
                     window.close();
                   }
@@ -493,9 +564,18 @@ export function registerGitHubRoutes(app: Express) {
   app.get(["/api/auth/github/callback", "/api/auth/github/callback/"], handleOAuthCallback);
 
   // 3. Check active GitHub OAuth connection
-  app.get("/api/github/session", (req: Request, res: Response) => {
-    const gh = resolveGitHubAccessToken(req);
+  app.get("/api/github/session", async (req: Request, res: Response) => {
     const saas = resolveSaasSession(req);
+    if (!saas) {
+      res.json({ connected: false, user: null });
+      return;
+    }
+    const dbUser = await getUserById(saas.userId);
+    if (!dbUser || dbUser.is_banned) {
+      res.json({ connected: false, user: null });
+      return;
+    }
+    const gh = resolveGitHubAccessToken(req, dbUser.id);
     if (!gh.accessToken) {
       res.json({ connected: false, user: null });
       return;
@@ -503,10 +583,10 @@ export function registerGitHubRoutes(app: Express) {
     res.json({
       connected: true,
       user: {
-        login: gh.login || saas?.githubLogin || "github-user",
-        name: saas?.name || null,
-        avatar_url: saas?.avatarUrl || "",
-        html_url: `https://github.com/${gh.login || ""}`,
+        login: gh.login || saas.githubLogin || dbUser.github_login || "github-user",
+        name: dbUser.name || saas.name || null,
+        avatar_url: dbUser.avatar_url || saas.avatarUrl || "",
+        html_url: `https://github.com/${gh.login || dbUser.github_login || ""}`,
       },
     });
   });
@@ -519,7 +599,9 @@ export function registerGitHubRoutes(app: Express) {
 
   // 5. List connected user's repositories
   app.get("/api/github/repos", async (req: Request, res: Response) => {
-    const { accessToken } = resolveGitHubAccessToken(req);
+    const ctx = await requireActiveGitHubProxyUser(req, res);
+    if (!ctx) return;
+    const { accessToken } = ctx;
     if (!accessToken) {
       res.status(401).json({ error: "Akun GitHub belum terhubung." });
       return;
@@ -583,6 +665,9 @@ export function registerGitHubRoutes(app: Express) {
 
   // 6. List branches of a repository
   app.get("/api/github/branches", async (req: Request, res: Response) => {
+    const ctx = await requireActiveGitHubProxyUser(req, res);
+    if (!ctx) return;
+
     const owner = typeof req.query.owner === "string" ? req.query.owner.trim() : "";
     const repo = typeof req.query.repo === "string" ? req.query.repo.trim() : "";
 
@@ -591,7 +676,7 @@ export function registerGitHubRoutes(app: Express) {
       return;
     }
 
-    const { accessToken } = resolveGitHubAccessToken(req);
+    const { accessToken, user } = ctx;
     const headers: Record<string, string> = {
       Accept: "application/vnd.github+json",
       "User-Agent": "FiiTools-APK-Builder",
@@ -601,6 +686,12 @@ export function registerGitHubRoutes(app: Express) {
     }
 
     try {
+      const accessCheck = await verifyRepoPlanAccess(owner, repo, user, accessToken);
+      if (!accessCheck.ok) {
+        res.status(accessCheck.status || 403).json({ error: accessCheck.error });
+        return;
+      }
+
       const ghRes = await fetch(
         `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches?per_page=100`,
         { headers }
@@ -622,6 +713,9 @@ export function registerGitHubRoutes(app: Express) {
 
   // 7. Browse folders inside a repository branch (for monorepo / subfolder APK target selection)
   app.get("/api/github/folders", async (req: Request, res: Response) => {
+    const ctx = await requireActiveGitHubProxyUser(req, res);
+    if (!ctx) return;
+
     const owner = typeof req.query.owner === "string" ? req.query.owner.trim() : "";
     const repo = typeof req.query.repo === "string" ? req.query.repo.trim() : "";
     const branch = typeof req.query.branch === "string" ? req.query.branch.trim() : "main";
@@ -631,7 +725,7 @@ export function registerGitHubRoutes(app: Express) {
       return;
     }
 
-    const { accessToken } = resolveGitHubAccessToken(req);
+    const { accessToken, user } = ctx;
     const headers: Record<string, string> = {
       Accept: "application/vnd.github+json",
       "User-Agent": "FiiTools-APK-Builder",
@@ -641,6 +735,11 @@ export function registerGitHubRoutes(app: Express) {
     }
 
     try {
+      const accessCheck = await verifyRepoPlanAccess(owner, repo, user, accessToken);
+      if (!accessCheck.ok) {
+        res.status(accessCheck.status || 403).json({ error: accessCheck.error });
+        return;
+      }
       const treeUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/trees/${encodeURIComponent(branch)}?recursive=1`;
       const ghRes = await fetch(treeUrl, { headers });
       if (!ghRes.ok) {
@@ -749,8 +848,11 @@ export function registerGitHubRoutes(app: Express) {
     }
   });
 
-  // 8. Download repository zipball cleanly via server proxy & strip bloat directories (node_modules, .git, caches)
+  // 8. Download repository zipball cleanly via server proxy & strip bloat directories (node_modules, .git, caches) and stray binaries
   app.post("/api/github/fetch-zip", async (req: Request, res: Response) => {
+    const ctx = await requireActiveGitHubProxyUser(req, res);
+    if (!ctx) return;
+
     const owner = typeof req.body?.owner === "string" ? req.body.owner.trim() : "";
     const repo = typeof req.body?.repo === "string" ? req.body.repo.trim() : "";
     const branch = typeof req.body?.branch === "string" ? req.body.branch.trim() : "main";
@@ -773,10 +875,16 @@ export function registerGitHubRoutes(app: Express) {
       return;
     }
 
-    const { accessToken } = resolveGitHubAccessToken(req);
+    const { accessToken, user } = ctx;
     const zipballUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/zipball/${encodeURIComponent(branch)}`;
 
     try {
+      const accessCheck = await verifyRepoPlanAccess(owner, repo, user, accessToken);
+      if (!accessCheck.ok) {
+        res.status(accessCheck.status || 403).json({ error: accessCheck.error });
+        return;
+      }
+
       const archiveRes = await fetchGitHubArchiveSafe(zipballUrl, accessToken);
       if (!archiveRes.ok) {
         const msg =
@@ -829,6 +937,7 @@ export function registerGitHubRoutes(app: Express) {
           "__macosx",
         ]);
         const JUNK_FILES = new Set([".ds_store", "thumbs.db", "desktop.ini"]);
+        const BINARY_EXCLUDE_RE = /\.(apk|aab|exe|msi|dmg|ipa)$/i;
 
         const outZip = new JSZip();
         let keptCount = 0;
@@ -847,7 +956,7 @@ export function registerGitHubRoutes(app: Express) {
           const parts = rel.split("/").filter(Boolean);
           const hasBloatDir = parts.some((seg) => BLOAT_DIRS.has(seg.toLowerCase()));
           const lastSeg = parts[parts.length - 1]?.toLowerCase() || "";
-          if (hasBloatDir || JUNK_FILES.has(lastSeg)) {
+          if (hasBloatDir || JUNK_FILES.has(lastSeg) || BINARY_EXCLUDE_RE.test(lastSeg)) {
             prunedCount += 1;
             continue;
           }

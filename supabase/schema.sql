@@ -109,7 +109,7 @@ create table if not exists public.builds (
   id uuid primary key default gen_random_uuid(),
   user_id uuid references public.users(id) on delete set null,
   user_email text,
-  source_type text not null default 'gradle_zip' check (source_type in ('gradle_zip', 'web_url', 'web_github', 'web_html', 'web_zip')),
+  source_type text not null default 'gradle_zip' check (source_type in ('gradle_zip', 'web_url', 'web_github', 'web_html', 'web_zip', 'exe_zip', 'exe_web_url', 'exe_web_github', 'exe_web_html', 'exe_web_zip')),
   project_name text not null check (char_length(project_name) between 2 and 64),
   version_name text not null check (char_length(version_name) between 1 and 32),
   build_type text not null check (build_type in ('debug', 'release')),
@@ -125,6 +125,14 @@ create table if not exists public.builds (
 alter table public.builds add column if not exists user_id uuid references public.users(id) on delete set null;
 alter table public.builds add column if not exists user_email text;
 alter table public.builds add column if not exists source_type text default 'gradle_zip';
+
+do $$
+begin
+  alter table public.builds drop constraint if exists builds_source_type_check;
+  alter table public.builds add constraint builds_source_type_check
+    check (source_type in ('gradle_zip', 'web_url', 'web_github', 'web_html', 'web_zip', 'exe_zip', 'exe_web_url', 'exe_web_github', 'exe_web_html', 'exe_web_zip'));
+exception when others then null;
+end $$;
 
 create index if not exists idx_builds_created_at on public.builds (created_at desc);
 create index if not exists idx_builds_status on public.builds (status);
@@ -214,7 +222,7 @@ values (
   'apk-outputs',
   true,
   524288000,
-  array['application/vnd.android.package-archive', 'application/octet-stream']
+  array['application/vnd.android.package-archive', 'application/vnd.microsoft.portable-executable', 'application/x-msdownload', 'application/octet-stream']
 )
 on conflict (id) do update
 set
