@@ -21,6 +21,8 @@ import { AdminSaasView } from "./components/AdminSaasView";
 import { AccountSettingsView } from "./components/AccountSettingsView";
 import { LegalView } from "./components/LegalView";
 import { OwnerSocialIcons } from "./components/OwnerSocialIcons";
+import { SupportTicketsView, type SupportTicket } from "./components/SupportTicketsView";
+import { TemplateGalleryView } from "./components/TemplateGalleryView";
 import {
   isExeBuild,
   isWebToApkBuild,
@@ -256,6 +258,8 @@ const VIEW_TO_PATH: Record<ActiveView, string> = {
   web2exe: "/web-to-exe",
   saas: "/pricing",
   account: "/account",
+  support: "/support",
+  templates: "/templates",
   privacy: "/privacy",
   terms: "/terms",
   admin: "/admin",
@@ -272,6 +276,8 @@ function resolveInitialViewFromPath(): ActiveView {
   if (path === "/web-to-exe") return "web2exe";
   if (path === "/pricing") return "saas";
   if (path === "/account") return "account";
+  if (path === "/support") return "support";
+  if (path === "/templates") return "templates";
   if (path === "/privacy") return "privacy";
   if (path === "/terms") return "terms";
   if (path === "/admin") return "admin";
@@ -318,6 +324,42 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<"login" | "register">("login");
   const [authError, setAuthError] = useState<string | null>(null);
+  const [supportTickets, setSupportTickets] = useState<SupportTicket[]>([
+    {
+      id: "t-1001",
+      userId: "owner-id",
+      userEmail: "babanglelang@gmail.com",
+      userName: "Fii Owner",
+      subject: "Panduan setup GITHUB_KEYSTORE_* secrets",
+      category: "keystore",
+      message: "Bagaimana cara menambahkan 4 secret ANDROID_KEYSTORE_* di repository GitHub agar rilis APK ditandatangani permanen?",
+      status: "resolved",
+      createdAt: new Date().toISOString(),
+      adminReply: "Silakan ke menu Settings > Secrets and variables > Actions di repo GitHub Anda, lalu masukkan 4 secret base64 keystore rilis Anda.",
+    },
+  ]);
+
+  const handleCreateTicket = (subject: string, category: SupportTicket["category"], message: string) => {
+    if (!currentUser) return;
+    const newT: SupportTicket = {
+      id: `t-${Date.now()}`,
+      userId: currentUser.id,
+      userEmail: currentUser.email,
+      userName: currentUser.name,
+      subject,
+      category,
+      message,
+      status: "open",
+      createdAt: new Date().toISOString(),
+    };
+    setSupportTickets((prev) => [newT, ...prev]);
+  };
+
+  const handleAdminReplyTicket = (ticketId: string, reply: string, status: SupportTicket["status"]) => {
+    setSupportTickets((prev) =>
+      prev.map((t) => (t.id === ticketId ? { ...t, adminReply: reply, status } : t))
+    );
+  };
 
   const setActiveView = useCallback((nextView: ActiveView) => {
     setActiveViewState(nextView);
@@ -1479,6 +1521,37 @@ export default function App() {
                   onRefreshSession={() => refreshCurrentUser()}
                   onChangeView={setActiveView}
                   onLogout={handleLogout}
+                />
+              </div>
+            )}
+            {activeView === "support" && (
+              <div className="bento-enter">
+                <SupportTicketsView
+                  currentUser={currentUser}
+                  tickets={supportTickets}
+                  onCreateTicket={handleCreateTicket}
+                  onAdminReply={handleAdminReplyTicket}
+                  onBackToConsole={() => {
+                    setStudioPipelineMode("");
+                    setStudioSource("");
+                    setActiveView("console");
+                  }}
+                />
+              </div>
+            )}
+            {activeView === "templates" && (
+              <div className="bento-enter">
+                <TemplateGalleryView
+                  onSelectPipeline={(pipeline) => {
+                    setStudioPipelineMode(pipeline);
+                    setStudioSource("zip");
+                    setActiveView(pipeline as ActiveView);
+                  }}
+                  onBackToConsole={() => {
+                    setStudioPipelineMode("");
+                    setStudioSource("");
+                    setActiveView("console");
+                  }}
                 />
               </div>
             )}

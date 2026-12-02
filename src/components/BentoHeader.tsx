@@ -9,6 +9,8 @@ export type ActiveView =
   | "web2exe"
   | "saas"
   | "account"
+  | "support"
+  | "templates"
   | "blueprints"
   | "setup"
   | "admin"
@@ -47,6 +49,8 @@ export const BentoHeader: React.FC<BentoHeaderProps> = ({
 
   const workspaceNavItems: Array<{ id: ActiveView; label: string }> = [
     { id: "console", label: "Build Studio" },
+    { id: "templates", label: "Template & Starter Kit" },
+    { id: "support", label: "Bantuan & Tiket" },
     { id: "saas", label: "Paket & Kuota" },
     ...(currentUser?.isOwner
       ? [
