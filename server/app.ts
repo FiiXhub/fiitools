@@ -113,8 +113,19 @@ function getGithubEnv() {
   const token = process.env.GITHUB_TOKEN || "";
   const owner = process.env.GITHUB_OWNER || "";
   const repo = process.env.GITHUB_REPO || "";
-  const workflow = process.env.GITHUB_WORKFLOW_FILE || "build-apk.yml";
-  const exeWorkflow = process.env.GITHUB_EXE_WORKFLOW_FILE || "build-exe.yml";
+  const workflow =
+    (process.env.GITHUB_WORKFLOW_FILE || "build-apk.yml")
+      .trim()
+      .replace(/^\.?\/?\.github\/workflows\//i, "") || "build-apk.yml";
+  const rawExeWorkflow = (process.env.GITHUB_EXE_WORKFLOW_FILE || "build-exe.yml")
+    .trim()
+    .replace(/^\.?\/?\.github\/workflows\//i, "");
+  const exeWorkflow =
+    !rawExeWorkflow ||
+    rawExeWorkflow.toLowerCase() === workflow.toLowerCase() ||
+    rawExeWorkflow.toLowerCase() === "build-apk.yml"
+      ? "build-exe.yml"
+      : rawExeWorkflow;
   const ref = process.env.GITHUB_REF || "main";
   return {
     token,
@@ -792,7 +803,12 @@ export async function createApiApp() {
       supabaseConfigured: sb.hasServerSupabase,
       supabaseRealtimeConfigured: sb.hasRealtimeSupabase,
       githubActionsConfigured: gh.configured,
-      ...(isOwner ? { assetLinksConfigured: shaList.length > 0 } : {}),
+      ...(isOwner
+        ? {
+            assetLinksConfigured: shaList.length > 0,
+            githubExeWorkflow: gh.exeWorkflow,
+          }
+        : {}),
       publicSupabaseUrl: sb.hasRealtimeSupabase ? sb.url : null,
       publicSupabaseAnonKey: sb.hasRealtimeSupabase ? sb.anonKey : null,
     });
@@ -1227,11 +1243,17 @@ export async function createApiApp() {
           .from("builds")
           .update({
             status: "failed",
-            error_log: `GitHub Actions dispatch gagal (${ghRes.status}): ${errText.slice(0, 500)}`,
+            error_log: `GitHub Actions dispatch (${targetWorkflow}) gagal (${ghRes.status}): ${errText.slice(0, 500)}`,
           })
           .eq("id", buildRow.id);
 
-        res.status(502).json({ error: `Gagal memicu GitHub Actions (${ghRes.status}). Kuota build Anda dikembalikan.` });
+        const extraHint =
+          ghRes.status === 404
+            ? ` Pastikan file .github/workflows/${targetWorkflow} ada di branch "${gh.ref}" pada repo ${gh.owner}/${gh.repo}.`
+            : "";
+        res.status(502).json({
+          error: `Gagal memicu GitHub Actions (${targetWorkflow}, status ${ghRes.status}).${extraHint} Kuota build Anda dikembalikan.`,
+        });
         return;
       }
 

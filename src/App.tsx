@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createClient } from "@supabase/supabase-js";
-import { ArrowRight, CheckCircle2, FileArchive, Globe, Monitor } from "lucide-react";
+import { Layers } from "lucide-react";
 import { BentoHeader, type ActiveView } from "./components/BentoHeader";
 import { MobileBottomNav } from "./components/MobileBottomNav";
+import { ModernSelect, type ModernSelectOption } from "./components/ModernSelect";
 import { LandingPageView } from "./components/LandingPageView";
 import { BuildUploadBento } from "./components/BuildUploadBento";
 import { ExeUploadBento } from "./components/ExeUploadBento";
@@ -31,6 +32,54 @@ import type { AuthProvidersStatus, SaasUser } from "./types/saas";
 import { getAllowedOAuthOrigin } from "./lib/oauthClient";
 
 const NOTIFICATION_PREF_KEY = "fiitools_notifications_enabled";
+
+type BuilderMode = "console" | "web2apk" | "exe" | "web2exe";
+
+const BUILDER_MODE_OPTIONS: Array<ModernSelectOption<BuilderMode>> = [
+  {
+    value: "console",
+    label: "1. Build .APK Langsung",
+    hint: "Android Gradle",
+    description: "Kompilasi source code Android (.ZIP / GitHub) menjadi .apk",
+  },
+  {
+    value: "web2apk",
+    label: "2. Build Web to .APK",
+    hint: "WebView Android",
+    description: "Ubah URL Website, HTML, ZIP Web, atau repo GitHub ke .apk",
+  },
+  {
+    value: "exe",
+    label: "3. Build .EXE Langsung",
+    hint: "Windows Electron",
+    description: "Kemas proyek Electron (.ZIP / GitHub) menjadi Portable .exe",
+  },
+  {
+    value: "web2exe",
+    label: "4. Build Web to .EXE",
+    hint: "Desktop Portable",
+    description: "Ubah URL Website, HTML, ZIP Web, atau repo GitHub ke .exe",
+  },
+];
+
+const BUILDER_MODE_SUMMARIES: Record<BuilderMode, { title: string; subtitle: string }> = {
+  console: {
+    title: "1. Build .APK Langsung (Proyek Android Gradle)",
+    subtitle: "Target: Android .APK · Input: File .ZIP Android Studio / Gradle atau Repo GitHub",
+  },
+  web2apk: {
+    title: "2. Build Web to .APK (Konverter WebView Instan)",
+    subtitle: "Target: Android .APK · Input: URL Website Live, Repo GitHub Web, HTML, atau Web ZIP",
+  },
+  exe: {
+    title: "3. Build .EXE Langsung (Proyek Desktop Electron)",
+    subtitle: "Target: Windows Portable .EXE (x64) · Input: File .ZIP Electron atau Repo GitHub",
+  },
+  web2exe: {
+    title: "4. Build Web to .EXE (Konverter Desktop Instan)",
+    subtitle: "Target: Windows Portable .EXE (x64) · Input: URL Website, Repo GitHub, HTML, atau Web ZIP",
+  },
+};
 
 const VIEW_TO_PATH: Record<ActiveView, string> = {
   console: "/",
@@ -846,225 +895,37 @@ export default function App() {
           </main>
         ) : (
           <main id="console" className="space-y-4 bento-enter">
-            {(activeView === "console" || activeView === "web2apk") && (
+            {(activeView === "console" ||
+              activeView === "web2apk" ||
+              activeView === "exe" ||
+              activeView === "web2exe") && (
               <section
-                aria-label="Pilih mode build APK"
-                className="grid grid-cols-1 gap-3.5 sm:grid-cols-2"
+                aria-label="Pemilih mode Build Studio APK dan EXE"
+                className="bento-card flex flex-col justify-between gap-3.5 px-5 py-4 sm:flex-row sm:items-center"
               >
-                <button
-                  type="button"
-                  aria-pressed={activeView === "console"}
-                  onClick={() => setActiveView("console")}
-                  className={`bento-card-interactive flex items-start justify-between gap-4 p-5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b91c1c] ${
-                    activeView === "console"
-                      ? "border-[#b91c1c] bg-white shadow-sm"
-                      : "bg-[#fafbfc] hover:bg-white"
-                  }`}
-                >
-                  <div className="flex items-start gap-3.5 min-w-0">
-                    <div
-                      className={`mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition-colors ${
-                        activeView === "console"
-                          ? "border-[#b91c1c] bg-[#b91c1c] text-white"
-                          : "border-[#e2e4ea] bg-white text-[#111216]"
-                      }`}
-                    >
-                      <FileArchive className="h-5 w-5" aria-hidden="true" />
-                    </div>
-                    <div className="min-w-0">
-                      <span className="font-mono-tabular block text-[11px] font-semibold text-[#5a606e]">
-                        01 · Mode Proyek Android
-                      </span>
-                      <h2 className="font-display mt-0.5 text-base font-bold text-[#111216]">
-                        Build File .APK Langsung
-                      </h2>
-                      <p className="mt-1 text-xs leading-relaxed text-[#5a606e]">
-                        Upload arsip proyek Android (.zip Gradle / Kotlin) atau ambil dari GitHub
-                        untuk dikompilasi langsung menjadi aplikasi .apk.
-                      </p>
-                    </div>
-                  </div>
-                  <span
-                    className={`inline-flex shrink-0 items-center gap-1 text-xs font-semibold whitespace-nowrap ${
-                      activeView === "console" ? "text-[#b91c1c]" : "text-[#5a606e]"
-                    }`}
-                  >
-                    {activeView === "console" ? (
-                      <>
-                        <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                        <span>Aktif</span>
-                      </>
-                    ) : (
-                      <>
-                        <span>Buka</span>
-                        <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                      </>
-                    )}
+                <div className="min-w-0">
+                  <span className="font-mono-tabular block text-[11px] font-semibold uppercase tracking-wide text-[#b91c1c]">
+                    Mode Pipeline Build Studio
                   </span>
-                </button>
+                  <p className="mt-0.5 text-sm font-bold text-[#111216]">
+                    {BUILDER_MODE_SUMMARIES[activeView].title}
+                  </p>
+                  <p className="mt-0.5 text-xs text-[#5a606e]">
+                    {BUILDER_MODE_SUMMARIES[activeView].subtitle}
+                  </p>
+                </div>
 
-                <button
-                  type="button"
-                  aria-pressed={activeView === "web2apk"}
-                  onClick={() => setActiveView("web2apk")}
-                  className={`bento-card-interactive flex items-start justify-between gap-4 p-5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b91c1c] ${
-                    activeView === "web2apk"
-                      ? "border-[#b91c1c] bg-white shadow-sm"
-                      : "bg-[#fafbfc] hover:bg-white"
-                  }`}
-                >
-                  <div className="flex items-start gap-3.5 min-w-0">
-                    <div
-                      className={`mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition-colors ${
-                        activeView === "web2apk"
-                          ? "border-[#b91c1c] bg-[#b91c1c] text-white"
-                          : "border-[#e2e4ea] bg-white text-[#111216]"
-                      }`}
-                    >
-                      <Globe className="h-5 w-5" aria-hidden="true" />
-                    </div>
-                    <div className="min-w-0">
-                      <span className="font-mono-tabular block text-[11px] font-semibold text-[#5a606e]">
-                        02 · Konverter Instan WebView
-                      </span>
-                      <h2 className="font-display mt-0.5 text-base font-bold text-[#111216]">
-                        Web ke .APK
-                      </h2>
-                      <p className="mt-1 text-xs leading-relaxed text-[#5a606e]">
-                        Ubah URL website live, repo GitHub, kode HTML, atau bundel Vite/React ZIP
-                        menjadi aplikasi Android .apk lengkap dengan ikon.
-                      </p>
-                    </div>
-                  </div>
-                  <span
-                    className={`inline-flex shrink-0 items-center gap-1 text-xs font-semibold whitespace-nowrap ${
-                      activeView === "web2apk" ? "text-[#b91c1c]" : "text-[#5a606e]"
-                    }`}
-                  >
-                    {activeView === "web2apk" ? (
-                      <>
-                        <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                        <span>Aktif</span>
-                      </>
-                    ) : (
-                      <>
-                        <span>Buka</span>
-                        <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                      </>
-                    )}
-                  </span>
-                </button>
-              </section>
-            )}
-
-            {(activeView === "exe" || activeView === "web2exe") && (
-              <section
-                aria-label="Pilih mode build EXE"
-                className="grid grid-cols-1 gap-3.5 sm:grid-cols-2"
-              >
-                <button
-                  type="button"
-                  aria-pressed={activeView === "exe"}
-                  onClick={() => setActiveView("exe")}
-                  className={`bento-card-interactive flex items-start justify-between gap-4 p-5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b91c1c] ${
-                    activeView === "exe"
-                      ? "border-[#b91c1c] bg-white shadow-sm"
-                      : "bg-[#fafbfc] hover:bg-white"
-                  }`}
-                >
-                  <div className="flex items-start gap-3.5 min-w-0">
-                    <div
-                      className={`mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition-colors ${
-                        activeView === "exe"
-                          ? "border-[#b91c1c] bg-[#b91c1c] text-white"
-                          : "border-[#e2e4ea] bg-white text-[#111216]"
-                      }`}
-                    >
-                      <Monitor className="h-5 w-5" aria-hidden="true" />
-                    </div>
-                    <div className="min-w-0">
-                      <span className="font-mono-tabular block text-[11px] font-semibold text-[#5a606e]">
-                        01 · Mode Proyek Windows Electron
-                      </span>
-                      <h2 className="font-display mt-0.5 text-base font-bold text-[#111216]">
-                        Build File .EXE Langsung
-                      </h2>
-                      <p className="mt-1 text-xs leading-relaxed text-[#5a606e]">
-                        Upload arsip proyek Electron (.zip) atau ambil dari GitHub untuk dikemas
-                        menjadi aplikasi Windows Portable .exe mandiri.
-                      </p>
-                    </div>
-                  </div>
-                  <span
-                    className={`inline-flex shrink-0 items-center gap-1 text-xs font-semibold whitespace-nowrap ${
-                      activeView === "exe" ? "text-[#b91c1c]" : "text-[#5a606e]"
-                    }`}
-                  >
-                    {activeView === "exe" ? (
-                      <>
-                        <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                        <span>Aktif</span>
-                      </>
-                    ) : (
-                      <>
-                        <span>Buka</span>
-                        <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                      </>
-                    )}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  aria-pressed={activeView === "web2exe"}
-                  onClick={() => setActiveView("web2exe")}
-                  className={`bento-card-interactive flex items-start justify-between gap-4 p-5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b91c1c] ${
-                    activeView === "web2exe"
-                      ? "border-[#b91c1c] bg-white shadow-sm"
-                      : "bg-[#fafbfc] hover:bg-white"
-                  }`}
-                >
-                  <div className="flex items-start gap-3.5 min-w-0">
-                    <div
-                      className={`mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition-colors ${
-                        activeView === "web2exe"
-                          ? "border-[#b91c1c] bg-[#b91c1c] text-white"
-                          : "border-[#e2e4ea] bg-white text-[#111216]"
-                      }`}
-                    >
-                      <Globe className="h-5 w-5" aria-hidden="true" />
-                    </div>
-                    <div className="min-w-0">
-                      <span className="font-mono-tabular block text-[11px] font-semibold text-[#5a606e]">
-                        02 · Konverter Instan Desktop
-                      </span>
-                      <h2 className="font-display mt-0.5 text-base font-bold text-[#111216]">
-                        Web ke .EXE
-                      </h2>
-                      <p className="mt-1 text-xs leading-relaxed text-[#5a606e]">
-                        Ubah URL website live, repo GitHub, kode HTML, atau bundel Vite/React ZIP
-                        menjadi aplikasi Windows Portable .exe siap klik.
-                      </p>
-                    </div>
-                  </div>
-                  <span
-                    className={`inline-flex shrink-0 items-center gap-1 text-xs font-semibold whitespace-nowrap ${
-                      activeView === "web2exe" ? "text-[#b91c1c]" : "text-[#5a606e]"
-                    }`}
-                  >
-                    {activeView === "web2exe" ? (
-                      <>
-                        <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                        <span>Aktif</span>
-                      </>
-                    ) : (
-                      <>
-                        <span>Buka</span>
-                        <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                      </>
-                    )}
-                  </span>
-                </button>
+                <div className="w-full shrink-0 sm:w-[370px]">
+                  <ModernSelect<BuilderMode>
+                    id="builder-mode-selector"
+                    ariaLabel="Pilih mode kompilasi APK atau EXE"
+                    value={activeView}
+                    options={BUILDER_MODE_OPTIONS}
+                    onChange={(nextMode) => setActiveView(nextMode)}
+                    align="right"
+                    icon={<Layers className="h-4 w-4 text-[#b91c1c]" aria-hidden="true" />}
+                  />
+                </div>
               </section>
             )}
 
@@ -1467,14 +1328,7 @@ export default function App() {
                   onClick={() => setActiveView("console")}
                   className="hover:text-[#111216]"
                 >
-                  APK
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveView("exe")}
-                  className="hover:text-[#111216]"
-                >
-                  EXE
+                  Build Studio
                 </button>
                 <button
                   type="button"

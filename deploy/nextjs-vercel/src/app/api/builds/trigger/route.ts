@@ -47,10 +47,14 @@ export async function POST(req: NextRequest) {
 
     const supabase = getServiceSupabaseClient();
 
+    const rawSourceType = typeof body?.source_type === "string" ? body.source_type.trim().toLowerCase() : "gradle_zip";
+    const isExeSource = rawSourceType.startsWith("exe_");
+
     // 1. Insert baris baru ke tabel `builds`
     const { data: buildRow, error: insertError } = await supabase
       .from("builds")
       .insert({
+        source_type: rawSourceType || "gradle_zip",
         project_name: projectName,
         version_name: versionName,
         build_type: buildType,
@@ -71,7 +75,13 @@ export async function POST(req: NextRequest) {
     const ghToken = process.env.GITHUB_TOKEN;
     const ghOwner = process.env.GITHUB_OWNER;
     const ghRepo = process.env.GITHUB_REPO;
-    const ghWorkflow = process.env.GITHUB_WORKFLOW_FILE || "build-apk.yml";
+    const ghApkWorkflow = process.env.GITHUB_WORKFLOW_FILE || "build-apk.yml";
+    const rawExeWorkflow = (process.env.GITHUB_EXE_WORKFLOW_FILE || "build-exe.yml").trim();
+    const ghExeWorkflow =
+      !rawExeWorkflow || rawExeWorkflow.toLowerCase() === "build-apk.yml"
+        ? "build-exe.yml"
+        : rawExeWorkflow;
+    const ghWorkflow = isExeSource ? ghExeWorkflow : ghApkWorkflow;
     const ghRef = process.env.GITHUB_REF || "main";
 
     if (!ghToken || !ghOwner || !ghRepo) {

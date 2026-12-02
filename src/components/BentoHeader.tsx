@@ -46,8 +46,7 @@ export const BentoHeader: React.FC<BentoHeaderProps> = ({
   }, [activeView, currentUser?.id]);
 
   const workspaceNavItems: Array<{ id: ActiveView; label: string }> = [
-    { id: "console", label: "APK" },
-    { id: "exe", label: "EXE" },
+    { id: "console", label: "Build Studio" },
     { id: "saas", label: "Paket & Kuota" },
     ...(currentUser?.isOwner
       ? [
@@ -122,9 +121,10 @@ export const BentoHeader: React.FC<BentoHeaderProps> = ({
             {workspaceNavItems.map((item) => {
               const active =
                 item.id === "console"
-                  ? activeView === "console" || activeView === "web2apk"
-                  : item.id === "exe"
-                  ? activeView === "exe" || activeView === "web2exe"
+                  ? activeView === "console" ||
+                    activeView === "web2apk" ||
+                    activeView === "exe" ||
+                    activeView === "web2exe"
                   : activeView === item.id;
               return (
                 <button

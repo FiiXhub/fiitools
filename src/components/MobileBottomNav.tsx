@@ -1,9 +1,9 @@
 import React from "react";
 import {
   CreditCard,
-  Monitor,
+  Layers,
   ShieldCheck,
-  Smartphone,
+  User,
   Wrench,
 } from "lucide-react";
 import type { ActiveView } from "./BentoHeader";
@@ -25,18 +25,17 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
     label: string;
     icon: React.FC<{ className?: string }>;
   }> = [
-    { id: "console", label: "APK", icon: Smartphone },
-    { id: "exe", label: "EXE", icon: Monitor },
+    { id: "console", label: "Studio", icon: Layers },
     { id: "saas", label: "Paket", icon: CreditCard },
     ...(currentUser.isOwner
       ? [
           { id: "setup" as ActiveView, label: "Setup", icon: Wrench },
           { id: "admin" as ActiveView, label: "Owner", icon: ShieldCheck },
         ]
-      : []),
+      : [{ id: "account" as ActiveView, label: "Akun", icon: User }]),
   ];
 
-  const gridColsClass = currentUser.isOwner ? "grid-cols-5" : "grid-cols-3";
+  const gridColsClass = currentUser.isOwner ? "grid-cols-4" : "grid-cols-3";
 
   return (
     <nav
@@ -48,9 +47,10 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
           const Icon = item.icon;
           const active =
             item.id === "console"
-              ? activeView === "console" || activeView === "web2apk"
-              : item.id === "exe"
-              ? activeView === "exe" || activeView === "web2exe"
+              ? activeView === "console" ||
+                activeView === "web2apk" ||
+                activeView === "exe" ||
+                activeView === "web2exe"
               : activeView === item.id;
           return (
             <button
