@@ -774,7 +774,7 @@ export const WebToExeView: React.FC<WebToExeViewProps> = ({
       );
 
       setProgressPct(94);
-      setStageText("Memicu Windows Cloud Runner untuk kompilasi Portable .EXE...");
+      setStageText("Memicu Server Fii Windows untuk kompilasi Portable .EXE...");
 
       const triggerRes = await fetch("/api/builds/trigger", {
         method: "POST",
@@ -2036,7 +2036,7 @@ export const WebToExeView: React.FC<WebToExeViewProps> = ({
               onChange={(e) => setCreateRelease(e.target.checked)}
               className="h-4 w-4 rounded border-[#cfd4de] accent-[#b91c1c]"
             />
-            <span>Terbitkan file .exe ke GitHub Releases setelah kompilasi sukses</span>
+            <span>Simpan salinan arsip rilis permanen setelah kompilasi sukses</span>
           </label>
 
           {submitting && (
@@ -2074,7 +2074,7 @@ export const WebToExeView: React.FC<WebToExeViewProps> = ({
             ) : (
               <Upload className="h-4 w-4" aria-hidden="true" />
             )}
-            <span>{submitting ? "Merakit & Mengirim ke Runner..." : "Buat Proyek & Build Portable .EXE"}</span>
+            <span>{submitting ? "Merakit & Mengirim ke Server Fii..." : "Buat Proyek & Build Portable .EXE"}</span>
           </button>
         </form>
       </section>

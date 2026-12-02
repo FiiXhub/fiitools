@@ -543,7 +543,7 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
         () => buildHeaders
       );
 
-      setUploadStage("Memicu GitHub Actions runner JDK 21...");
+      setUploadStage("Memicu Server Fii JDK 21...");
 
       const triggerRes = await fetch("/api/builds/trigger", {
         method: "POST",
@@ -1102,7 +1102,7 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
             onChange={(e) => setCreateRelease(e.target.checked)}
             className="h-4 w-4 rounded border-[#cfd4de] accent-[#b91c1c]"
           />
-          <span>Terbitkan file .apk ke GitHub Releases setelah build sukses</span>
+          <span>Simpan salinan arsip rilis permanen setelah build sukses</span>
         </label>
 
         {submitting && (
@@ -1142,7 +1142,7 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
           )}
           <span>
             {submitting
-              ? "Mengunggah & Memicu Runner..."
+              ? "Mengunggah & Memicu Server Fii..."
               : analyzing
               ? "Memvalidasi Proyek..."
               : analysis && !analysis.canBuild

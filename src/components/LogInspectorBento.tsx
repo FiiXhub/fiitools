@@ -43,13 +43,13 @@ function formatArtifactName(build: BuildRecord): string {
     }
   }
   const slug =
-    build.project_name
+    String(build.project_name || "app")
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-|-$/g, "") || "app";
   return exe
-    ? `${slug}-${build.version_name}-win-portable.exe`
-    : `${slug}-${build.version_name}-${build.build_type}.apk`;
+    ? `${slug}-${build.version_name || "1.0.0"}-win-portable.exe`
+    : `${slug}-${build.version_name || "1.0.0"}-${build.build_type || "debug"}.apk`;
 }
 
 function formatSourceKind(sourceType?: string): string {
@@ -69,9 +69,9 @@ function formatSourceKind(sourceType?: string): string {
 function formatStatusLabel(status: BuildRecord["status"], isExe: boolean): string {
   const ext = isExe ? "EXE" : "APK";
   if (status === "success") return `Sukses · ${ext} Siap Diunduh`;
-  if (status === "building") return "Sedang Dikompilasi di Runner Cloud";
+  if (status === "building") return "Sedang Dikompilasi di Server Fii";
   if (status === "failed") return "Kompilasi Gagal";
-  return "Dalam Antrean Build";
+  return "Dalam Antrean Server Fii";
 }
 
 function formatTimestampId(iso: string): string {
@@ -125,8 +125,13 @@ function classifyLogLine(line: string): "error" | "warn" | "ok" | "header" | "no
  */
 export function sanitizeBuildLogText(raw: string): string {
   return raw
-    .replace(/https?:\/\/[a-z0-9-]+\.supabase\.co[^\s"')]+/gi, "[FiiTools Cloud Storage]")
-    .replace(/https?:\/\/api\.github\.com[^\s"')]+/gi, "[FiiTools CI Runner]")
+    .replace(/https?:\/\/[a-z0-9-]+\.supabase\.co[^\s"')]+/gi, "[Cloud Fii Storage]")
+    .replace(/https?:\/\/api\.github\.com[^\s"')]+/gi, "[Server Fii]")
+    .replace(/https?:\/\/(?:www\.)?github\.com\/[^/\s]+\/[^/\s]+\/actions\/runs\/[^\s"')]+/gi, "[Server Fii Build Log]")
+    .replace(/GitHub Actions/gi, "Server Fii")
+    .replace(/GitHub Run/gi, "Proses Server Fii")
+    .replace(/Supabase Storage/gi, "Cloud Fii Storage")
+    .replace(/Supabase/gi, "Cloud Fii")
     .replace(/uploads\/[a-f0-9-]{8,}\//gi, "")
     .replace(/(?:Bearer|ghp_|gho_|ghs_|github_pat_|sk_[a-z0-9_]+)[a-zA-Z0-9._-]+/gi, "[REDACTED_TOKEN]");
 }
@@ -152,12 +157,12 @@ export const LogInspectorBento: React.FC<LogInspectorBentoProps> = ({
 
     const exe = isExeBuild(build);
     const artifactName = formatArtifactName(build);
-    const archiveName = sanitizeArchiveName(build.input_file_path);
-    const refCode = build.id.slice(0, 8).toUpperCase();
+    const archiveName = sanitizeArchiveName(build.input_file_path || "");
+    const refCode = String(build.id || "").slice(0, 8).toUpperCase();
 
     const headerLines = [
       `Referensi Build : #${refCode}`,
-      `Proyek          : ${build.project_name} (v${build.version_name})`,
+      `Proyek          : ${build.project_name || "Proyek"} (v${build.version_name || "1.0.0"})`,
       `Pipeline Mode   : ${formatSourceKind(build.source_type)}`,
       exe
         ? `Target Windows  : Electron Portable (win-x64 .exe)`
@@ -166,34 +171,34 @@ export const LogInspectorBento: React.FC<LogInspectorBentoProps> = ({
       `Status          : ${formatStatusLabel(build.status, exe)}`,
       `${exe ? "Berkas EXE" : "Berkas APK"}      : ${
         build.status === "success" && build.output_apk_url
-          ? `${artifactName} (Tersimpan terenkripsi, siap diunduh)`
+          ? `${artifactName} (Tersimpan terenkripsi di Cloud Fii, siap diunduh)`
           : build.status === "failed"
           ? "Tidak dihasilkan karena proses build gagal"
-          : "Sedang diproses oleh runner cloud"
+          : "Sedang diproses oleh Server Fii"
       }`,
       `Pembaruan Akhir : ${formatTimestampId(build.updated_at)}`,
     ];
 
     if (build.error_log && build.error_log.trim()) {
       const cleanedError = sanitizeBuildLogText(build.error_log.trim());
-      return `${headerLines.join("\n")}\n\nCatatan Runner & Diagnostik:\n${cleanedError}`;
+      return `${headerLines.join("\n")}\n\nCatatan Server Fii & Diagnostik:\n${cleanedError}`;
     }
 
     const stageSummary = exe
       ? build.status === "success"
-        ? "Seluruh tahap validasi arsip, kompilasi Node 22, dan pengemasan Electron Portable (.exe) selesai tanpa error."
+        ? "Seluruh tahap validasi arsip, kompilasi Node 22, dan pengemasan Electron Portable (.exe) selesai di Server Fii tanpa error."
         : build.status === "building"
-        ? "Runner Windows sedang mengemas Electron Portable x64 (.exe)..."
+        ? "Server Fii Windows sedang mengemas Electron Portable x64 (.exe)..."
         : build.status === "failed"
-        ? "Pengemasan Electron terhenti di runner Windows. Periksa package.json, script build, atau file entry Electron."
-        : "Menunggu giliran antrean eksekusi pada runner Windows FiiTools Cloud."
+        ? "Pengemasan Electron terhenti di Server Fii Windows. Periksa package.json, script build, atau file entry Electron."
+        : "Menunggu giliran antrean eksekusi pada Server Fii Windows."
       : build.status === "success"
-      ? "Seluruh tahap validasi arsip, kompilasi JDK 21, dan penandatanganan APK selesai tanpa error."
+      ? "Seluruh tahap validasi arsip, kompilasi JDK 21, dan penandatanganan APK selesai di Server Fii tanpa error."
       : build.status === "building"
-      ? "Runner JDK 21 sedang mengeksekusi kompilasi Gradle dan mengemas berkas .apk..."
+      ? "Server Fii JDK 21 sedang mengeksekusi kompilasi Gradle dan mengemas berkas .apk..."
       : build.status === "failed"
-      ? "Kompilasi terhenti di runner cloud. Periksa struktur build.gradle / dependensi proyek Anda."
-      : "Menunggu giliran antrean eksekusi pada runner FiiTools Cloud.";
+      ? "Kompilasi terhenti di Server Fii. Periksa struktur build.gradle / dependensi proyek Anda."
+      : "Menunggu giliran antrean eksekusi pada Server Fii.";
 
     return `${headerLines.join("\n")}\n\nRingkasan Eksekusi:\n${stageSummary}`;
   }, [build]);
@@ -237,7 +242,7 @@ export const LogInspectorBento: React.FC<LogInspectorBentoProps> = ({
     return [
       { label: "Validasi Arsip", state: "done" as const },
       {
-        label: "Antrean Cloud",
+        label: "Antrean Server Fii",
         state: s === "queued" ? ("active" as const) : ("done" as const),
       },
       {
@@ -261,7 +266,7 @@ export const LogInspectorBento: React.FC<LogInspectorBentoProps> = ({
   return (
     <section
       aria-labelledby="inspector-bento-heading"
-      className="bento-card p-6 lg:col-span-12"
+      className="bento-card min-w-0 p-4 sm:p-6 lg:col-span-12"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>

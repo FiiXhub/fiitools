@@ -3,10 +3,6 @@ import {
   ArrowRight,
   CheckCircle2,
   CreditCard,
-  ExternalLink,
-  Instagram,
-  Mail,
-  MessageCircle,
   ShieldCheck,
 } from "lucide-react";
 import type {
@@ -18,6 +14,7 @@ import type {
 } from "../types/saas";
 
 import { ModernSelect } from "./ModernSelect";
+import { OwnerSocialIcons } from "./OwnerSocialIcons";
 
 interface SaasBillingViewProps {
   currentUser: SaasUser | null;
@@ -52,8 +49,8 @@ const OWNER_ARCHITECTURE_STEPS = [
   },
   {
     step: "04",
-    title: "CI/CD Node 22 + Gradle JDK 21 Runner",
-    desc: "Runner cloud mengekstrak arsip, mengompilasi proyek Vite/React secara otomatis bila diperlukan, membangun Android APK, serta menandatangani APK release.",
+    title: "Server Fii Node 22 + Gradle JDK 21",
+    desc: "Server Fii mengekstrak arsip, mengompilasi proyek Vite/React secara otomatis bila diperlukan, membangun Android APK / Windows .EXE, serta menandatangani rilis.",
   },
   {
     step: "05",
@@ -278,61 +275,11 @@ export const SaasBillingView: React.FC<SaasBillingViewProps> = ({
           atau dukungan teknis.
         </p>
 
-        <div className="mt-4 divide-y divide-[#e2e4ea] border-t border-b border-[#e2e4ea] text-xs">
-          <a
-            href={ownerContact?.whatsappUrl || "https://wa.me/62895386427676"}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center justify-between py-2.5 hover:text-[#b91c1c]"
-          >
-            <span className="flex items-center gap-2 font-medium text-[#111216]">
-              <MessageCircle className="h-3.5 w-3.5 text-[#16a34a]" aria-hidden="true" />
-              WhatsApp Official
-            </span>
-            <span className="font-mono-tabular flex items-center gap-1 font-semibold">
-              {ownerContact?.whatsapp || "0895386427676"}
-              <ExternalLink className="h-3 w-3" aria-hidden="true" />
-            </span>
-          </a>
-          <a
-            href={`mailto:${ownerContact?.email || "fiihostdev@gmail.com"}`}
-            className="flex items-center justify-between py-2.5 hover:text-[#b91c1c]"
-          >
-            <span className="flex items-center gap-2 font-medium text-[#111216]">
-              <Mail className="h-3.5 w-3.5 text-[#b91c1c]" aria-hidden="true" />
-              Gmail Admin
-            </span>
-            <span className="font-mono-tabular font-semibold">
-              {ownerContact?.email || "fiihostdev@gmail.com"}
-            </span>
-          </a>
-          <a
-            href={ownerContact?.tiktokUrl || "https://www.tiktok.com/@fiicruzh"}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center justify-between py-2.5 hover:text-[#b91c1c]"
-          >
-            <span className="font-medium text-[#111216]">TikTok</span>
-            <span className="font-mono-tabular flex items-center gap-1 font-semibold">
-              @{ownerContact?.tiktok || "fiicruzh"}
-              <ExternalLink className="h-3 w-3" aria-hidden="true" />
-            </span>
-          </a>
-          <a
-            href={ownerContact?.instagramUrl || "https://www.instagram.com/fiicruzh"}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center justify-between py-2.5 hover:text-[#b91c1c]"
-          >
-            <span className="flex items-center gap-2 font-medium text-[#111216]">
-              <Instagram className="h-3.5 w-3.5 text-[#5a606e]" aria-hidden="true" />
-              Instagram
-            </span>
-            <span className="font-mono-tabular flex items-center gap-1 font-semibold">
-              @{ownerContact?.instagram || "fiicruzh"}
-              <ExternalLink className="h-3 w-3" aria-hidden="true" />
-            </span>
-          </a>
+        <div className="mt-5 border-t border-[#e2e4ea] pt-4">
+          <p className="mb-3 text-xs font-medium text-[#5a606e]">
+            Pilih ikon kanal resmi di bawah untuk langsung terhubung:
+          </p>
+          <OwnerSocialIcons contact={ownerContact} size="md" />
         </div>
       </section>
 
@@ -465,11 +412,8 @@ export const SaasBillingView: React.FC<SaasBillingViewProps> = ({
               <p className="font-semibold">Panduan Konfirmasi Pembayaran Pending</p>
               <p className="mt-1 leading-relaxed text-amber-900">
                 Klik <strong>Konfirmasi WA</strong> pada baris tagihan di bawah untuk mengirim kode
-                referensi invoice ke WhatsApp resmi Owner (
-                <span className="font-mono-tabular font-semibold">
-                  {ownerContact?.whatsapp || "0895386427676"}
-                </span>
-                ). Paket dan kuota akan langsung aktif otomatis setelah verifikasi lunas.
+                referensi invoice langsung ke WhatsApp resmi Owner. Paket dan kuota akan langsung
+                aktif otomatis setelah verifikasi lunas.
               </p>
             </div>
           )}

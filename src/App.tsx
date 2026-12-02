@@ -20,6 +20,7 @@ import { SaasBillingView } from "./components/SaasBillingView";
 import { AdminSaasView } from "./components/AdminSaasView";
 import { AccountSettingsView } from "./components/AccountSettingsView";
 import { LegalView } from "./components/LegalView";
+import { OwnerSocialIcons } from "./components/OwnerSocialIcons";
 import {
   isExeBuild,
   isWebToApkBuild,
@@ -178,15 +179,15 @@ const STUDIO_OVERVIEW_META: Record<
     emptyDescription:
       "Pilih Mode Pipeline Build Studio di atas, tentukan sumber proyek Anda, lalu mulai kompilasi pertama Anda.",
     logTitle: "Inspeksi Log & Jejak Build",
-    logSubtitle: "Menampilkan jejak kompilasi, ID runner GitHub Actions, dan diagnostik error tersanitasi",
+    logSubtitle: "Menampilkan jejak kompilasi, ID antrean Server Fii, dan diagnostik error tersanitasi",
     logEmptyMessage:
       "Pilih salah satu baris build di atas untuk memeriksa rincian proses dan log kompilasi.",
   },
   console: {
     headline: "Build File .APK Langsung dari Arsip Proyek Android Anda.",
     description:
-      "Unggah arsip proyek Gradle atau hubungkan repository GitHub, kompilasi otomatis via runner JDK 21, dan unduh file .apk hasil build secara real-time.",
-    runnerLabel: "Cloud Runner JDK 21",
+      "Unggah arsip proyek Gradle atau hubungkan repository GitHub, kompilasi otomatis via Server Fii JDK 21, dan unduh file .apk hasil build secara real-time.",
+    runnerLabel: "Server Fii JDK 21",
     metricLabel: "Build Langsung .APK",
     historyTitle: "Riwayat Build & Unduhan APK (Build Langsung)",
     historySubtitle: "Menampilkan khusus kompilasi proyek Android Gradle (.ZIP / GitHub)",
@@ -194,7 +195,7 @@ const STUDIO_OVERVIEW_META: Record<
     emptyDescription:
       "Pilih sumber proyek (.ZIP atau GitHub) di atas lalu unggah proyek Android Gradle Anda untuk memulai.",
     logTitle: "Inspeksi Log & Jejak Build (Build Langsung .APK)",
-    logSubtitle: "Menampilkan ringkasan tugas Gradle, ID runner GitHub Actions & pesan error proyek Android",
+    logSubtitle: "Menampilkan ringkasan tugas Gradle, ID antrean Server Fii & pesan error proyek Android",
     logEmptyMessage:
       "Pilih baris build Android langsung di atas untuk memeriksa log kompilasi Gradle dan status APK.",
   },
@@ -202,7 +203,7 @@ const STUDIO_OVERVIEW_META: Record<
     headline: "Konversi Website menjadi Aplikasi Android .APK Native.",
     description:
       "Ubah URL Website Live, repository GitHub Web, kode HTML, atau bundel Vite/React .ZIP menjadi APK Android WebView lengkap dengan DownloadManager dan izin native.",
-    runnerLabel: "Cloud Runner JDK 21",
+    runnerLabel: "Server Fii JDK 21",
     metricLabel: "Build Web ke .APK",
     historyTitle: "Riwayat Build & Unduhan APK (Web ke .APK)",
     historySubtitle: "Menampilkan khusus hasil konversi URL Website, GitHub Web, HTML & FILE.ZIP Web",
@@ -210,7 +211,7 @@ const STUDIO_OVERVIEW_META: Record<
     emptyDescription:
       "Pilih sumber proyek di atas lalu isi URL Website, Repo GitHub, HTML, atau FILE.ZIP untuk membuat APK pertama Anda.",
     logTitle: "Inspeksi Log & Jejak Build (Web ke .APK)",
-    logSubtitle: "Log perakitan aset WebView, build Node 22 / Vite, dan status kompilasi Gradle",
+    logSubtitle: "Log perakitan aset WebView, build Node 22 / Vite, dan status kompilasi Gradle Server Fii",
     logEmptyMessage:
       "Pilih baris build Web ke .APK di atas untuk memeriksa detail proyek WebView, run ID, dan log kompilasi APK.",
   },
@@ -218,7 +219,7 @@ const STUDIO_OVERVIEW_META: Record<
     headline: "Build File .EXE Portable dari Proyek Electron Windows Anda.",
     description:
       "Unggah arsip proyek Electron (.zip) atau hubungkan repository GitHub untuk dikemas menjadi satu file Windows Portable .exe x64 mandiri tanpa installer.",
-    runnerLabel: "Windows Runner x64",
+    runnerLabel: "Server Fii Windows x64",
     metricLabel: "Build Langsung .EXE",
     historyTitle: "Riwayat Build & Unduhan Windows (Build Langsung .EXE)",
     historySubtitle: "Menampilkan khusus kompilasi proyek Electron desktop (.ZIP / GitHub)",
@@ -226,7 +227,7 @@ const STUDIO_OVERVIEW_META: Record<
     emptyDescription:
       "Pilih sumber proyek (.ZIP atau GitHub) di atas lalu unggah proyek Electron Anda untuk memulai.",
     logTitle: "Inspeksi Log & Jejak Build (Build Langsung .EXE)",
-    logSubtitle: "Menampilkan ringkasan Electron Builder, ID runner Windows & pesan error proyek",
+    logSubtitle: "Menampilkan ringkasan Electron Builder, ID antrean Server Fii Windows & pesan error proyek",
     logEmptyMessage:
       "Pilih baris build Electron langsung di atas untuk memeriksa log packaging Portable .exe.",
   },
@@ -234,7 +235,7 @@ const STUDIO_OVERVIEW_META: Record<
     headline: "Konversi Website menjadi Aplikasi Windows Portable .EXE.",
     description:
       "Bungkus URL Website Live, repository GitHub, kode HTML, atau bundel FILE.ZIP menjadi file tunggal Windows Portable .exe x64 mandiri tanpa proses instalasi.",
-    runnerLabel: "Windows Runner x64",
+    runnerLabel: "Server Fii Windows x64",
     metricLabel: "Build Web ke .EXE",
     historyTitle: "Riwayat Build & Unduhan Windows (Web ke .EXE)",
     historySubtitle: "Menampilkan khusus hasil konversi URL Website, GitHub Web, HTML & FILE.ZIP Web menjadi Portable .exe",
@@ -242,7 +243,7 @@ const STUDIO_OVERVIEW_META: Record<
     emptyDescription:
       "Pilih sumber proyek di atas untuk membuat aplikasi Windows Portable .exe pertama Anda.",
     logTitle: "Inspeksi Log & Jejak Build (Web ke .EXE)",
-    logSubtitle: "Log perakitan Electron Portable, kompilasi Node 22 / Vite, dan packaging Windows x64",
+    logSubtitle: "Log perakitan Electron Portable, kompilasi Node 22 / Vite, dan packaging Windows Server Fii",
     logEmptyMessage:
       "Pilih baris build Web ke .EXE di atas untuk memeriksa detail proyek Electron, run ID, dan log packaging .exe.",
   },
@@ -359,15 +360,25 @@ export default function App() {
   const prevStatusMapRef = useRef<Map<string, BuildStatus>>(new Map());
   const hasSeededStatusMapRef = useRef(false);
   const sessionTokenRef = useRef<string | null>(null);
+  const currentUserRef = useRef<SaasUser | null>(null);
+  const lastUserRefreshAtRef = useRef<number>(0);
+
+  const currentUserId = currentUser?.id || null;
+  const currentUserIsOwner = Boolean(currentUser?.isOwner);
 
   useEffect(() => {
     sessionTokenRef.current = saasSessionToken;
   }, [saasSessionToken]);
 
+  useEffect(() => {
+    currentUserRef.current = currentUser;
+  }, [currentUser]);
+
   const saasAuthHeaders = useCallback((): Record<string, string> => {
-    if (!saasSessionToken) return {};
-    return { Authorization: `Bearer ${saasSessionToken}` };
-  }, [saasSessionToken]);
+    const tok = sessionTokenRef.current;
+    if (!tok) return {};
+    return { Authorization: `Bearer ${tok}` };
+  }, []);
 
   const openAuthModal = useCallback((mode: "login" | "register" = "login") => {
     setAuthModalMode(mode);
@@ -384,7 +395,7 @@ export default function App() {
       }
       if (
         !notificationsEnabled ||
-        typeof Notification === "undefined" ||
+        typeof Notification !== "function" ||
         Notification.permission !== "granted"
       ) {
         return;
@@ -401,21 +412,26 @@ export default function App() {
         ? `${build.project_name} (v${build.version_name} · ${variantLabel}) berhasil dikompilasi dan siap diunduh.`
         : `${build.project_name} (v${build.version_name} · ${variantLabel}) gagal dikompilasi. Klik untuk periksa log.`;
 
-      const notification = new Notification(title, {
-        body,
-        icon: "/assets/aistudio/20261024_132559_326aee7b.png",
-        tag: `fiitools-build-${build.id}-${build.status}`,
-      });
-      notification.onclick = () => {
-        window.focus();
-        setSelectedId(build.id);
-        if (isExe) {
-          setActiveView(isWebToExeBuild(build) ? "web2exe" : "exe");
-        } else {
-          setActiveView(isWebToApkBuild(build) ? "web2apk" : "console");
-        }
-        notification.close();
-      };
+      // Android Chrome & WebViews forbid `new Notification()` (throws Illegal constructor)
+      try {
+        const notification = new Notification(title, {
+          body,
+          icon: "/assets/aistudio/20261024_132559_326aee7b.png",
+          tag: `fiitools-build-${build.id}-${build.status}`,
+        });
+        notification.onclick = () => {
+          window.focus();
+          setSelectedId(build.id);
+          if (isExe) {
+            setActiveView(isWebToExeBuild(build) ? "web2exe" : "exe");
+          } else {
+            setActiveView(isWebToApkBuild(build) ? "web2apk" : "console");
+          }
+          notification.close();
+        };
+      } catch {
+        // Silently ignore on mobile browsers / WebViews where Notification constructor is disallowed
+      }
     },
     [notificationsEnabled, setActiveView]
   );
@@ -443,39 +459,53 @@ export default function App() {
   }, [builds, loadingBuilds, notifyStatusTransition]);
 
   const handleToggleNotifications = async () => {
-    if (typeof Notification === "undefined") {
+    if (typeof Notification !== "function") {
       setNotificationPermission("unsupported");
       return;
     }
 
-    if (Notification.permission === "default") {
-      const result = await Notification.requestPermission();
-      setNotificationPermission(result);
-      const granted = result === "granted";
-      setNotificationsEnabled(granted);
-      try {
-        window.localStorage.setItem(NOTIFICATION_PREF_KEY, String(granted));
-      } catch {
-        // Ignore storage errors
-      }
-      return;
-    }
-
-    setNotificationPermission(Notification.permission);
-    if (Notification.permission === "granted") {
-      setNotificationsEnabled((prev) => {
-        const next = !prev;
+    try {
+      if (Notification.permission === "default") {
+        const result = await Notification.requestPermission();
+        setNotificationPermission(result);
+        const granted = result === "granted";
+        setNotificationsEnabled(granted);
         try {
-          window.localStorage.setItem(NOTIFICATION_PREF_KEY, String(next));
+          window.localStorage.setItem(NOTIFICATION_PREF_KEY, String(granted));
         } catch {
           // Ignore storage errors
         }
-        return next;
-      });
+        return;
+      }
+
+      setNotificationPermission(Notification.permission);
+      if (Notification.permission === "granted") {
+        setNotificationsEnabled((prev) => {
+          const next = !prev;
+          try {
+            window.localStorage.setItem(NOTIFICATION_PREF_KEY, String(next));
+          } catch {
+            // Ignore storage errors
+          }
+          return next;
+        });
+      }
+    } catch {
+      setNotificationPermission("unsupported");
     }
   };
 
   const refreshCurrentUser = useCallback(async (tokenOverride?: string | null) => {
+    const now = Date.now();
+    if (
+      tokenOverride === undefined &&
+      currentUserRef.current &&
+      now - lastUserRefreshAtRef.current < 2000
+    ) {
+      return;
+    }
+    lastUserRefreshAtRef.current = now;
+
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 7000);
     try {
@@ -486,52 +516,94 @@ export default function App() {
         : {};
       const res = await fetch("/api/auth/me", { headers, signal: controller.signal });
       clearTimeout(timeoutId);
-      if (!res.ok) {
+      if (res.status === 401 || res.status === 403) {
         setCurrentUser(null);
+        return;
+      }
+      if (!res.ok) {
+        if (!currentUserRef.current) setCurrentUser(null);
         return;
       }
       const data = (await res.json()) as {
         authenticated?: boolean;
         user?: SaasUser | null;
       };
-      setCurrentUser(data.authenticated && data.user ? data.user : null);
+      if (data.authenticated && data.user) {
+        const nextUser = data.user;
+        setCurrentUser((prev) => {
+          if (
+            prev &&
+            prev.id === nextUser.id &&
+            prev.planId === nextUser.planId &&
+            prev.monthlyBuildUsed === nextUser.monthlyBuildUsed &&
+            prev.monthlyBuildLimit === nextUser.monthlyBuildLimit &&
+            prev.githubConnected === nextUser.githubConnected &&
+            prev.isOwner === nextUser.isOwner
+          ) {
+            return prev;
+          }
+          return nextUser;
+        });
+      } else {
+        setCurrentUser(null);
+      }
     } catch {
       clearTimeout(timeoutId);
-      setCurrentUser(null);
+      if (!currentUserRef.current) {
+        setCurrentUser(null);
+      }
     } finally {
       setAuthLoading(false);
     }
   }, []);
 
-  const loadBuilds = useCallback(async () => {
-    if (!currentUser) {
-      setBuilds([]);
-      setSelectedId(null);
-      setLoadingBuilds(false);
-      return;
-    }
-    setLoadingBuilds(true);
-    try {
-      setBuildsError(null);
-      const res = await fetch("/api/builds", { headers: saasAuthHeaders() });
-      const data = await res.json();
-      if (res.status === 401) {
-        setCurrentUser(null);
+  const loadBuilds = useCallback(
+    async (silent = false) => {
+      if (!currentUserId) {
         setBuilds([]);
+        setSelectedId(null);
+        setLoadingBuilds(false);
         return;
       }
-      if (!res.ok) throw new Error(data.error || "Gagal memuat riwayat build.");
-      const list = Array.isArray(data.builds) ? (data.builds as BuildRecord[]) : [];
-      setBuilds(list);
-      setSelectedId((prev) =>
-        prev && list.some((item) => item.id === prev) ? prev : list[0]?.id || null
-      );
-    } catch (err) {
-      setBuildsError(err instanceof Error ? err.message : "Gagal memuat data.");
-    } finally {
-      setLoadingBuilds(false);
-    }
-  }, [currentUser, saasAuthHeaders]);
+      if (!silent) {
+        setLoadingBuilds(true);
+      }
+      try {
+        setBuildsError(null);
+        const res = await fetch("/api/builds", { headers: saasAuthHeaders() });
+        const data = await res.json();
+        if (res.status === 401) {
+          setCurrentUser(null);
+          setBuilds([]);
+          return;
+        }
+        if (!res.ok) throw new Error(data.error || "Gagal memuat riwayat build.");
+        const list = Array.isArray(data.builds) ? (data.builds as BuildRecord[]) : [];
+        setBuilds(list);
+        setSelectedId((prev) =>
+          prev && list.some((item) => item.id === prev) ? prev : list[0]?.id || null
+        );
+      } catch (err) {
+        setBuildsError(err instanceof Error ? err.message : "Gagal memuat data.");
+      } finally {
+        if (!silent) {
+          setLoadingBuilds(false);
+        }
+      }
+    },
+    [currentUserId, saasAuthHeaders]
+  );
+
+  const loadBuildsRef = useRef(loadBuilds);
+  const refreshCurrentUserRef = useRef(refreshCurrentUser);
+
+  useEffect(() => {
+    loadBuildsRef.current = loadBuilds;
+  }, [loadBuilds]);
+
+  useEffect(() => {
+    refreshCurrentUserRef.current = refreshCurrentUser;
+  }, [refreshCurrentUser]);
 
   const refreshProviders = useCallback(() => {
     fetch("/api/auth/providers", { headers: saasAuthHeaders() })
@@ -598,13 +670,13 @@ export default function App() {
     ) {
       setActiveView("console");
     }
-  }, [activeView, currentUser]);
+  }, [activeView, currentUser, setActiveView]);
 
-  // Load tenant-isolated builds and scoped config strictly when authenticated user changes
+  // Load tenant-isolated builds and scoped config strictly when authenticated user ID changes
   useEffect(() => {
     refreshConfigStatus();
     refreshProviders();
-    if (!currentUser?.id) {
+    if (!currentUserId) {
       setBuilds([]);
       setSelectedId(null);
       prevStatusMapRef.current.clear();
@@ -613,14 +685,15 @@ export default function App() {
     }
     prevStatusMapRef.current.clear();
     hasSeededStatusMapRef.current = false;
-    loadBuilds();
-  }, [currentUser?.id, loadBuilds, refreshConfigStatus, refreshProviders]);
+    void loadBuildsRef.current(false);
+  }, [currentUserId, refreshConfigStatus, refreshProviders]);
 
   const handleAuthSuccess = useCallback(
     (token: string, user: SaasUser) => {
       prevStatusMapRef.current.clear();
       hasSeededStatusMapRef.current = false;
       sessionTokenRef.current = token;
+      currentUserRef.current = user;
       setBuilds([]);
       setSelectedId(null);
       setAuthError(null);
@@ -658,7 +731,7 @@ export default function App() {
             setCurrentUser(incomingUser);
             setAuthLoading(false);
           } else {
-            refreshCurrentUser(token ?? undefined);
+            void refreshCurrentUserRef.current(token ?? undefined);
           }
           setAuthModalOpen(false);
         }
@@ -698,11 +771,11 @@ export default function App() {
         // ignore
       }
     };
-  }, [handleAuthSuccess, refreshCurrentUser]);
+  }, [handleAuthSuccess]);
 
-  // Tenant-isolated Server-Sent Events (SSE) stream (active only while signed in)
+  // Tenant-isolated Server-Sent Events (SSE) stream (stable per userId, no reconnect loop)
   useEffect(() => {
-    if (!currentUser || typeof EventSource === "undefined") return;
+    if (!currentUserId || typeof EventSource === "undefined") return;
     const sseUrl = saasSessionToken
       ? `/api/events?token=${encodeURIComponent(saasSessionToken)}`
       : "/api/events";
@@ -711,7 +784,7 @@ export default function App() {
     const onBuildCreatedEvent = (ev: MessageEvent) => {
       try {
         const incoming = JSON.parse(ev.data) as BuildRecord;
-        if (!currentUser.isOwner && incoming.user_id && incoming.user_id !== currentUser.id) {
+        if (!currentUserIsOwner && incoming.user_id && incoming.user_id !== currentUserId) {
           return;
         }
         setBuilds((prev) => [incoming, ...prev.filter((b) => b.id !== incoming.id)]);
@@ -723,12 +796,21 @@ export default function App() {
     const onBuildUpdatedEvent = (ev: MessageEvent) => {
       try {
         const updated = JSON.parse(ev.data) as BuildRecord;
-        if (!currentUser.isOwner && updated.user_id && updated.user_id !== currentUser.id) {
+        if (!currentUserIsOwner && updated.user_id && updated.user_id !== currentUserId) {
           return;
         }
-        setBuilds((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
-        if (updated.status === "success") {
-          refreshCurrentUser();
+        let becameSuccess = false;
+        setBuilds((prev) =>
+          prev.map((b) => {
+            if (b.id !== updated.id) return b;
+            if (b.status !== "success" && updated.status === "success") {
+              becameSuccess = true;
+            }
+            return updated;
+          })
+        );
+        if (becameSuccess) {
+          void refreshCurrentUserRef.current();
         }
       } catch {
         // ignore malformed event
@@ -747,7 +829,7 @@ export default function App() {
     };
 
     const onAccountUpdatedEvent = () => {
-      refreshCurrentUser();
+      void refreshCurrentUserRef.current();
     };
 
     es.addEventListener("build:created", onBuildCreatedEvent);
@@ -759,27 +841,25 @@ export default function App() {
     return () => {
       es.close();
     };
-  }, [currentUser, saasSessionToken, refreshCurrentUser]);
+  }, [currentUserId, currentUserIsOwner, saasSessionToken]);
 
-  // Safety-net polling while builds are queued/building
+  // Silent safety-net polling while builds are queued/building (no skeleton flash)
+  const hasActiveBuilds = useMemo(
+    () => builds.some((b) => b.status === "queued" || b.status === "building"),
+    [builds]
+  );
+
   useEffect(() => {
-    if (!currentUser) return;
-    const hasActiveBuild = builds.some(
-      (b) => b.status === "queued" || b.status === "building"
-    );
-    if (!hasActiveBuild) {
+    if (!currentUserId || !hasActiveBuilds) {
       return;
     }
     const timer = window.setInterval(() => {
-      loadBuilds();
+      void loadBuildsRef.current(true);
     }, 15000);
     return () => window.clearInterval(timer);
-  }, [builds, currentUser, loadBuilds]);
+  }, [currentUserId, hasActiveBuilds]);
 
-  // Subscribe to tenant-scoped Supabase Realtime when authenticated
-  const currentUserId = currentUser?.id || null;
-  const currentUserIsOwner = Boolean(currentUser?.isOwner);
-
+  // Subscribe to tenant-scoped Cloud Fii Realtime when authenticated
   useEffect(() => {
     if (
       !currentUserId ||
@@ -818,9 +898,18 @@ export default function App() {
           if (!currentUserIsOwner && updated.user_id && updated.user_id !== currentUserId) {
             return;
           }
-          setBuilds((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
-          if (updated.status === "success") {
-            refreshCurrentUser();
+          let becameSuccess = false;
+          setBuilds((prev) =>
+            prev.map((b) => {
+              if (b.id !== updated.id) return b;
+              if (b.status !== "success" && updated.status === "success") {
+                becameSuccess = true;
+              }
+              return updated;
+            })
+          );
+          if (becameSuccess) {
+            void refreshCurrentUserRef.current();
           }
         } else if (payload.eventType === "DELETE") {
           const deletedId = (payload.old as { id: string }).id;
@@ -1117,7 +1206,7 @@ export default function App() {
                         Penyimpanan:{" "}
                         <strong className="font-semibold text-[#111216]">
                           {configStatus?.supabaseConfigured
-                            ? "Cloud Terenkripsi"
+                            ? "Cloud Fii Terenkripsi"
                             : "Pratinjau Terisolasi"}
                         </strong>{" "}
                         · Mesin Build:{" "}
@@ -1174,9 +1263,9 @@ export default function App() {
                 {/* FOTO 2 (STEP 1): Mode Pipeline Build Studio — Default Kosong */}
                 <section
                   aria-label="Langkah 1 Mode Pipeline Build Studio"
-                  className="bento-card flex flex-col justify-between gap-3.5 px-5 py-4 sm:flex-row sm:items-center"
+                  className="bento-card flex min-w-0 flex-col justify-between gap-3.5 px-5 py-4 sm:flex-row sm:items-center"
                 >
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <span className="font-mono-tabular block text-[11px] font-semibold uppercase tracking-wide text-[#b91c1c]">
                       1. Mode Pipeline Build Studio
                     </span>
@@ -1192,7 +1281,7 @@ export default function App() {
                     </p>
                   </div>
 
-                  <div className="w-full shrink-0 sm:w-[390px]">
+                  <div className="w-full min-w-0 shrink-0 sm:w-[390px]">
                     <ModernSelect<BuilderMode | "">
                       id="builder-mode-selector"
                       ariaLabel="Pilih Mode Pipeline Build Studio"
@@ -1216,9 +1305,9 @@ export default function App() {
                 {studioPipelineMode !== "" && (
                   <section
                     aria-label="Langkah 2 Pilih Sumber Proyek"
-                    className="bento-card flex flex-col justify-between gap-3.5 px-5 py-4 sm:flex-row sm:items-center bento-enter"
+                    className="bento-card flex min-w-0 flex-col justify-between gap-3.5 px-5 py-4 sm:flex-row sm:items-center bento-enter"
                   >
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <span className="font-mono-tabular block text-[11px] font-semibold uppercase tracking-wide text-[#b91c1c]">
                         2. Pilih Sumber Proyek
                       </span>
@@ -1234,7 +1323,7 @@ export default function App() {
                       </p>
                     </div>
 
-                    <div className="w-full shrink-0 sm:w-[390px]">
+                    <div className="w-full min-w-0 shrink-0 sm:w-[390px]">
                       <ModernSelect<StudioSourceMode | "">
                         id="project-source-selector"
                         ariaLabel="Pilih Sumber Proyek"
@@ -1326,7 +1415,7 @@ export default function App() {
                   notificationPermission={notificationPermission}
                   onToggleNotifications={handleToggleNotifications}
                   onSelect={setSelectedId}
-                  onRefresh={loadBuilds}
+                  onRefresh={() => void loadBuilds(false)}
                   onFocusUpload={() => {
                     if (!studioPipelineMode) {
                       document.getElementById("builder-mode-selector")?.focus();
@@ -1412,35 +1501,9 @@ export default function App() {
         )}
 
         <footer className="flex flex-wrap items-center justify-between gap-4 border-t border-[#e2e4ea] px-2 pt-4 pb-2 text-xs text-[#5a606e]">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <div className="flex flex-wrap items-center gap-3">
             <span className="font-semibold text-[#111216]">FiiTools SaaS · fiitools.web.id</span>
-            <a
-              href="https://wa.me/62895386427676"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hover:text-[#111216]"
-            >
-              WA: 0895386427676
-            </a>
-            <a href="mailto:fiihostdev@gmail.com" className="hover:text-[#111216]">
-              fiihostdev@gmail.com
-            </a>
-            <a
-              href="https://www.tiktok.com/@fiicruzh"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hover:text-[#111216]"
-            >
-              TikTok: @fiicruzh
-            </a>
-            <a
-              href="https://www.instagram.com/fiicruzh"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hover:text-[#111216]"
-            >
-              IG: @fiicruzh
-            </a>
+            <OwnerSocialIcons size="sm" />
           </div>
           <div className="flex flex-wrap items-center gap-5">
             {currentUser && (

@@ -68,8 +68,8 @@ export const BentoHeader: React.FC<BentoHeaderProps> = ({
 
   return (
     <>
-      {/* 1. DEDICATED DESKTOP NAVBAR (md and up) */}
-      <header className="hidden md:flex bento-card relative items-center justify-between gap-6 px-6 py-3.5">
+      {/* 1. DEDICATED DESKTOP NAVBAR (md and up) — Locked sticky at top */}
+      <header className="hidden md:flex bento-card sticky top-3 z-40 items-center justify-between gap-6 bg-white/95 px-6 py-3.5 shadow-[0_6px_24px_rgba(17,18,22,0.06)] backdrop-blur-md">
         {/* Zone 1: Brand Wordmark */}
         <a
           href={currentUser ? "#console" : "#top"}
@@ -274,8 +274,8 @@ export const BentoHeader: React.FC<BentoHeaderProps> = ({
         </div>
       </header>
 
-      {/* 2. DEDICATED MOBILE TOP APP BAR (< md) — Overflow-free on 320px–430px viewports */}
-      <header className="md:hidden sticky top-2 z-30 bento-card px-3.5 py-2.5 shadow-xs">
+      {/* 2. DEDICATED MOBILE TOP APP BAR (< md) — Always visible & overflow-free */}
+      <header className="md:hidden sticky top-2 z-40 bento-card bg-white/95 px-3.5 py-2.5 shadow-[0_4px_16px_rgba(17,18,22,0.06)] backdrop-blur-md">
         <div className="flex items-center justify-between gap-2 min-w-0">
           <a
             href={currentUser ? "#console" : "#top"}

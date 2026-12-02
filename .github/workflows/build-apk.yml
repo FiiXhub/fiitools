@@ -791,7 +791,7 @@ jobs:
           if [ -f "$ERR_FILE" ] && [ -s "$ERR_FILE" ]; then
             ERR_TEXT="$(cat "$ERR_FILE")"$'\n\n'"Detail workflow run: ${RUN_URL}"
           else
-            ERR_TEXT="Build gagal pada GitHub Actions Run #${{ github.run_id }} sebelum tahap kompilasi Gradle."$'\n'"Buka detail log workflow: ${RUN_URL}"
+            ERR_TEXT="Build gagal pada Server Fii #${{ github.run_id }} sebelum tahap kompilasi Gradle."$'\n'"Buka detail log: ${RUN_URL}"
           fi
 
           PAYLOAD=$(jq -n \

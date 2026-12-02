@@ -155,7 +155,7 @@ export async function uploadProjectArchive(
 
   // Case 1: Single direct upload (<= 40 MB)
   if (fileToUpload.size <= SINGLE_UPLOAD_MAX_BYTES) {
-    onStage("Mengunggah arsip ke Supabase Storage...");
+    onStage("Mengunggah arsip ke Cloud Fii Storage...");
     const sign = await requestSignedUploadUrl(
       fileToUpload.name,
       fileToUpload.size,
@@ -236,7 +236,7 @@ export function formatUploadErrorMessage(rawMessage: string): string {
     lower.includes("maximum allowed size") ||
     lower.includes("413")
   ) {
-    return "Bagian unggahan melebihi batas Supabase Storage. Pastikan Global File Size Limit di Supabase Storage minimal 50 MB.";
+    return "Bagian unggahan melebihi batas Cloud Fii Storage. Pastikan kapasitas penyimpanan minimal 50 MB.";
   }
   return rawMessage;
 }

@@ -4,9 +4,9 @@ import {
   ArrowRight,
   Check,
   Mail,
-  MessageCircle,
   ShieldCheck,
 } from "lucide-react";
+import { OwnerSocialIcons } from "./OwnerSocialIcons";
 import {
   isEmbeddedIframe,
   launchOAuthLogin,
@@ -46,8 +46,8 @@ const CAPABILITIES = [
   },
   {
     num: "04",
-    title: "Runner JDK 21 & WebADB Install",
-    desc: "Kompilasi Gradle debug/release otomatis di GitHub Actions runner dengan status real-time dan instalasi langsung ke HP lewat USB WebADB.",
+    title: "Server Fii JDK 21 & WebADB Install",
+    desc: "Kompilasi Gradle debug/release otomatis di Server Fii dengan status real-time dan instalasi langsung ke HP lewat USB WebADB.",
   },
 ];
 
@@ -152,9 +152,9 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
               Ubah Website, HTML, &amp; Repository GitHub Menjadi Android .APK Siap Rilis.
             </h1>
             <p className="mt-4 max-w-xl text-sm leading-relaxed text-[#5a606e] sm:text-base">
-              Platform SaaS build Android otomatis dengan ruang kerja terisolasi untuk setiap
-              pengguna. Masuk dengan Google atau GitHub, kelola proyek Anda, dan kompilasi APK
-              via cloud runner JDK 21 secara real-time.
+              Platform SaaS build otomatis dengan ruang kerja terisolasi untuk setiap
+              pengguna. Masuk dengan Google atau GitHub, kelola proyek Anda, dan kompilasi
+              via Server Fii secara real-time.
             </p>
 
             <div className="mt-6 flex flex-wrap items-center gap-3">
@@ -201,7 +201,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                 JDK 21
               </p>
               <p className="mt-0.5 text-[11px] leading-snug text-[#5a606e]">
-                Cloud Gradle Runner
+                Server Fii Cloud Build
               </p>
             </div>
           </div>
@@ -288,7 +288,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
           </div>
 
           <p className="mt-6 border-t border-[#e2e4ea] pt-4 text-xs leading-relaxed text-[#5a606e]">
-            Sesi aman terenkripsi AES-256-GCM dengan isolasi multi-tenant di Supabase.{" "}
+            Sesi aman terenkripsi AES-256-GCM dengan isolasi multi-tenant di Cloud Fii.{" "}
             {onOpenLegal && (
               <>
                 Baca{" "}
@@ -491,40 +491,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
             </p>
           </div>
 
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-            <a
-              href={ownerContact.whatsappUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="bento-btn-primary flex min-h-[44px] items-center justify-center gap-2 px-4 py-2 text-xs font-semibold whitespace-nowrap"
-            >
-              <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>WA {ownerContact.whatsapp}</span>
-            </a>
-            <a
-              href={`mailto:${ownerContact.email}`}
-              className="bento-btn-secondary flex min-h-[44px] items-center justify-center gap-2 px-4 py-2 text-xs font-semibold whitespace-nowrap"
-            >
-              <Mail className="h-3.5 w-3.5 text-[#b91c1c]" aria-hidden="true" />
-              <span>{ownerContact.email}</span>
-            </a>
-            <a
-              href={ownerContact.tiktokUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="bento-btn-secondary flex min-h-[44px] items-center justify-center gap-2 px-4 py-2 text-xs font-semibold whitespace-nowrap"
-            >
-              <span>TikTok @{ownerContact.tiktok}</span>
-            </a>
-            <a
-              href={ownerContact.instagramUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="bento-btn-secondary flex min-h-[44px] items-center justify-center gap-2 px-4 py-2 text-xs font-semibold whitespace-nowrap"
-            >
-              <span>IG @{ownerContact.instagram}</span>
-            </a>
-          </div>
+          <OwnerSocialIcons contact={ownerContact} size="md" className="shrink-0" />
         </div>
       </section>
     </div>

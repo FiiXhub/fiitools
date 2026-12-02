@@ -40,7 +40,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   return (
     <nav
       aria-label="Navigasi bawah mobile"
-      className="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-[#e2e4ea] bg-white/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_20px_rgba(17,18,22,0.06)]"
+      className="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-[#e2e4ea] bg-white/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_20px_rgba(17,18,22,0.08)]"
     >
       <div className={`mx-auto grid max-w-md ${gridColsClass}`}>
         {items.map((item) => {

@@ -1,4 +1,5 @@
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Check, ChevronDown } from "lucide-react";
 
 export interface ModernSelectOption<T extends string = string> {
@@ -24,6 +25,13 @@ interface ModernSelectProps<T extends string = string> {
   triggerClassName?: string;
 }
 
+interface FloatingPosition {
+  top: number;
+  left: number;
+  width: number;
+  maxHeight: number;
+}
+
 export function ModernSelect<T extends string = string>({
   id,
   ariaLabel,
@@ -45,15 +53,69 @@ export function ModernSelect<T extends string = string>({
 
   const [open, setOpen] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState<number>(-1);
+  const [floatingPos, setFloatingPos] = useState<FloatingPosition | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const listboxRef = useRef<HTMLDivElement | null>(null);
 
   const selectedOption = options.find((opt) => opt.value === value) || null;
+
+  const updatePosition = useCallback(() => {
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const margin = 12;
+    const maxViewportW = Math.max(200, window.innerWidth - margin * 2);
+    const desiredWidth = Math.min(Math.max(rect.width, 220), maxViewportW);
+
+    let left = align === "right" ? rect.right - desiredWidth : rect.left;
+    if (left + desiredWidth > window.innerWidth - margin) {
+      left = window.innerWidth - margin - desiredWidth;
+    }
+    if (left < margin) {
+      left = margin;
+    }
+
+    const spaceBelow = window.innerHeight - rect.bottom - 12;
+    const spaceAbove = rect.top - 12;
+    const preferredMenuMax = 264;
+    const openUpward = spaceBelow < 180 && spaceAbove > spaceBelow;
+    const availableHeight = Math.max(
+      140,
+      Math.min(preferredMenuMax, openUpward ? spaceAbove - 6 : spaceBelow - 6)
+    );
+
+    const actualMenuHeight = listboxRef.current
+      ? Math.min(listboxRef.current.scrollHeight, availableHeight)
+      : Math.min(options.length * 52 + 16, availableHeight);
+
+    const top = openUpward
+      ? Math.max(12, rect.top - actualMenuHeight - 6)
+      : Math.min(window.innerHeight - 12 - Math.min(actualMenuHeight, availableHeight), rect.bottom + 6);
+
+    setFloatingPos({
+      top,
+      left,
+      width: desiredWidth,
+      maxHeight: availableHeight,
+    });
+  }, [align, options.length]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    updatePosition();
+  }, [open, updatePosition, options.length]);
 
   useEffect(() => {
     if (!open) return;
 
     const handleClickOutside = (event: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+      const target = event.target as Node;
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(target) &&
+        (!listboxRef.current || !listboxRef.current.contains(target))
+      ) {
         setOpen(false);
       }
     };
@@ -64,13 +126,21 @@ export function ModernSelect<T extends string = string>({
       }
     };
 
+    const handleReposition = () => {
+      updatePosition();
+    };
+
     document.addEventListener("mousedown", handleClickOutside);
     document.addEventListener("keydown", handleEscape);
+    window.addEventListener("scroll", handleReposition, true);
+    window.addEventListener("resize", handleReposition);
     return () => {
       document.removeEventListener("mousedown", handleClickOutside);
       document.removeEventListener("keydown", handleEscape);
+      window.removeEventListener("scroll", handleReposition, true);
+      window.removeEventListener("resize", handleReposition);
     };
-  }, [open]);
+  }, [open, updatePosition]);
 
   const handleToggle = () => {
     if (disabled) return;
@@ -121,9 +191,79 @@ export function ModernSelect<T extends string = string>({
 
   const padClass = size === "sm" ? "px-2.5 py-1.5 text-xs" : "px-3 py-2 text-xs";
 
+  const dropdownMenu =
+    open && typeof document !== "undefined"
+      ? createPortal(
+          <div
+            ref={listboxRef}
+            id={listboxId}
+            role="listbox"
+            aria-labelledby={controlId}
+            style={{
+              position: "fixed",
+              top: floatingPos ? `${floatingPos.top}px` : "-9999px",
+              left: floatingPos ? `${floatingPos.left}px` : "-9999px",
+              width: floatingPos ? `${floatingPos.width}px` : undefined,
+              maxHeight: floatingPos ? `${floatingPos.maxHeight}px` : "260px",
+              zIndex: 9999,
+            }}
+            className="overflow-y-auto rounded-2xl border border-[#e2e4ea] bg-white p-1.5 shadow-[0_16px_40px_rgba(17,18,22,0.14)]"
+          >
+            {options.length === 0 ? (
+              <div className="px-3 py-2.5 text-xs text-[#5a606e]">Tidak ada pilihan</div>
+            ) : (
+              options.map((opt, idx) => {
+                const isSelected = opt.value === value;
+                const isHighlighted = idx === highlightedIndex;
+                return (
+                  <button
+                    key={opt.value || `__empty_${idx}`}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    onMouseEnter={() => setHighlightedIndex(idx)}
+                    onClick={() => handleSelect(opt.value)}
+                    className={`flex w-full items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-left text-xs transition-colors ${
+                      isSelected
+                        ? "bg-red-50/80 font-semibold text-[#b91c1c]"
+                        : isHighlighted
+                        ? "bg-[#f4f5f7] text-[#111216]"
+                        : "text-[#111216] hover:bg-[#f4f5f7]"
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className={`truncate ${mono ? "font-mono-tabular" : ""}`}>
+                        {opt.label}
+                      </div>
+                      {opt.description && (
+                        <div className="mt-0.5 truncate text-[11px] font-normal text-[#5a606e]">
+                          {opt.description}
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {opt.hint && (
+                        <span className="font-mono-tabular text-[10px] font-medium text-[#5a606e]">
+                          {opt.hint}
+                        </span>
+                      )}
+                      {isSelected && (
+                        <Check className="h-3.5 w-3.5 shrink-0 text-[#b91c1c]" aria-hidden="true" />
+                      )}
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>,
+          document.body
+        )
+      : null;
+
   return (
     <div ref={containerRef} className={`relative ${className}`}>
       <button
+        ref={triggerRef}
         id={controlId}
         type="button"
         disabled={disabled}
@@ -153,63 +293,7 @@ export function ModernSelect<T extends string = string>({
         />
       </button>
 
-      {open && (
-        <div
-          id={listboxId}
-          role="listbox"
-          aria-labelledby={controlId}
-          className={`absolute top-full z-50 mt-1.5 max-h-64 min-w-[200px] w-full overflow-auto rounded-2xl border border-[#e2e4ea] bg-white p-1.5 shadow-lg ${
-            align === "right" ? "right-0" : "left-0"
-          }`}
-        >
-          {options.length === 0 ? (
-            <div className="px-3 py-2.5 text-xs text-[#5a606e]">Tidak ada pilihan</div>
-          ) : (
-            options.map((opt, idx) => {
-              const isSelected = opt.value === value;
-              const isHighlighted = idx === highlightedIndex;
-              return (
-                <button
-                  key={opt.value || `__empty_${idx}`}
-                  type="button"
-                  role="option"
-                  aria-selected={isSelected}
-                  onMouseEnter={() => setHighlightedIndex(idx)}
-                  onClick={() => handleSelect(opt.value)}
-                  className={`flex w-full items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-left text-xs transition-colors ${
-                    isSelected
-                      ? "bg-red-50/80 font-semibold text-[#b91c1c]"
-                      : isHighlighted
-                      ? "bg-[#f4f5f7] text-[#111216]"
-                      : "text-[#111216] hover:bg-[#f4f5f7]"
-                  }`}
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className={`truncate ${mono ? "font-mono-tabular" : ""}`}>
-                      {opt.label}
-                    </div>
-                    {opt.description && (
-                      <div className="mt-0.5 truncate text-[11px] font-normal text-[#5a606e]">
-                        {opt.description}
-                      </div>
-                    )}
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    {opt.hint && (
-                      <span className="font-mono-tabular text-[10px] font-medium text-[#5a606e]">
-                        {opt.hint}
-                      </span>
-                    )}
-                    {isSelected && (
-                      <Check className="h-3.5 w-3.5 shrink-0 text-[#b91c1c]" aria-hidden="true" />
-                    )}
-                  </div>
-                </button>
-              );
-            })
-          )}
-        </div>
-      )}
+      {dropdownMenu}
     </div>
   );
 }

@@ -544,7 +544,7 @@ export const ExeUploadBento: React.FC<ExeUploadBentoProps> = ({
         () => buildHeaders
       );
 
-      setUploadStage("Memicu Windows Cloud Runner untuk packaging Portable .EXE...");
+      setUploadStage("Memicu Server Fii Windows untuk packaging Portable .EXE...");
 
       const triggerRes = await fetch("/api/builds/trigger", {
         method: "POST",
@@ -1099,7 +1099,7 @@ export const ExeUploadBento: React.FC<ExeUploadBentoProps> = ({
             onChange={(e) => setCreateRelease(e.target.checked)}
             className="h-4 w-4 rounded border-[#cfd4de] accent-[#b91c1c]"
           />
-          <span>Terbitkan file .exe ke GitHub Releases setelah build sukses</span>
+          <span>Simpan salinan arsip rilis permanen setelah build sukses</span>
         </label>
 
         {submitting && (
@@ -1139,7 +1139,7 @@ export const ExeUploadBento: React.FC<ExeUploadBentoProps> = ({
           )}
           <span>
             {submitting
-              ? "Mengunggah & Memicu Runner..."
+              ? "Mengunggah & Memicu Server Fii..."
               : analyzing
               ? "Memvalidasi Struktur Proyek..."
               : "Validasi & Build Portable .EXE"}

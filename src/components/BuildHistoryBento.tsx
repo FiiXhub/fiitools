@@ -113,13 +113,12 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
   const filteredBuilds = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return builds.filter((b) => {
+      const name = String(b.project_name || "").toLowerCase();
+      const ver = String(b.version_name || "").toLowerCase();
+      const st = String(b.status || "").toLowerCase();
+      const bid = String(b.id || "").toLowerCase();
       const matchStatus = statusFilter === "all" || b.status === statusFilter;
-      const matchQuery =
-        !q ||
-        b.project_name.toLowerCase().includes(q) ||
-        b.version_name.toLowerCase().includes(q) ||
-        b.status.toLowerCase().includes(q) ||
-        b.id.toLowerCase().includes(q);
+      const matchQuery = !q || name.includes(q) || ver.includes(q) || st.includes(q) || bid.includes(q);
       return matchStatus && matchQuery;
     });
   }, [builds, statusFilter, searchQuery]);
@@ -144,18 +143,18 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
   return (
     <section
       aria-labelledby="history-bento-heading"
-      className={`bento-card flex flex-col p-6 ${colSpanClass}`}
+      className={`bento-card flex min-w-0 flex-col p-4 sm:p-6 ${colSpanClass}`}
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <h2 id="history-bento-heading" className="font-display text-lg font-bold text-[#111216]">
             {title}
           </h2>
           <p className="mt-0.5 text-xs text-[#5a606e]">
             {subtitle ||
               (realtimeActive
-                ? "Sinkronisasi Supabase Realtime aktif · Pembaruan otomatis"
-                : "Penyimpanan persisten aktif · Pembaruan status terpantau")}
+                ? "Sinkronisasi Cloud Fii Real-Time aktif · Pembaruan otomatis"
+                : "Penyimpanan Cloud Fii aktif · Pembaruan status terpantau")}
           </p>
         </div>
 
@@ -198,8 +197,8 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
       </div>
 
       {/* Search input + Status dropdown filter bar */}
-      <div className="mt-4 flex flex-wrap items-center gap-2.5">
-        <div className="relative min-w-[200px] flex-1">
+      <div className="mt-4 flex flex-col gap-2.5 sm:flex-row sm:items-center">
+        <div className="relative min-w-0 w-full flex-1">
           <Search
             className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#5a606e]"
             aria-hidden="true"
@@ -224,8 +223,8 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="w-40">
+        <div className="flex w-full items-center gap-2 sm:w-auto sm:shrink-0">
+          <div className="min-w-0 flex-1 sm:w-44 sm:flex-none">
             <ModernSelect<"all" | BuildStatus>
               id="build-status-filter"
               ariaLabel="Filter berdasarkan status build"
@@ -324,21 +323,21 @@ export const BuildHistoryBento: React.FC<BuildHistoryBentoProps> = ({
                     onSelect(item.id);
                   }
                 }}
-                className={`flex cursor-pointer flex-wrap items-center justify-between gap-3 rounded-xl px-3 py-3.5 transition-colors focus-visible:outline-2 focus-visible:outline-[#b91c1c] ${
+                className={`flex min-w-0 cursor-pointer flex-col gap-3 rounded-xl px-3 py-3.5 transition-colors sm:flex-row sm:items-center sm:justify-between focus-visible:outline-2 focus-visible:outline-[#b91c1c] ${
                   isSelected ? "bg-[#f8f9fb]" : "hover:bg-[#f8f9fb]/70"
                 }`}
               >
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-semibold text-[#111216]">
-                    {item.project_name}
+                    {item.project_name || "Proyek Tanpa Nama"}
                   </p>
                   <p className="font-mono-tabular mt-0.5 truncate text-xs text-[#5a606e]">
-                    v{item.version_name} · {isExe ? "Portable x64" : item.build_type} · {formatBuildSourceLabel(item.source_type)} ·{" "}
-                    {item.id.slice(0, 8)} · {formatDateTime(item.created_at)}
+                    v{item.version_name || "1.0.0"} · {isExe ? "Portable x64" : item.build_type || "debug"} · {formatBuildSourceLabel(item.source_type)} ·{" "}
+                    {String(item.id || "").slice(0, 8)} · {formatDateTime(item.created_at)}
                   </p>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
                   <span
                     className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
                       item.status === "success"

@@ -417,7 +417,7 @@ export async function analyzeAndroidProjectZip(
             label: "Struktur Proyek Flutter",
             severity: "error",
             message:
-              "Ditemukan pubspec.yaml (Flutter) tanpa skrip Android Gradle. Selain itu, cloud runner FiiTools saat ini hanya mengeksekusi Gradle + JDK 21 tanpa Flutter SDK.",
+              "Ditemukan pubspec.yaml (Flutter) tanpa skrip Android Gradle. Selain itu, Server Fii FiiTools saat ini hanya mengeksekusi Gradle + JDK 21 tanpa Flutter SDK.",
             solution:
               "Jalankan 'flutter build apk --release' secara lokal pada proyek Flutter Anda, atau gunakan proyek Android native (Kotlin/Java/Gradle).",
           },
@@ -496,7 +496,7 @@ export async function analyzeAndroidProjectZip(
       label: "Ketergantungan Flutter SDK",
       severity: "error",
       message:
-        "Proyek ini bergantung pada Flutter Gradle Plugin / Flutter SDK (`flutter-gradle-plugin`), sementara cloud runner FiiTools menjalankan JDK 21 + Android SDK tanpa Flutter SDK.",
+        "Proyek ini bergantung pada Flutter Gradle Plugin / Flutter SDK (`flutter-gradle-plugin`), sementara Server Fii FiiTools menjalankan JDK 21 + Android SDK tanpa Flutter SDK.",
       solution:
         "Kompilasi proyek Flutter menggunakan perintah lokal `flutter build apk --release` di komputer Anda (atau CI khusus Flutter). Menu ini dikhususkan untuk proyek Android Gradle murni (Java/Kotlin/WebView/Capacitor standalone).",
     });

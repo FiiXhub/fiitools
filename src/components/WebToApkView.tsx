@@ -800,7 +800,7 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
       );
 
       setProgressPct(94);
-      setStageText("Memicu runner GitHub Actions untuk kompilasi APK...");
+      setStageText("Memicu Server Fii JDK 21 untuk kompilasi APK...");
 
       const triggerRes = await fetch("/api/builds/trigger", {
         method: "POST",
@@ -2172,7 +2172,7 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
               onChange={(e) => setCreateRelease(e.target.checked)}
               className="h-4 w-4 rounded border-[#cfd4de] accent-[#b91c1c]"
             />
-            <span>Terbitkan file .apk ke GitHub Releases setelah kompilasi sukses</span>
+            <span>Simpan salinan arsip rilis permanen setelah kompilasi sukses</span>
           </label>
 
           {submitting && (
@@ -2210,7 +2210,7 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
             ) : (
               <Upload className="h-4 w-4" aria-hidden="true" />
             )}
-            <span>{submitting ? "Merakit & Mengirim ke Runner..." : "Buat Proyek & Build APK"}</span>
+            <span>{submitting ? "Merakit & Mengirim ke Server Fii..." : "Buat Proyek & Build APK"}</span>
           </button>
         </form>
       </section>

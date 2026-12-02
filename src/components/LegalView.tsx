@@ -1,5 +1,6 @@
 import React from "react";
 import { ArrowLeft, FileText, ShieldCheck } from "lucide-react";
+import { OwnerSocialIcons } from "./OwnerSocialIcons";
 
 interface LegalViewProps {
   page: "privacy" | "terms";
@@ -126,23 +127,11 @@ export const LegalView: React.FC<LegalViewProps> = ({ page, onChangePage, onBack
                 4. Penghapusan Akun &amp; Kontak Privasi
               </h2>
               <p className="mt-2">
-                Anda dapat menghapus riwayat build dan artefak APK langsung melalui tombol{" "}
+                Anda dapat menghapus riwayat build dan artefak langsung melalui tombol{" "}
                 <strong>Hapus</strong> pada dashboard, atau mengajukan penghapusan akun penuh dengan
-                menghubungi pengelola resmi di{" "}
-                <a href="mailto:fiihostdev@gmail.com" className="font-semibold text-[#b91c1c] hover:underline">
-                  fiihostdev@gmail.com
-                </a>{" "}
-                atau WhatsApp{" "}
-                <a
-                  href="https://wa.me/62895386427676"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="font-semibold text-[#b91c1c] hover:underline"
-                >
-                  0895386427676
-                </a>
-                .
+                menghubungi pengelola resmi melalui kanal dukungan berikut:
               </p>
+              <OwnerSocialIcons size="sm" className="mt-3" />
             </section>
           </div>
         ) : (
@@ -174,7 +163,7 @@ export const LegalView: React.FC<LegalViewProps> = ({ page, onChangePage, onBack
                 </li>
                 <li>
                   Satu perangkat/jaringan hanya berhak atas 1 akun paket Starter gratis untuk mencegah
-                  penyalahgunaan kuota runner CI/CD.
+                  penyalahgunaan kuota Server Fii.
                 </li>
               </ul>
             </section>
@@ -196,15 +185,13 @@ export const LegalView: React.FC<LegalViewProps> = ({ page, onChangePage, onBack
                 4. Penafian Ketersediaan &amp; Dukungan Teknis
               </h2>
               <p className="mt-2">
-                Kompilasi berjalan pada infrastruktur runner cloud JDK 21 &amp; Node 22. FiiTools
-                berupaya menjaga keandalan penuh, namun kegagalan build akibat konflik dependensi
-                atau kesalahan skrip di dalam proyek pengguna menjadi tanggung jawab pemilik proyek.
-                Untuk bantuan teknis, hubungi{" "}
-                <a href="mailto:fiihostdev@gmail.com" className="font-semibold text-[#b91c1c] hover:underline">
-                  fiihostdev@gmail.com
-                </a>
-                .
+                Kompilasi berjalan pada infrastruktur Server Fii (JDK 21, Node 22, &amp; Windows
+                Electron). FiiTools berupaya menjaga keandalan penuh, namun kegagalan build akibat
+                konflik dependensi atau kesalahan skrip di dalam proyek pengguna menjadi tanggung
+                jawab pemilik proyek. Untuk bantuan teknis, hubungi tim pengelola melalui ikon kanal
+                berikut:
               </p>
+              <OwnerSocialIcons size="sm" className="mt-3" />
             </section>
           </div>
         )}

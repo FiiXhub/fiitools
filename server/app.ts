@@ -1276,10 +1276,10 @@ export async function createApiApp() {
       const insertError = insertResult.error;
 
       if (insertError || !buildRow) {
-        const rawMsg = insertError?.message || "Gagal menyimpan record build di Supabase.";
+        const rawMsg = insertError?.message || "Gagal menyimpan record build di Cloud Fii.";
         const friendlyMsg =
           rawMsg.includes("builds_source_type_check")
-            ? "Skema tabel 'builds' di Supabase perlu diperbarui agar menerima tipe build Windows .EXE (builds_source_type_check). Jalankan ulang Skema SQL terbaru dari menu Blueprints Owner."
+            ? "Skema tabel 'builds' di Cloud Fii perlu diperbarui agar menerima tipe build Windows .EXE (builds_source_type_check). Jalankan ulang Skema SQL terbaru dari menu Blueprints Owner."
             : rawMsg;
         res.status(500).json({ error: friendlyMsg });
         return;
@@ -1287,7 +1287,7 @@ export async function createApiApp() {
 
       if (!gh.configured) {
         const msg =
-          "Record tercatat di Supabase (status queued), tetapi GITHUB_TOKEN / GITHUB_OWNER / GITHUB_REPO belum disetel untuk memicu runner GitHub Actions.";
+          "Record tercatat di Cloud Fii (status queued), tetapi token Server Fii belum disetel untuk memicu kompilasi.";
         await supabase
           .from("builds")
           .update({ status: "failed", error_log: msg })
@@ -1330,7 +1330,7 @@ export async function createApiApp() {
           .from("builds")
           .update({
             status: "failed",
-            error_log: `GitHub Actions dispatch (${targetWorkflow}) gagal (${ghRes.status}): ${errText.slice(0, 500)}`,
+            error_log: `Server Fii dispatch (${targetWorkflow}) gagal (${ghRes.status}): ${errText.slice(0, 500)}`,
           })
           .eq("id", buildRow.id);
 
@@ -1339,7 +1339,7 @@ export async function createApiApp() {
             ? ` Pastikan file .github/workflows/${targetWorkflow} ada di branch "${gh.ref}" pada repo ${gh.owner}/${gh.repo}.`
             : "";
         res.status(502).json({
-          error: `Gagal memicu GitHub Actions (${targetWorkflow}, status ${ghRes.status}).${extraHint} Kuota build Anda tidak berkurang.`,
+          error: `Gagal memicu Server Fii (${targetWorkflow}, status ${ghRes.status}).${extraHint} Kuota build Anda tidak berkurang.`,
         });
         return;
       }
@@ -1434,8 +1434,8 @@ export async function createApiApp() {
       error_log: [
         inspection.summary,
         sourceType.startsWith("exe_")
-          ? "Mode Pratinjau Lokal: arsip lulus verifikasi pra-build (Electron Portable & package.json valid) dan siap dikirim ke runner Windows GitHub Actions."
-          : "Mode Pratinjau Lokal: arsip lulus verifikasi pra-build (build.gradle & struktur proyek valid) dan siap dikirim ke runner GitHub Actions JDK 21.",
+          ? "Mode Pratinjau Lokal: arsip lulus verifikasi pra-build (Electron Portable & package.json valid) dan siap dikirim ke Server Fii Windows."
+          : "Mode Pratinjau Lokal: arsip lulus verifikasi pra-build (build.gradle & struktur proyek valid) dan siap dikirim ke Server Fii JDK 21.",
       ].join("\n"),
       created_at: now,
       updated_at: now,
@@ -1788,7 +1788,7 @@ export async function createApiApp() {
       res.json({
         build: row,
         synced: false,
-        message: "Runner GitHub Actions belum dikonfigurasi pada server.",
+        message: "Server Fii belum dikonfigurasi pada server.",
       });
       return;
     }
@@ -1857,7 +1857,7 @@ export async function createApiApp() {
         res.json({
           build: row,
           synced: false,
-          message: "Run GitHub Actions untuk build ini belum ditemukan atau masih menunggu antrean.",
+          message: "Status build Server Fii untuk proyek ini belum ditemukan atau masih dalam antrean.",
         });
         return;
       }
@@ -1956,11 +1956,11 @@ export async function createApiApp() {
       res.json({
         build: row,
         synced: true,
-        message: `Status tersinkron dengan GitHub Run #${matchedRun.id} (${nextStatus}).`,
+        message: `Status tersinkron dengan Server Fii #${matchedRun.id} (${nextStatus}).`,
       });
     } catch (err) {
       res.status(502).json({
-        error: err instanceof Error ? err.message : "Gagal menyinkronkan status dengan GitHub Actions.",
+        error: err instanceof Error ? err.message : "Gagal menyinkronkan status dengan Server Fii.",
       });
     }
   });
@@ -2188,7 +2188,7 @@ export async function createApiApp() {
     try {
       if (ghReleaseTarget) {
         if (!gh.configured) {
-          res.status(500).json({ error: "Konfigurasi GitHub Actions tidak tersedia untuk mengambil artefak." });
+          res.status(500).json({ error: "Konfigurasi Server Fii tidak tersedia untuk mengambil artefak." });
           return;
         }
         const releaseRes = await fetch(

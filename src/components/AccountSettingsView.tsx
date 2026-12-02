@@ -335,10 +335,10 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
             <div className="flex items-center gap-2">
               <Smartphone className="h-4 w-4 text-[#b91c1c]" aria-hidden="true" />
               <div>
-                <p className="font-semibold text-[#111216]">Penyimpanan &amp; Runner Cloud</p>
+                <p className="font-semibold text-[#111216]">Penyimpanan &amp; Server Build</p>
                 <p className="text-[11px] text-[#5a606e]">
-                  {configStatus?.supabaseConfigured ? "Cloud Storage Aktif" : "Mode Lokal"} ·{" "}
-                  {configStatus?.githubActionsConfigured ? "Runner JDK 21 Aktif" : "Runner Siap"}
+                  {configStatus?.supabaseConfigured ? "Cloud Fii Storage Aktif" : "Mode Lokal"} ·{" "}
+                  {configStatus?.githubActionsConfigured ? "Server Fii Aktif" : "Server Fii Siap"}
                 </p>
               </div>
             </div>
