@@ -2331,8 +2331,29 @@ ${runtimePermissionCheck}
     private fun registerBackHandler() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (FEATURE_BACK_NAVIGATION && webView.canGoBack()) {
-                    webView.goBack()
+                if (FEATURE_BACK_NAVIGATION) {
+                    if (webView.canGoBack()) {
+                        webView.goBack()
+                        return
+                    }
+                    webView.evaluateJavascript("(function() { if (window.history.length > 1) { window.history.back(); return 'true'; } return 'false'; })()") { res ->
+                        if (res != "\"true\"" && res != "true") {
+                            runOnUiThread {
+                                val now = System.currentTimeMillis()
+                                if (now - lastBackPressedMs < 2000L) {
+                                    isEnabled = false
+                                    onBackPressedDispatcher.onBackPressed()
+                                } else {
+                                    lastBackPressedMs = now
+                                    Toast.makeText(
+                                        this@MainActivity,
+                                        "Tekan sekali lagi untuk keluar",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        }
+                    }
                     return
                 }
                 val now = System.currentTimeMillis()
