@@ -50,6 +50,7 @@ import { PreBuildValidationCard } from "./PreBuildValidationCard";
 import { BuildHistoryBento } from "./BuildHistoryBento";
 import { LogInspectorBento } from "./LogInspectorBento";
 import { ModernSelect } from "./ModernSelect";
+import { DeepLinkInfoModal } from "./DeepLinkInfoModal";
 
 const MAX_WEBSITE_ZIP_BYTES = 200 * 1024 * 1024;
 
@@ -226,6 +227,7 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
   const [themeColor, setThemeColor] = useState<string>("#B91C1C");
   const [statusBarStyle, setStatusBarStyle] = useState<StatusBarIconStyle>("light");
   const [enableSplashScreen, setEnableSplashScreen] = useState<boolean>(true);
+  const [showDeepLinkModal, setShowDeepLinkModal] = useState<boolean>(false);
   const [features, setFeatures] = useState<WebViewFeaturesConfig>({
     fullscreen: false,
     pullToRefresh: true,
@@ -2023,9 +2025,20 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:items-end">
               <div>
-                <label htmlFor="web2apk-deeplink" className="block text-xs font-semibold text-[#111216]">
-                  Skema Deep Link / OAuth Native
-                </label>
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="web2apk-deeplink" className="block text-xs font-semibold text-[#111216]">
+                    Skema Deep Link / OAuth Native
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowDeepLinkModal(true)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-red-50 px-2 py-0.5 text-[10px] font-bold text-[#b91c1c] hover:bg-red-100 transition-colors shadow-xs"
+                    title="Klik untuk panduan cara mengisi Deep Link"
+                  >
+                    <span>!</span>
+                    <span>Cara Isi?</span>
+                  </button>
+                </div>
                 <input
                   id="web2apk-deeplink"
                   type="text"
@@ -2047,6 +2060,8 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
                 <span>Layar Splash Awal (Splash Screen)</span>
               </label>
             </div>
+
+            <DeepLinkInfoModal isOpen={showDeepLinkModal} onClose={() => setShowDeepLinkModal(false)} />
           </div>
 
           <div className="space-y-3 border-t border-[#e2e4ea] pt-4">
