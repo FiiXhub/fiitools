@@ -2077,9 +2077,9 @@ ${runtimePermissionCheck}
                 if (IS_LIVE_URL && isSameAppHost(host)) {
                     return false
                 }
-                if (isOAuthProviderUri(uri)) {
-                    openCustomTab(uri)
-                    return true
+                val path = uri.path?.lowercase() ?: ""
+                if (isOAuthProviderUri(uri) || path.contains("/auth/") || path.contains("/oauth")) {
+                    return false
                 }
                 if (isExternalAppDomain(uri) || scheme == "tel" || scheme == "mailto" ||
                     scheme == "sms" || scheme == "geo" || scheme == "whatsapp" || scheme == "intent"
