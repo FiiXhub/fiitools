@@ -2336,18 +2336,24 @@ ${runtimePermissionCheck}
                         webView.goBack()
                         return
                     }
-                    webView.evaluateJavascript("window.history.back();", null)
-                    val now = System.currentTimeMillis()
-                    if (now - lastBackPressedMs < 2000L) {
-                        isEnabled = false
-                        onBackPressedDispatcher.onBackPressed()
-                    } else {
-                        lastBackPressedMs = now
-                        Toast.makeText(
-                            this@MainActivity,
-                            "Tekan sekali lagi untuk keluar",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                    webView.evaluateJavascript("(function() { if (window.location.hash && window.location.hash !== '#/' && window.location.hash !== '#') { window.location.hash = ''; return 'navigated'; } if (window.history.length > 1) { window.history.back(); return 'navigated'; } return 'exit'; })()") { res ->
+                        val shouldExit = res == null || res.contains("exit") || res == "\"exit\""
+                        if (shouldExit) {
+                            runOnUiThread {
+                                val now = System.currentTimeMillis()
+                                if (now - lastBackPressedMs < 2000L) {
+                                    isEnabled = false
+                                    onBackPressedDispatcher.onBackPressed()
+                                } else {
+                                    lastBackPressedMs = now
+                                    Toast.makeText(
+                                        this@MainActivity,
+                                        "Tekan sekali lagi untuk keluar",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        }
                     }
                     return
                 }
