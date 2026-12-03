@@ -1277,6 +1277,7 @@ function buildMainActivityKotlin(
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.Dialog
 import android.app.DownloadManager
 import android.content.ActivityNotFoundException
 import android.content.ContentValues
@@ -1287,6 +1288,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
@@ -1294,10 +1296,15 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.Message
 import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.MediaStore
 import android.util.Base64
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -1310,6 +1317,7 @@ import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
+import android.webkit.WebBackForwardList
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -1329,6 +1337,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -1364,6 +1373,7 @@ class MainActivity : AppCompatActivity() {
         private const val PERM_CAMERA = ${config.permissions.camera}
         private const val PERM_MICROPHONE = ${config.permissions.microphone}
         private const val PERM_LOCATION = ${config.permissions.location}
+        private const val PERM_VIBRATE = ${Boolean(config.permissions.vibrate)}
     }
 
     private lateinit var rootContainer: FrameLayout
@@ -1373,15 +1383,23 @@ class MainActivity : AppCompatActivity() {
     private lateinit var errorOverlay: LinearLayout
     private lateinit var errorTitleView: TextView
     private lateinit var errorDescView: TextView
+    private lateinit var errorBackBtn: Button
     private var splashOverlay: LinearLayout? = null
     private lateinit var assetLoader: WebViewAssetLoader
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingCameraPhotoUri: Uri? = null
     private var pendingWebPermissionRequest: PermissionRequest? = null
     private var pendingGeoOrigin: String? = null
     private var pendingGeoCallback: GeolocationPermissions.Callback? = null
     private var lastBackPressedMs: Long = 0L
     private var pendingCustomTabAuth: Boolean = false
+    private var visitedOAuthFlow: Boolean = false
+    private var popupDialog: Dialog? = null
+    private var popupWebView: WebView? = null
+    private var customView: View? = null
+    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile
@@ -1398,18 +1416,25 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         val callback = filePathCallback
+        val cameraUri = pendingCameraPhotoUri
         filePathCallback = null
+        pendingCameraPhotoUri = null
         if (callback == null) return@registerForActivityResult
 
         try {
             var uris: Array<Uri>? = null
             val data = result.data
-            if (result.resultCode == Activity.RESULT_OK && data != null) {
-                val clip = data.clipData
-                if (clip != null && clip.itemCount > 0) {
-                    uris = Array(clip.itemCount) { idx -> clip.getItemAt(idx).uri }
-                } else if (data.data != null) {
-                    uris = arrayOf(data.data!!)
+            if (result.resultCode == Activity.RESULT_OK) {
+                if (data != null) {
+                    val clip = data.clipData
+                    if (clip != null && clip.itemCount > 0) {
+                        uris = Array(clip.itemCount) { idx -> clip.getItemAt(idx).uri }
+                    } else if (data.data != null) {
+                        uris = arrayOf(data.data!!)
+                    }
+                }
+                if (uris == null && cameraUri != null) {
+                    uris = arrayOf(cameraUri)
                 }
             }
             callback.onReceiveValue(uris)
@@ -1535,6 +1560,70 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    inner class AndroidBackBridge {
+        @JavascriptInterface
+        fun onBackResult(handled: Boolean) {
+            if (!handled) {
+                runOnUiThread {
+                    performNativeBackOrExit()
+                }
+            }
+        }
+    }
+
+    inner class AndroidNativeBridge {
+        @JavascriptInterface
+        fun share(title: String, text: String, url: String) {
+            runOnUiThread {
+                try {
+                    val parts = listOf(title.trim(), text.trim(), url.trim()).filter { it.isNotEmpty() }
+                    val body = parts.joinToString("\\n")
+                    if (body.isBlank()) return@runOnUiThread
+                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        if (title.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, title.trim())
+                        putExtra(Intent.EXTRA_TEXT, body)
+                    }
+                    startActivity(
+                        Intent.createChooser(sendIntent, title.ifBlank { getString(R.string.app_name) })
+                    )
+                } catch (_: Throwable) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Tidak dapat membuka menu bagikan.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun vibrate(durationMs: Long) {
+            if (!PERM_VIBRATE) return
+            try {
+                val clamped = durationMs.coerceIn(10L, 400L)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                    vm?.defaultVibrator?.vibrate(
+                        VibrationEffect.createOneShot(clamped, VibrationEffect.DEFAULT_AMPLITUDE)
+                    )
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    @Suppress("DEPRECATION")
+                    val vib = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                    vib?.vibrate(
+                        VibrationEffect.createOneShot(clamped, VibrationEffect.DEFAULT_AMPLITUDE)
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    val vib = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                    @Suppress("DEPRECATION")
+                    vib?.vibrate(clamped)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     private inner class GuardedSwipeRefreshLayout(context: Context) : SwipeRefreshLayout(context) {
         override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
             if (!FEATURE_PULL_TO_REFRESH || !isEnabled) {
@@ -1602,12 +1691,15 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.WHITE)
         }
 
-        if (!FEATURE_FULLSCREEN) {
-            ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
-                val bars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars())
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
+            if (FEATURE_FULLSCREEN) {
+                val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
+                view.setPadding(0, 0, 0, ime.bottom)
+            } else {
+                val bars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
                 view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-                WindowInsetsCompat.CONSUMED
             }
+            WindowInsetsCompat.CONSUMED
         }
 
         webView = WebView(this).apply {
@@ -1696,6 +1788,31 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        errorBackBtn = Button(this).apply {
+            text = "Kembali ke Halaman Sebelumnya"
+            setBackgroundColor(Color.parseColor("#111216"))
+            setTextColor(Color.WHITE)
+            setPadding(40, 20, 40, 20)
+            visibility = View.GONE
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = 20
+            }
+            layoutParams = lp
+            setOnClickListener {
+                errorOverlay.visibility = View.GONE
+                val idx = findSafeBackIndex()
+                if (idx >= 0) {
+                    val list = webView.copyBackForwardList()
+                    webView.goBackOrForward(idx - list.currentIndex)
+                } else {
+                    webView.loadUrl(ENTRY_URL)
+                }
+            }
+        }
+
         errorOverlay = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -1709,6 +1826,7 @@ class MainActivity : AppCompatActivity() {
             addView(errorTitleView)
             addView(errorDescView)
             addView(retryBtn)
+            addView(errorBackBtn)
         }
 
         rootContainer.addView(swipeRefresh)
@@ -1754,6 +1872,7 @@ class MainActivity : AppCompatActivity() {
 
         configureWebView()
         registerBackHandler()
+        registerNetworkRecovery()
 ${runtimePermissionCheck}
 
         val initialDeepLink = resolveIncomingAppLink(intent)
@@ -1898,6 +2017,31 @@ ${runtimePermissionCheck}
         return response
     }
 
+    private fun registerNetworkRecovery() {
+        if (!IS_LIVE_URL) return
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    runOnUiThread {
+                        if (errorOverlay.visibility == View.VISIBLE) {
+                            errorOverlay.visibility = View.GONE
+                            val target = webView.url
+                            if (!target.isNullOrBlank()) {
+                                webView.loadUrl(target)
+                            } else {
+                                webView.loadUrl(ENTRY_URL)
+                            }
+                        }
+                    }
+                }
+            }
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun isExternalAppDomain(uri: Uri): Boolean {
         val host = uri.host?.lowercase() ?: return false
         return host == "wa.me" ||
@@ -1909,11 +2053,75 @@ ${runtimePermissionCheck}
     private fun isOAuthProviderUri(uri: Uri): Boolean {
         val host = uri.host?.lowercase() ?: return false
         val path = uri.path?.lowercase() ?: ""
-        if (host == "accounts.google.com" || host == "oauth2.googleapis.com") return true
-        if (host == "github.com" && (path.startsWith("/login") || path.startsWith("/sessions"))) return true
-        if (host.endsWith(".supabase.co") && path.startsWith("/auth/")) return true
-        if (host == "appleid.apple.com" || host == "login.microsoftonline.com") return true
+        val query = uri.query?.lowercase() ?: ""
+        if (host == "accounts.google.com" ||
+            host.startsWith("accounts.google.") ||
+            host == "accounts.youtube.com" ||
+            host == "oauth2.googleapis.com" ||
+            host == "apis.google.com" ||
+            host == "consent.google.com" ||
+            host.startsWith("consent.google.") ||
+            host == "consent.youtube.com" ||
+            host == "gds.google.com" ||
+            host == "ogs.google.com" ||
+            host == "myaccount.google.com" ||
+            host == "ssl.gstatic.com" ||
+            host.endsWith(".googleusercontent.com")
+        ) return true
+        if (host == "github.com" && (path.startsWith("/login") || path.startsWith("/sessions") || path.startsWith("/oauth"))) return true
+        if (host.endsWith(".supabase.co") || host.endsWith(".supabase.in")) return true
+        if ((host.endsWith(".firebaseapp.com") || host.endsWith(".web.app")) &&
+            (path.contains("/__/auth/") || path.contains("/auth"))
+        ) return true
+        if (host == "appleid.apple.com" || host == "login.microsoftonline.com" || host == "login.live.com") return true
+        if (host.endsWith(".auth0.com") || host.endsWith(".clerk.accounts.dev")) return true
+        if (path.contains("/auth/") || path.contains("/oauth") || path.contains("/signin") ||
+            path.contains("/setsid") || path.contains("/checkcookie") || path.contains("/sso")
+        ) return true
+        if (query.contains("redirect_uri=") || query.contains("oauth") ||
+            (query.contains("code=") && query.contains("state="))
+        ) return true
         return false
+    }
+
+    private fun isAuthOrLoginHistoryUrl(rawUrl: String?): Boolean {
+        if (rawUrl.isNullOrBlank()) return false
+        return try {
+            val uri = Uri.parse(rawUrl)
+            if (isOAuthProviderUri(uri)) return true
+            val host = uri.host?.lowercase() ?: ""
+            val path = uri.path?.lowercase() ?: ""
+            val query = uri.query?.lowercase() ?: ""
+            val frag = uri.fragment?.lowercase() ?: ""
+            if (isSameAppHost(host)) {
+                if (path == "/login" || path.startsWith("/login/") ||
+                    path == "/signin" || path.startsWith("/signin/") ||
+                    path == "/auth" || path.startsWith("/auth/") ||
+                    path.startsWith("/api/auth/")
+                ) return true
+                if (query.contains("code=") || frag.contains("access_token=") || query.contains("error=")) {
+                    return true
+                }
+            }
+            false
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun findSafeBackIndex(): Int {
+        return try {
+            val list: WebBackForwardList = webView.copyBackForwardList()
+            for (i in (list.currentIndex - 1) downTo 0) {
+                val itemUrl = list.getItemAtIndex(i)?.url
+                if (!isAuthOrLoginHistoryUrl(itemUrl)) {
+                    return i
+                }
+            }
+            -1
+        } catch (_: Throwable) {
+            -1
+        }
     }
 
     private fun openCustomTab(uri: Uri) {
@@ -1928,19 +2136,19 @@ ${runtimePermissionCheck}
         }
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun configureWebView() {
+    private fun applyCommonWebSettings(target: WebView) {
         val cookieManager = CookieManager.getInstance()
         cookieManager.setAcceptCookie(true)
-        cookieManager.setAcceptThirdPartyCookies(webView, true)
+        cookieManager.setAcceptThirdPartyCookies(target, true)
 
-        val settings: WebSettings = webView.settings
+        val settings: WebSettings = target.settings
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
         settings.databaseEnabled = true
         settings.allowFileAccess = false
         settings.allowContentAccess = true
         settings.javaScriptCanOpenWindowsAutomatically = true
+        settings.setSupportMultipleWindows(true)
         settings.mediaPlaybackRequiresUserGesture = false
         settings.useWideViewPort = true
         settings.loadWithOverviewMode = true
@@ -1967,9 +2175,32 @@ ${runtimePermissionCheck}
         if (PERM_LOCATION) {
             settings.setGeolocationEnabled(true)
         }
+    }
+
+    private fun dismissPopupWindow() {
+        CookieManager.getInstance().flush()
+        try {
+            popupWebView?.stopLoading()
+            (popupWebView?.parent as? ViewGroup)?.removeView(popupWebView)
+            popupWebView?.destroy()
+        } catch (_: Throwable) {
+        }
+        popupWebView = null
+        try {
+            popupDialog?.dismiss()
+        } catch (_: Throwable) {
+        }
+        popupDialog = null
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun configureWebView() {
+        applyCommonWebSettings(webView)
 
         webView.addJavascriptInterface(AndroidBlobBridge(), "AndroidBlobBridge")
         webView.addJavascriptInterface(AndroidScrollBridge(), "AndroidScrollBridge")
+        webView.addJavascriptInterface(AndroidBackBridge(), "AndroidBackBridge")
+        webView.addJavascriptInterface(AndroidNativeBridge(), "AndroidNativeBridge")
 
         webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             if (url.startsWith("blob:") || url.startsWith("data:")) {
@@ -2071,24 +2302,58 @@ ${runtimePermissionCheck}
                 val scheme = uri.scheme?.lowercase() ?: ""
                 val host = uri.host?.lowercase() ?: ""
 
+                if (scheme == DEEP_LINK_SCHEME.lowercase()) {
+                    visitedOAuthFlow = false
+                    val target = if (IS_LIVE_URL) {
+                        Uri.parse(ENTRY_URL).buildUpon().appendQueryParameter("auth_login", "1").build().toString()
+                    } else {
+                        ENTRY_URL
+                    }
+                    view?.loadUrl(target)
+                    return true
+                }
+
+                if (scheme == "intent") {
+                    try {
+                        val parsedIntent = Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
+                        val fallbackUrl = parsedIntent.getStringExtra("browser_fallback_url")
+                        if (!fallbackUrl.isNullOrBlank()) {
+                            val fbUri = Uri.parse(fallbackUrl)
+                            val fbHost = fbUri.host?.lowercase() ?: ""
+                            if (isSameAppHost(fbHost) || isOAuthProviderUri(fbUri)) {
+                                if (isOAuthProviderUri(fbUri)) visitedOAuthFlow = true
+                                view?.loadUrl(fallbackUrl)
+                                return true
+                            }
+                        }
+                        startActivity(parsedIntent)
+                    } catch (_: Throwable) {
+                        Toast.makeText(this@MainActivity, "Aplikasi tujuan tidak terpasang.", Toast.LENGTH_SHORT).show()
+                    }
+                    return true
+                }
+
                 if (LOCAL_ASSET_HOST.equals(host, ignoreCase = true)) {
                     return false
                 }
                 if (IS_LIVE_URL && isSameAppHost(host)) {
+                    if (isAuthOrLoginHistoryUrl(uri.toString())) {
+                        visitedOAuthFlow = true
+                    }
                     return false
                 }
-                val path = uri.path?.lowercase() ?: ""
-                if (isOAuthProviderUri(uri) || path.contains("/auth/") || path.contains("/oauth")) {
+                if (isOAuthProviderUri(uri)) {
+                    visitedOAuthFlow = true
                     return false
                 }
                 if (isExternalAppDomain(uri) || scheme == "tel" || scheme == "mailto" ||
-                    scheme == "sms" || scheme == "geo" || scheme == "whatsapp" || scheme == "intent"
+                    scheme == "sms" || scheme == "geo" || scheme == "whatsapp" || scheme == "tg" || scheme == "market"
                 ) {
                     openExternalUri(uri)
                     return true
                 }
                 if (scheme == "http" || scheme == "https") {
-                    if (FEATURE_OPEN_EXTERNAL_LINKS) {
+                    if (FEATURE_OPEN_EXTERNAL_LINKS && request.hasGesture() && !request.isRedirect) {
                         openExternalUri(uri)
                         return true
                     }
@@ -2103,6 +2368,15 @@ ${runtimePermissionCheck}
                 domReportsScrolledOrBlocked = false
                 errorOverlay.visibility = View.GONE
                 progressBar.visibility = View.VISIBLE
+                if (!url.isNullOrBlank()) {
+                    try {
+                        if (isOAuthProviderUri(Uri.parse(url))) {
+                            visitedOAuthFlow = true
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
+                CookieManager.getInstance().flush()
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -2112,8 +2386,23 @@ ${runtimePermissionCheck}
                 if (swipeRefresh.isRefreshing) {
                     swipeRefresh.isRefreshing = false
                 }
-                injectScrollProtectionScript()
                 CookieManager.getInstance().flush()
+                injectRuntimeMobileHooks()
+
+                if (visitedOAuthFlow && !url.isNullOrBlank()) {
+                    try {
+                        val parsed = Uri.parse(url)
+                        val host = parsed.host?.lowercase() ?: ""
+                        if ((LOCAL_ASSET_HOST.equals(host, ignoreCase = true) || (IS_LIVE_URL && isSameAppHost(host))) &&
+                            !isOAuthProviderUri(parsed)
+                        ) {
+                            visitedOAuthFlow = false
+                            webView.clearHistory()
+                            webView.evaluateJavascript("window.__fiitoolsResetSpaDepth && window.__fiitoolsResetSpaDepth();", null)
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
             }
 
             override fun onReceivedError(
@@ -2128,6 +2417,7 @@ ${runtimePermissionCheck}
                     if (swipeRefresh.isRefreshing) swipeRefresh.isRefreshing = false
                     errorTitleView.text = "Gagal Memuat Halaman"
                     errorDescView.text = "Keterangan: \${error.description ?: "Koneksi terputus"}. Tekan tombol di bawah untuk mencoba lagi."
+                    errorBackBtn.visibility = if (findSafeBackIndex() >= 0) View.VISIBLE else View.GONE
                     errorOverlay.visibility = View.VISIBLE
                 }
             }
@@ -2138,6 +2428,7 @@ ${runtimePermissionCheck}
             ): Boolean {
                 errorTitleView.text = "Renderer WebView Dimulai Ulang"
                 errorDescView.text = "Proses tampilan sempat berhenti. Tekan Muat Ulang untuk memulihkan aplikasi."
+                errorBackBtn.visibility = View.GONE
                 errorOverlay.visibility = View.VISIBLE
                 return true
             }
@@ -2151,6 +2442,184 @@ ${runtimePermissionCheck}
                 }
             }
 
+            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                if (view == null) return
+                if (customView != null) {
+                    callback?.onCustomViewHidden()
+                    return
+                }
+                customView = view
+                customViewCallback = callback
+                val wrapper = FrameLayout(this@MainActivity).apply {
+                    setBackgroundColor(Color.BLACK)
+                    layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                }
+                wrapper.addView(view)
+                customView = wrapper
+                rootContainer.addView(wrapper)
+                WindowInsetsControllerCompat(window, window.decorView).hide(WindowInsetsCompat.Type.systemBars())
+            }
+
+            override fun onHideCustomView() {
+                val cv = customView ?: return
+                rootContainer.removeView(cv)
+                customView = null
+                customViewCallback?.onCustomViewHidden()
+                customViewCallback = null
+                configureWindowBars()
+            }
+
+            @SuppressLint("SetJavaScriptEnabled")
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?
+            ): Boolean {
+                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                dismissPopupWindow()
+
+                val childWebView = WebView(this@MainActivity).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        0,
+                        1f
+                    )
+                    setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                    setBackgroundColor(Color.WHITE)
+                }
+                applyCommonWebSettings(childWebView)
+
+                val dialog = Dialog(this@MainActivity, android.R.style.Theme_DeviceDefault_Light_NoActionBar)
+                val titleView = TextView(this@MainActivity).apply {
+                    text = getString(R.string.app_name)
+                    textSize = 14f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Color.parseColor("#111216"))
+                    maxLines = 1
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val closeBtn = Button(this@MainActivity).apply {
+                    text = "Tutup"
+                    textSize = 12f
+                    setBackgroundColor(Color.parseColor("#F4F5F7"))
+                    setTextColor(Color.parseColor("#111216"))
+                    setPadding(24, 8, 24, 8)
+                    setOnClickListener {
+                        dismissPopupWindow()
+                    }
+                }
+                val topBar = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setBackgroundColor(Color.WHITE)
+                    setPadding(32, 20, 24, 20)
+                    addView(titleView)
+                    addView(closeBtn)
+                }
+                val container = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setBackgroundColor(Color.WHITE)
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    addView(topBar)
+                    addView(childWebView)
+                }
+
+                childWebView.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest): Boolean {
+                        val uri = req.url
+                        val scheme = uri.scheme?.lowercase() ?: ""
+                        if (scheme == DEEP_LINK_SCHEME.lowercase()) {
+                            dismissPopupWindow()
+                            val target = if (IS_LIVE_URL) {
+                                Uri.parse(ENTRY_URL).buildUpon().appendQueryParameter("auth_login", "1").build().toString()
+                            } else {
+                                ENTRY_URL
+                            }
+                            webView.loadUrl(target)
+                            return true
+                        }
+                        if (scheme == "intent") {
+                            try {
+                                val parsedIntent = Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
+                                val fallbackUrl = parsedIntent.getStringExtra("browser_fallback_url")
+                                if (!fallbackUrl.isNullOrBlank()) {
+                                    val fbUri = Uri.parse(fallbackUrl)
+                                    val fbHost = fbUri.host?.lowercase() ?: ""
+                                    if (isSameAppHost(fbHost) || isOAuthProviderUri(fbUri)) {
+                                        v?.loadUrl(fallbackUrl)
+                                        return true
+                                    }
+                                }
+                                startActivity(parsedIntent)
+                                dismissPopupWindow()
+                            } catch (_: Throwable) {
+                            }
+                            return true
+                        }
+                        if (isExternalAppDomain(uri) || scheme == "tel" || scheme == "mailto" ||
+                            scheme == "sms" || scheme == "geo" || scheme == "whatsapp" || scheme == "tg"
+                        ) {
+                            openExternalUri(uri)
+                            dismissPopupWindow()
+                            return true
+                        }
+                        return false
+                    }
+
+                    override fun onPageFinished(v: WebView?, url: String?) {
+                        super.onPageFinished(v, url)
+                        CookieManager.getInstance().flush()
+                        val t = v?.title
+                        if (!t.isNullOrBlank()) {
+                            titleView.text = t
+                        }
+                    }
+                }
+
+                childWebView.webChromeClient = object : WebChromeClient() {
+                    override fun onCloseWindow(window: WebView?) {
+                        dismissPopupWindow()
+                    }
+                }
+
+                dialog.setContentView(container)
+                dialog.setOnKeyListener { _, keyCode, event ->
+                    if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                        if (childWebView.canGoBack()) {
+                            childWebView.goBack()
+                        } else {
+                            dismissPopupWindow()
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
+                dialog.setOnDismissListener {
+                    CookieManager.getInstance().flush()
+                    popupWebView = null
+                    popupDialog = null
+                }
+                popupWebView = childWebView
+                popupDialog = dialog
+                dialog.show()
+
+                transport.webView = childWebView
+                resultMsg.sendToTarget()
+                return true
+            }
+
+            override fun onCloseWindow(window: WebView?) {
+                dismissPopupWindow()
+            }
+
             override fun onShowFileChooser(
                 webView: WebView?,
                 callback: ValueCallback<Array<Uri>>,
@@ -2161,9 +2630,10 @@ ${runtimePermissionCheck}
                     return false
                 }
                 filePathCallback?.onReceiveValue(null)
+                pendingCameraPhotoUri = null
                 filePathCallback = callback
 
-                val intent = try {
+                val contentIntent = try {
                     fileChooserParams?.createIntent() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
                         type = "*/*"
@@ -2176,15 +2646,51 @@ ${runtimePermissionCheck}
                 }
 
                 if (fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE) {
-                    intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    contentIntent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                }
+
+                var cameraIntent: Intent? = null
+                val acceptsImage = fileChooserParams?.acceptTypes?.any {
+                    it.isBlank() || it.contains("image", ignoreCase = true) || it == "*/*"
+                } != false
+                if (PERM_CAMERA && acceptsImage &&
+                    ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                ) {
+                    try {
+                        val camDir = File(cacheDir, "camera").apply { if (!exists()) mkdirs() }
+                        val photoFile = File.createTempFile("capture_", ".jpg", camDir)
+                        val photoUri = FileProvider.getUriForFile(
+                            this@MainActivity,
+                            applicationContext.packageName + ".fileprovider",
+                            photoFile
+                        )
+                        pendingCameraPhotoUri = photoUri
+                        cameraIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                            putExtra(MediaStore.EXTRA_OUTPUT, photoUri)
+                            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                        }
+                    } catch (_: Throwable) {
+                        pendingCameraPhotoUri = null
+                    }
+                }
+
+                val launchIntent = if (cameraIntent != null && fileChooserParams?.isCaptureEnabled == true) {
+                    cameraIntent
+                } else if (cameraIntent != null) {
+                    Intent.createChooser(contentIntent, "Pilih Berkas").apply {
+                        putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(cameraIntent))
+                    }
+                } else {
+                    contentIntent
                 }
 
                 return try {
-                    fileChooserLauncher.launch(intent)
+                    fileChooserLauncher.launch(launchIntent)
                     true
                 } catch (_: ActivityNotFoundException) {
                     filePathCallback?.onReceiveValue(null)
                     filePathCallback = null
+                    pendingCameraPhotoUri = null
                     Toast.makeText(
                         this@MainActivity,
                         "Tidak ada aplikasi pemilih berkas yang tersedia.",
@@ -2273,47 +2779,269 @@ ${runtimePermissionCheck}
         }
     }
 
-    private fun injectScrollProtectionScript() {
+    private fun injectRuntimeMobileHooks() {
         val js = """
             (function(){
-              if (window.__fiitoolsScrollGuard) return;
-              window.__fiitoolsScrollGuard = true;
-              function hasScrolledContext(target) {
-                try {
-                  if ((window.scrollY || window.pageYOffset || 0) > 2) return true;
-                  var se = document.scrollingElement || document.documentElement;
-                  if (se && se.scrollTop > 2) return true;
-                  if (document.body && document.body.scrollTop > 2) return true;
-                  var el = target;
-                  while (el && el !== document && el !== document.documentElement) {
-                    if (el.nodeType === 1) {
-                      var tag = (el.tagName || '').toLowerCase();
-                      if (tag === 'input' || tag === 'textarea' || tag === 'select' || tag === 'canvas' || el.isContentEditable) {
-                        return true;
-                      }
-                      if (el.scrollTop > 2 && el.scrollHeight > el.clientHeight + 2) {
-                        var st = window.getComputedStyle(el);
-                        var oy = st ? st.overflowY : '';
-                        if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') {
+              if (!window.__fiitoolsScrollGuard) {
+                window.__fiitoolsScrollGuard = true;
+                function hasScrolledContext(target) {
+                  try {
+                    if (target && target.closest && target.closest('[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-state="open"]')) {
+                      return true;
+                    }
+                    if ((window.scrollY || window.pageYOffset || 0) > 2) return true;
+                    var se = document.scrollingElement || document.documentElement;
+                    if (se && se.scrollTop > 2) return true;
+                    if (document.body && document.body.scrollTop > 2) return true;
+                    var el = target;
+                    while (el && el !== document && el !== document.documentElement) {
+                      if (el.nodeType === 1) {
+                        var tag = (el.tagName || '').toLowerCase();
+                        if (tag === 'input' || tag === 'textarea' || tag === 'select' || tag === 'canvas' || el.isContentEditable) {
                           return true;
+                        }
+                        if (el.scrollTop > 2 && el.scrollHeight > el.clientHeight + 2) {
+                          var st = window.getComputedStyle(el);
+                          var oy = st ? st.overflowY : '';
+                          if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') {
+                            return true;
+                          }
+                        }
+                      }
+                      el = el.parentElement;
+                    }
+                  } catch (e) {}
+                  return false;
+                }
+                document.addEventListener('touchstart', function(ev) {
+                  if (window.AndroidScrollBridge && window.AndroidScrollBridge.onTouchStartState) {
+                    window.AndroidScrollBridge.onTouchStartState(hasScrolledContext(ev.target));
+                  }
+                }, { capture: true, passive: true });
+                document.addEventListener('scroll', function() {
+                  if (window.AndroidScrollBridge && window.AndroidScrollBridge.onDomScroll) {
+                    window.AndroidScrollBridge.onDomScroll();
+                  }
+                }, { capture: true, passive: true });
+              }
+
+              if (!window.__fiitoolsNativePolyfills) {
+                window.__fiitoolsNativePolyfills = true;
+                if (typeof navigator !== 'undefined' && !navigator.share && window.AndroidNativeBridge && window.AndroidNativeBridge.share) {
+                  navigator.share = function(data) {
+                    return new Promise(function(resolve) {
+                      try {
+                        var d = data || {};
+                        window.AndroidNativeBridge.share(String(d.title || ''), String(d.text || ''), String(d.url || ''));
+                      } catch (e) {}
+                      resolve();
+                    });
+                  };
+                }
+              }
+
+              if (!window.__fiitoolsBackHook) {
+                window.__fiitoolsBackHook = true;
+                window.__fiitoolsSpaDepth = 0;
+                window.__fiitoolsResetSpaDepth = function() {
+                  window.__fiitoolsSpaDepth = 0;
+                };
+
+                try {
+                  var origPushState = window.history.pushState;
+                  if (typeof origPushState === 'function') {
+                    window.history.pushState = function() {
+                      var res = origPushState.apply(this, arguments);
+                      window.__fiitoolsSpaDepth = (window.__fiitoolsSpaDepth || 0) + 1;
+                      return res;
+                    };
+                  }
+                  window.addEventListener('popstate', function() {
+                    window.__fiitoolsSpaDepth = Math.max(0, (window.__fiitoolsSpaDepth || 0) - 1);
+                  });
+                } catch (e) {}
+
+                function isElementVisible(el) {
+                  if (!el || !el.isConnected) return false;
+                  try {
+                    var st = window.getComputedStyle(el);
+                    if (!st || st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') <= 0.02) {
+                      return false;
+                    }
+                    var rect = el.getBoundingClientRect();
+                    return rect.width > 4 && rect.height > 4;
+                  } catch (e) {
+                    return false;
+                  }
+                }
+
+                function findOpenOverlays() {
+                  var hits = [];
+                  var seen = new Set();
+                  var selectors = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-headlessui-state="open"], [data-state="open"], [vaul-drawer], .modal.show, .drawer.open';
+                  try {
+                    var list = document.querySelectorAll(selectors);
+                    for (var i = 0; i < list.length; i++) {
+                      var el = list[i];
+                      var tag = (el.tagName || '').toUpperCase();
+                      if (tag === 'HEADER' || tag === 'FOOTER') continue;
+                      if (!isElementVisible(el)) continue;
+                      if (!seen.has(el)) { seen.add(el); hits.push(el); }
+                    }
+                  } catch (e) {}
+
+                  try {
+                    var floatingNodes = document.querySelectorAll('div[class*="fixed"], aside[class*="fixed"], nav[class*="fixed"], section[class*="fixed"], div[class*="absolute"], ul[class*="absolute"]');
+                    var vw = window.innerWidth || 360;
+                    var vh = window.innerHeight || 640;
+                    for (var j = 0; j < floatingNodes.length; j++) {
+                      var fx = floatingNodes[j];
+                      if (seen.has(fx) || !isElementVisible(fx)) continue;
+                      var fxTag = (fx.tagName || '').toUpperCase();
+                      if (fxTag === 'HEADER' || fxTag === 'FOOTER') continue;
+                      var st = window.getComputedStyle(fx);
+                      var pos = st.position || '';
+                      if (pos !== 'fixed' && pos !== 'absolute') continue;
+                      var z = parseInt(st.zIndex || '0', 10);
+                      if (isNaN(z) || z < 20) continue;
+                      var r = fx.getBoundingClientRect();
+                      if (r.height < 64) continue;
+                      if (pos === 'fixed' && ((r.width >= vw * 0.85 && r.height >= vh * 0.65) || r.height >= vh * 0.85)) {
+                        seen.add(fx);
+                        hits.push(fx);
+                        continue;
+                      }
+                      if (z >= 25 && r.width < vw * 0.96 && r.height <= vh * 0.85 && !fx.querySelector('main')) {
+                        var hasShadow = st.boxShadow && st.boxShadow !== 'none';
+                        var items = fx.querySelectorAll('button, a, [role="menuitem"], [role="option"], li');
+                        if (hasShadow && items && items.length >= 2) {
+                          seen.add(fx);
+                          hits.push(fx);
                         }
                       }
                     }
-                    el = el.parentElement;
+                  } catch (e) {}
+                  return hits;
+                }
+
+                function findExpandedTriggers() {
+                  var out = [];
+                  try {
+                    var els = document.querySelectorAll('[aria-expanded="true"]');
+                    for (var i = 0; i < els.length; i++) {
+                      var el = els[i];
+                      if (!isElementVisible(el)) continue;
+                      var controls = el.getAttribute('aria-controls');
+                      var hasPopup = el.getAttribute('aria-haspopup');
+                      var inNav = Boolean(el.closest && el.closest('header, nav, [role="toolbar"]'));
+                      if (hasPopup || inNav || (controls && isElementVisible(document.getElementById(controls)))) {
+                        out.push(el);
+                      }
+                    }
+                  } catch (e) {}
+                  return out;
+                }
+
+                function notifyBack(handled) {
+                  if (window.AndroidBackBridge && window.AndroidBackBridge.onBackResult) {
+                    window.AndroidBackBridge.onBackResult(Boolean(handled));
                   }
-                } catch (e) {}
-                return false;
+                }
+
+                window.__fiitoolsHandleBack = function() {
+                  try {
+                    var nativeDialogs = document.querySelectorAll('dialog[open]');
+                    if (nativeDialogs && nativeDialogs.length > 0) {
+                      var topDlg = nativeDialogs[nativeDialogs.length - 1];
+                      if (typeof topDlg.close === 'function') topDlg.close();
+                      else topDlg.removeAttribute('open');
+                      notifyBack(true);
+                      return;
+                    }
+
+                    var overlays = findOpenOverlays();
+                    var triggers = findExpandedTriggers();
+                    if (overlays.length > 0 || triggers.length > 0) {
+                      var evtTarget = document.activeElement || document.body || document;
+                      try {
+                        var escDown = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true });
+                        var escUp = new KeyboardEvent('keyup', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true });
+                        evtTarget.dispatchEvent(escDown);
+                        document.dispatchEvent(escDown);
+                        evtTarget.dispatchEvent(escUp);
+                        document.dispatchEvent(escUp);
+                      } catch (e) {}
+
+                      setTimeout(function() {
+                        try {
+                          var remainingOverlays = findOpenOverlays();
+                          var remainingTriggers = findExpandedTriggers();
+                          if (remainingOverlays.length > 0 || remainingTriggers.length > 0) {
+                            var closedSomething = false;
+                            if (remainingOverlays.length > 0) {
+                              var top = remainingOverlays[remainingOverlays.length - 1];
+                              var closeBtn = top.querySelector('button[aria-label*="tutup" i], button[aria-label*="close" i], [data-dismiss], [data-close], button[class*="close" i]');
+                              if (!closeBtn) {
+                                var btns = top.querySelectorAll('button');
+                                for (var b = 0; b < btns.length; b++) {
+                                  var txt = (btns[b].textContent || '').trim().toLowerCase();
+                                  if (txt === '×' || txt === '✕' || txt === 'tutup' || txt === 'close' || txt === 'batal') {
+                                    closeBtn = btns[b];
+                                    break;
+                                  }
+                                }
+                              }
+                              if (closeBtn && isElementVisible(closeBtn)) {
+                                closeBtn.click();
+                                closedSomething = true;
+                              }
+                            }
+                            if (!closedSomething && remainingTriggers.length > 0) {
+                              remainingTriggers[remainingTriggers.length - 1].click();
+                              closedSomething = true;
+                            }
+                            if (!closedSomething && remainingOverlays.length > 0) {
+                              var topLayer = remainingOverlays[remainingOverlays.length - 1];
+                              try {
+                                document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+                                document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+                              } catch (e) {}
+                              var parent = topLayer.parentElement;
+                              if (parent && window.getComputedStyle(parent).position === 'fixed' && parent.getBoundingClientRect().width >= (window.innerWidth || 360) * 0.8) {
+                                parent.click();
+                              } else if (isElementVisible(topLayer) && typeof topLayer.click === 'function') {
+                                var tr = topLayer.getBoundingClientRect();
+                                if (tr.width >= (window.innerWidth || 360) * 0.85 && tr.height >= (window.innerHeight || 640) * 0.65) {
+                                  topLayer.click();
+                                }
+                              }
+                            }
+                          }
+                        } catch (e) {}
+                      }, 45);
+
+                      notifyBack(true);
+                      return;
+                    }
+
+                    var customEv = new CustomEvent('fiitools:back-pressed', { cancelable: true });
+                    window.dispatchEvent(customEv);
+                    if (customEv.defaultPrevented) {
+                      notifyBack(true);
+                      return;
+                    }
+
+                    var hasNonRootHash = window.location.hash && window.location.hash !== '#' && window.location.hash !== '#/' && window.location.hash.indexOf('access_token=') === -1;
+                    if ((window.__fiitoolsSpaDepth || 0) > 0 || hasNonRootHash) {
+                      window.__fiitoolsSpaDepth = Math.max(0, (window.__fiitoolsSpaDepth || 0) - 1);
+                      window.history.back();
+                      notifyBack(true);
+                      return;
+                    }
+                  } catch (e) {}
+                  notifyBack(false);
+                };
               }
-              document.addEventListener('touchstart', function(ev) {
-                if (window.AndroidScrollBridge && window.AndroidScrollBridge.onTouchStartState) {
-                  window.AndroidScrollBridge.onTouchStartState(hasScrolledContext(ev.target));
-                }
-              }, { capture: true, passive: true });
-              document.addEventListener('scroll', function() {
-                if (window.AndroidScrollBridge && window.AndroidScrollBridge.onDomScroll) {
-                  window.AndroidScrollBridge.onDomScroll();
-                }
-              }, { capture: true, passive: true });
             })();
         """.trimIndent()
         webView.evaluateJavascript(js, null)
@@ -2328,41 +3056,59 @@ ${runtimePermissionCheck}
         }
     }
 
+    private fun performNativeBackOrExit() {
+        val safeIdx = if (FEATURE_BACK_NAVIGATION) findSafeBackIndex() else -1
+        if (safeIdx >= 0) {
+            val list = webView.copyBackForwardList()
+            webView.goBackOrForward(safeIdx - list.currentIndex)
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (now - lastBackPressedMs < 2000L) {
+            finish()
+        } else {
+            lastBackPressedMs = now
+            Toast.makeText(
+                this@MainActivity,
+                "Tekan sekali lagi untuk keluar",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
     private fun registerBackHandler() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (FEATURE_BACK_NAVIGATION) {
-                    if (webView.canGoBack()) {
-                        webView.goBack()
-                        return
-                    }
-                    webView.evaluateJavascript("window.history.back();", null)
-                    val now = System.currentTimeMillis()
-                    if (now - lastBackPressedMs < 2000L) {
-                        isEnabled = false
-                        onBackPressedDispatcher.onBackPressed()
+                if (customView != null) {
+                    webView.webChromeClient?.onHideCustomView()
+                    return
+                }
+                if (popupDialog?.isShowing == true) {
+                    val pv = popupWebView
+                    if (pv != null && pv.canGoBack()) {
+                        pv.goBack()
                     } else {
-                        lastBackPressedMs = now
-                        Toast.makeText(
-                            this@MainActivity,
-                            "Tekan sekali lagi untuk keluar",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        dismissPopupWindow()
                     }
                     return
                 }
-                val now = System.currentTimeMillis()
-                if (now - lastBackPressedMs < 2000L) {
-                    isEnabled = false
-                    onBackPressedDispatcher.onBackPressed()
-                } else {
-                    lastBackPressedMs = now
-                    Toast.makeText(
-                        this@MainActivity,
-                        "Tekan sekali lagi untuk keluar",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                if (errorOverlay.visibility == View.VISIBLE) {
+                    val safeIdx = findSafeBackIndex()
+                    if (safeIdx >= 0) {
+                        errorOverlay.visibility = View.GONE
+                        val list = webView.copyBackForwardList()
+                        webView.goBackOrForward(safeIdx - list.currentIndex)
+                        return
+                    }
                 }
+                if (!FEATURE_BACK_NAVIGATION) {
+                    performNativeBackOrExit()
+                    return
+                }
+                webView.evaluateJavascript(
+                    "if (window.__fiitoolsHandleBack) { window.__fiitoolsHandleBack(); } else if (window.AndroidBackBridge) { window.AndroidBackBridge.onBackResult(false); }",
+                    null
+                )
             }
         })
     }
@@ -2385,6 +3131,11 @@ ${runtimePermissionCheck}
         super.onPause()
     }
 
+    override fun onStop() {
+        CookieManager.getInstance().flush()
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         webView.onResume()
@@ -2398,8 +3149,20 @@ ${runtimePermissionCheck}
     }
 
     override fun onDestroy() {
+        try {
+            val cb = networkCallback
+            if (cb != null) {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                cm?.unregisterNetworkCallback(cb)
+            }
+        } catch (_: Throwable) {
+        }
+        networkCallback = null
+        dismissPopupWindow()
+        CookieManager.getInstance().flush()
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
+        pendingCameraPhotoUri = null
         (webView.parent as? ViewGroup)?.removeView(webView)
         webView.destroy()
         super.onDestroy()
@@ -2540,6 +3303,15 @@ ${permissionLines.join("\n")}
                 <data android:scheme="${deepLinkScheme}" android:host="oauth" />
             </intent-filter>
         </activity>
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${escapeAndroidXmlText(config.packageId.trim())}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>
 `;
@@ -2819,6 +3591,15 @@ dependencies {
         <item name="android:windowBackground">@android:color/white</item>
     </style>
 </resources>
+`
+  );
+
+  outZip.file(
+    "app/src/main/res/xml/file_paths.xml",
+    `<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="camera_images" path="camera/" />
+</paths>
 `
   );
 
