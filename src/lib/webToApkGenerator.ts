@@ -2466,7 +2466,7 @@ function buildAndroidManifestXml(
 ${appLinkHosts
   .map(
     (h) =>
-      `                <data android:scheme="https" android:host="${escapeAndroidXmlText(h)}" android:pathPrefix="/api/auth/" />\n                <data android:scheme="https" android:host="${escapeAndroidXmlText(h)}" android:pathPrefix="/auth/" />`
+      `                <data android:scheme="https" android:host="${escapeAndroidXmlText(h)}" />`
   )
   .join("\n")}
             </intent-filter>`
