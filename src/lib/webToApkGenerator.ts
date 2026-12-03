@@ -2336,23 +2336,18 @@ ${runtimePermissionCheck}
                         webView.goBack()
                         return
                     }
-                    webView.evaluateJavascript("(function() { if (window.history.length > 1) { window.history.back(); return 'true'; } return 'false'; })()") { res ->
-                        if (res != "\"true\"" && res != "true") {
-                            runOnUiThread {
-                                val now = System.currentTimeMillis()
-                                if (now - lastBackPressedMs < 2000L) {
-                                    isEnabled = false
-                                    onBackPressedDispatcher.onBackPressed()
-                                } else {
-                                    lastBackPressedMs = now
-                                    Toast.makeText(
-                                        this@MainActivity,
-                                        "Tekan sekali lagi untuk keluar",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
-                            }
-                        }
+                    webView.evaluateJavascript("window.history.back();", null)
+                    val now = System.currentTimeMillis()
+                    if (now - lastBackPressedMs < 2000L) {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                    } else {
+                        lastBackPressedMs = now
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Tekan sekali lagi untuk keluar",
+                            Toast.LENGTH_SHORT
+                        ).show()
                     }
                     return
                 }
