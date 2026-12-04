@@ -3,6 +3,7 @@ import type { Express, Request, Response } from "express";
 import nodemailer from "nodemailer";
 import {
   DEVICE_COOKIE_NAME,
+  EMAIL_OTP_VERIFIED_COOKIE_NAME,
   GMAIL_VERIFY_COOKIE_NAME,
   OTP_CHALLENGE_COOKIE_NAME,
   OTP_EXPIRY_MS,
@@ -18,12 +19,15 @@ import {
   resolveOrMintDeviceId,
   resolveSaasSession,
   sanitizeGoogleAvatarUrl,
+  sealEmailOtpVerifiedToken,
   sealGmailVerificationToken,
   sealOtpChallenge,
   sealSaasSession,
   signOAuthState,
+  unsealEmailOtpVerifiedToken,
   unsealGmailVerificationToken,
   unsealOtpChallenge,
+  validateStrongPassword,
   verifyOAuthStateDetails,
   verifyOtpHmacTimingSafe,
 } from "./security.ts";
@@ -543,7 +547,97 @@ export function registerAuthRoutes(app: Express) {
     }
   });
 
-  // 1d. Email / Gmail + Password Registration (with verified Google profile photo OR verified 6-digit OTP)
+  // 1c-2. Verify 6-digit registration OTP first (Step 1 -> issues 15-min emailVerifiedToken for profile & password step)
+  app.post("/api/auth/register/verify-otp", async (req: Request, res: Response) => {
+    const existingSession = resolveSaasSession(req);
+    if (existingSession) {
+      res.status(409).json({
+        error: `Anda masih masuk sebagai ${existingSession.email}. Keluar terlebih dahulu sebelum mendaftar akun baru.`,
+      });
+      return;
+    }
+
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    const otpCode = typeof req.body?.otpCode === "string" ? req.body.otpCode.trim() : "";
+    const bodyOtpToken =
+      typeof req.body?.otpChallengeToken === "string" ? req.body.otpChallengeToken.trim() : "";
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      res.status(400).json({ error: "Format alamat email tidak valid." });
+      return;
+    }
+    if (!/^\d{6}$/.test(otpCode)) {
+      res.status(400).json({ error: "Masukkan 6 digit kode OTP yang dikirim ke email Anda." });
+      return;
+    }
+
+    const cookies = parseCookieMap(req.headers.cookie);
+    const otpTokenRaw = bodyOtpToken || cookies[OTP_CHALLENGE_COOKIE_NAME] || "";
+    const challenge = otpTokenRaw ? unsealOtpChallenge(otpTokenRaw) : null;
+
+    if (!challenge || challenge.email !== email || challenge.purpose === "reset_password") {
+      res.status(400).json({
+        error: "Sesi kode OTP tidak ditemukan atau telah kedaluwarsa (berlaku 5 menit). Minta kode OTP baru.",
+      });
+      return;
+    }
+
+    if (challenge.attemptsLeft <= 0) {
+      res.setHeader("Set-Cookie", buildSessionCookie(req, OTP_CHALLENGE_COOKIE_NAME, "", 0));
+      res.status(429).json({
+        error: "Batas percobaan kode OTP habis. Silakan minta kode OTP baru.",
+      });
+      return;
+    }
+
+    const matched = verifyOtpHmacTimingSafe(
+      email,
+      otpCode,
+      challenge.nonce,
+      challenge.otpHmac,
+      "register"
+    );
+    if (!matched) {
+      const remaining = Math.max(0, challenge.attemptsLeft - 1);
+      const rotated = sealOtpChallenge({ ...challenge, attemptsLeft: remaining });
+      res.setHeader(
+        "Set-Cookie",
+        buildSessionCookie(
+          req,
+          OTP_CHALLENGE_COOKIE_NAME,
+          remaining > 0 ? rotated : "",
+          remaining > 0 ? OTP_EXPIRY_SECONDS : 0
+        )
+      );
+      res.status(400).json({
+        otpChallengeToken: remaining > 0 ? rotated : null,
+        error:
+          remaining > 0
+            ? `Kode OTP tidak cocok. Sisa percobaan: ${remaining} kali.`
+            : "Kode OTP salah dan batas percobaan habis. Silakan minta kode baru.",
+      });
+      return;
+    }
+
+    const emailVerifiedToken = sealEmailOtpVerifiedToken({
+      email,
+      exp: Date.now() + 15 * 60 * 1000,
+    });
+
+    res.setHeader("Set-Cookie", [
+      buildSessionCookie(req, OTP_CHALLENGE_COOKIE_NAME, "", 0),
+      buildSessionCookie(req, EMAIL_OTP_VERIFIED_COOKIE_NAME, emailVerifiedToken, 900),
+    ]);
+
+    res.json({
+      ok: true,
+      email,
+      emailVerifiedToken,
+      expiresInSeconds: 900,
+    });
+  });
+
+  // 1d. Email + Password Registration (Step 2 after OTP verification, or direct fallback when SMTP unconfigured)
   app.post("/api/auth/register", async (req: Request, res: Response) => {
     const existingSession = resolveSaasSession(req);
     if (existingSession) {
@@ -556,9 +650,13 @@ export function registerAuthRoutes(app: Express) {
     const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
     const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
     const password = typeof req.body?.password === "string" ? req.body.password : "";
+    const confirmPassword =
+      typeof req.body?.confirmPassword === "string" ? req.body.confirmPassword : undefined;
     const otpCode = typeof req.body?.otpCode === "string" ? req.body.otpCode.trim() : "";
     const bodyOtpToken =
       typeof req.body?.otpChallengeToken === "string" ? req.body.otpChallengeToken.trim() : "";
+    const bodyEmailVerifiedToken =
+      typeof req.body?.emailVerifiedToken === "string" ? req.body.emailVerifiedToken.trim() : "";
     const bodyGmailVerifyToken =
       typeof req.body?.gmailVerificationToken === "string"
         ? req.body.gmailVerificationToken.trim()
@@ -572,12 +670,20 @@ export function registerAuthRoutes(app: Express) {
       res.status(400).json({ error: "Nama lengkap harus antara 2 hingga 64 karakter." });
       return;
     }
-    if (password.length < 8 || password.length > 128) {
-      res.status(400).json({ error: "Kata sandi minimal 8 karakter." });
+
+    const passwordCheck = validateStrongPassword(password);
+    if (!passwordCheck.valid) {
+      res.status(400).json({ error: passwordCheck.error || "Kata sandi belum memenuhi syarat." });
+      return;
+    }
+    if (confirmPassword !== undefined && confirmPassword !== password) {
+      res.status(400).json({ error: "Konfirmasi kata sandi tidak cocok." });
       return;
     }
 
     const cookies = parseCookieMap(req.headers.cookie);
+    const emailVerifiedRaw =
+      bodyEmailVerifiedToken || cookies[EMAIL_OTP_VERIFIED_COOKIE_NAME] || "";
     const gmailTokenRaw = bodyGmailVerifyToken || cookies[GMAIL_VERIFY_COOKIE_NAME] || "";
     const otpTokenRaw = bodyOtpToken || cookies[OTP_CHALLENGE_COOKIE_NAME] || "";
 
@@ -604,12 +710,20 @@ export function registerAuthRoutes(app: Express) {
       let verifiedAvatarUrl: string | null = null;
       let verificationUsed: "google" | "otp" | "direct" = "direct";
 
-      if (gmailTokenRaw) {
+      if (emailVerifiedRaw) {
+        const verifiedProof = unsealEmailOtpVerifiedToken(emailVerifiedRaw);
+        if (!verifiedProof || verifiedProof.email !== email) {
+          res.status(400).json({
+            error: "Sesi verifikasi OTP email telah kedaluwarsa. Ulangi verifikasi OTP.",
+          });
+          return;
+        }
+        verificationUsed = "otp";
+      } else if (gmailTokenRaw) {
         const gmailProof = unsealGmailVerificationToken(gmailTokenRaw);
         if (!gmailProof || gmailProof.email !== email) {
           res.status(400).json({
-            error:
-              "Token verifikasi Google tidak cocok atau sudah kedaluwarsa. Klik tombol verifikasi Google ulang.",
+            error: "Token verifikasi Google tidak cocok atau sudah kedaluwarsa.",
           });
           return;
         }
@@ -664,17 +778,10 @@ export function registerAuthRoutes(app: Express) {
           return;
         }
         verificationUsed = "otp";
-      } else if (isGmailDomain(email) && getGoogleOAuthConfig(req).configured) {
-        res.status(400).json({
-          requireVerification: true,
-          error:
-            "Untuk mendaftar dengan alamat Gmail, selesaikan Verifikasi Google terlebih dahulu agar akun & foto profil Anda tervalidasi.",
-        });
-        return;
       } else if (getEmailOtpMailerConfig().configured) {
         res.status(400).json({
           requireVerification: true,
-          error: "Masukkan kode OTP 6 digit yang dikirim ke email Anda terlebih dahulu.",
+          error: "Selesaikan verifikasi kode OTP 6 digit yang dikirim ke email Anda terlebih dahulu.",
         });
         return;
       }
@@ -718,6 +825,7 @@ export function registerAuthRoutes(app: Express) {
         buildSessionCookie(req, DEVICE_COOKIE_NAME, did.deviceCookieToken, 31536000),
         buildSessionCookie(req, GMAIL_VERIFY_COOKIE_NAME, "", 0),
         buildSessionCookie(req, OTP_CHALLENGE_COOKIE_NAME, "", 0),
+        buildSessionCookie(req, EMAIL_OTP_VERIFIED_COOKIE_NAME, "", 0),
       ]);
 
       res.status(201).json({
@@ -991,8 +1099,9 @@ export function registerAuthRoutes(app: Express) {
       res.status(400).json({ error: "Masukkan 6 digit kode OTP yang dikirim ke email Anda." });
       return;
     }
-    if (newPassword.length < 8 || newPassword.length > 128) {
-      res.status(400).json({ error: "Kata sandi baru minimal 8 karakter." });
+    const passwordCheck = validateStrongPassword(newPassword);
+    if (!passwordCheck.valid) {
+      res.status(400).json({ error: passwordCheck.error || "Kata sandi baru belum memenuhi syarat." });
       return;
     }
     if (confirmPassword !== undefined && confirmPassword !== newPassword) {
@@ -1501,6 +1610,7 @@ export function registerAuthRoutes(app: Express) {
       buildSessionCookie(req, "fiitools_gh_session", "", 0),
       buildSessionCookie(req, GMAIL_VERIFY_COOKIE_NAME, "", 0),
       buildSessionCookie(req, OTP_CHALLENGE_COOKIE_NAME, "", 0),
+      buildSessionCookie(req, EMAIL_OTP_VERIFIED_COOKIE_NAME, "", 0),
       buildSessionCookie(req, OTP_RESET_COOKIE_NAME, "", 0),
     ]);
     res.json({ ok: true });

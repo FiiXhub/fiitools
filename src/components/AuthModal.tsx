@@ -4,6 +4,7 @@ import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
+  Check,
   CheckCircle2,
   Clock,
   Eye,
@@ -16,17 +17,16 @@ import {
   Mail,
   ShieldCheck,
   Sparkles,
-  UserCheck,
   X,
 } from "lucide-react";
 import {
   isEmbeddedIframe,
-  launchGmailVerifyWithGoogle,
   launchOAuthLogin,
   prefetchOAuthUrls,
   type GmailVerifySuccessPayload,
   type OAuthProvider,
 } from "../lib/oauthClient";
+import { validatePasswordWithConfirm } from "../lib/passwordPolicy";
 import type { AuthProvidersStatus, SaasUser } from "../types/saas";
 
 interface EmailCheckResult {
@@ -100,20 +100,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [emailSubmitting, setEmailSubmitting] = useState(false);
 
-  // Email collision & Google photo verification states
+  // Email collision state
   const [emailCheck, setEmailCheck] = useState<EmailCheckResult | null>(null);
   const [checkingEmail, setCheckingEmail] = useState(false);
-  const [verifyingGooglePhoto, setVerifyingGooglePhoto] = useState(false);
-  const [verifiedGmail, setVerifiedGmail] = useState<GmailVerifySuccessPayload | null>(null);
 
-  // Registration 6-digit OTP states (with 5-min expiry & 60s cooldown & quota)
+  // Registration Step 1 (OTP Verification) -> Step 2 (Profile & Password)
   const [otpChallengeToken, setOtpChallengeToken] = useState<string | null>(null);
   const [otpSentToEmail, setOtpSentToEmail] = useState<string | null>(null);
   const [otpCodeInput, setOtpCodeInput] = useState("");
   const [requestingOtp, setRequestingOtp] = useState(false);
+  const [verifyingOtp, setVerifyingOtp] = useState(false);
   const [otpExpiresAtMs, setOtpExpiresAtMs] = useState<number | null>(null);
   const [otpCooldownUntilMs, setOtpCooldownUntilMs] = useState<number | null>(null);
   const [otpRemainingQuota, setOtpRemainingQuota] = useState<number | null>(null);
+  const [emailVerifiedToken, setEmailVerifiedToken] = useState<string | null>(null);
+  const [emailVerifiedFor, setEmailVerifiedFor] = useState<string | null>(null);
 
   // Forgot Password 6-digit OTP states
   const [resetOtpToken, setResetOtpToken] = useState<string | null>(null);
@@ -129,32 +130,30 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [lockoutState, setLockoutState] = useState<LockoutState | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
+  const wasOpenRef = useRef(false);
   const cleanupRef = useRef<(() => void) | undefined>(undefined);
-  const verifyCleanupRef = useRef<(() => void) | undefined>(undefined);
 
   useEffect(() => {
     if (!open) {
+      wasOpenRef.current = false;
       cleanupRef.current?.();
-      verifyCleanupRef.current?.();
       return;
     }
 
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    setAttemptsWarning(null);
-    setLoadingProvider(null);
-    setEmailFormMode(defaultMode);
-    if (defaultMode === "register" && initialVerifiedGmail) {
-      setAuthMethodTab("email");
-    } else if (defaultMode === "login") {
-      setAuthMethodTab("oauth");
-    }
-
-    if (!providers) {
-      onRefreshProviders?.();
-    }
-    if (isEmbeddedIframe()) {
-      prefetchOAuthUrls().then(setPrefetchedUrls);
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      setErrorMsg(null);
+      setSuccessMsg(null);
+      setAttemptsWarning(null);
+      setLoadingProvider(null);
+      setEmailFormMode(defaultMode);
+      setAuthMethodTab(defaultMode === "register" ? "email" : "oauth");
+      if (!providers) {
+        onRefreshProviders?.();
+      }
+      if (isEmbeddedIframe()) {
+        prefetchOAuthUrls().then(setPrefetchedUrls);
+      }
     }
 
     const prevOverflow = document.body.style.overflow;
@@ -168,11 +167,24 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", onKeyDown);
       cleanupRef.current?.();
-      verifyCleanupRef.current?.();
     };
-  }, [defaultMode, initialVerifiedGmail, onClose, onRefreshProviders, open, providers]);
+  }, [defaultMode, onClose, onRefreshProviders, open, providers]);
 
-  // Shared 1-second timer for OTP validity, resend cooldowns, and lockout wait
+  // Consume optional verified seed without forcing extra OAuth popups
+  useEffect(() => {
+    if (!open || !initialVerifiedGmail) return;
+    setAuthMethodTab("email");
+    setEmailFormMode("register");
+    setEmailInput(initialVerifiedGmail.email);
+    setNameInput((prev) => prev.trim() || initialVerifiedGmail.name);
+    setEmailVerifiedFor(initialVerifiedGmail.email.toLowerCase());
+    setEmailVerifiedToken(initialVerifiedGmail.verificationToken || null);
+    setEmailCheck(null);
+    setErrorMsg(null);
+    onConsumeInitialVerifiedGmail?.();
+  }, [initialVerifiedGmail, onConsumeInitialVerifiedGmail, open]);
+
+  // Shared 1-second countdown timer
   useEffect(() => {
     const needsTick =
       open &&
@@ -191,7 +203,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     return () => window.clearInterval(id);
   }, [open, otpExpiresAtMs, otpCooldownUntilMs, resetOtpExpiresAtMs, resetCooldownUntilMs, lockoutState]);
 
-  // Clear expired lockout automatically when countdown reaches 0
   useEffect(() => {
     if (lockoutState && nowMs >= lockoutState.lockedUntilMs) {
       setLockoutState(null);
@@ -199,33 +210,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   }, [lockoutState, nowMs]);
 
-  // Apply verified Gmail payload recovered from redirect
-  useEffect(() => {
-    if (!open || !initialVerifiedGmail) return;
-    setAuthMethodTab("email");
-    setEmailFormMode("register");
-    setEmailInput(initialVerifiedGmail.email);
-    setNameInput((prev) => prev.trim() || initialVerifiedGmail.name);
-    setVerifiedGmail(initialVerifiedGmail);
-    setEmailCheck(null);
-    setErrorMsg(null);
-    onConsumeInitialVerifiedGmail?.();
-  }, [initialVerifiedGmail, onConsumeInitialVerifiedGmail, open]);
-
   if (!open || typeof document === "undefined") return null;
 
   const emailEnabled = providers?.emailAuthEnabled !== false;
   const emailOtpEnabled = Boolean(providers?.emailOtpEnabled);
-  const googleConfigured = providers?.google.configured !== false;
   const maxOtpQuota = providers?.otpMaxPerWindow || 3;
   const displayedError = errorMsg || authError || null;
   const normalizedEmail = emailInput.trim().toLowerCase();
-  const isGmailAddress =
-    normalizedEmail.endsWith("@gmail.com") || normalizedEmail.endsWith("@googlemail.com");
-  const isVerifiedForCurrentEmail =
-    Boolean(verifiedGmail) && verifiedGmail?.email.toLowerCase() === normalizedEmail;
+
   const isOtpSentForCurrentEmail =
     Boolean(otpChallengeToken) && otpSentToEmail?.toLowerCase() === normalizedEmail;
+  const isEmailOtpVerified =
+    Boolean(emailVerifiedToken) && emailVerifiedFor?.toLowerCase() === normalizedEmail;
   const isResetOtpSentForCurrentEmail =
     Boolean(resetOtpToken) && resetOtpSentToEmail?.toLowerCase() === normalizedEmail;
 
@@ -245,13 +241,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     ? Math.max(0, Math.ceil((lockoutState.lockedUntilMs - nowMs) / 1000))
     : 0;
 
+  const passwordValidation = validatePasswordWithConfirm(passwordInput, confirmPasswordInput);
+
   const oauthDisabled =
     loadingProvider !== null ||
     Boolean(currentUser) ||
     switchingAccount ||
     emailSubmitting ||
-    verifyingGooglePhoto ||
     requestingOtp ||
+    verifyingOtp ||
     requestingResetOtp;
 
   const runEmailCollisionCheck = async (
@@ -305,46 +303,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     });
   };
 
-  const handleStartGoogleVerifyPhoto = async () => {
-    if (currentUser) {
-      setErrorMsg(
-        `Anda masih masuk sebagai ${currentUser.email}. Keluar dahulu sebelum mendaftarkan akun baru.`
-      );
-      return;
-    }
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    onClearAuthError?.();
-
-    if (normalizedEmail) {
-      const check = await runEmailCollisionCheck(normalizedEmail, "register");
-      if (check?.conflict && check.conflictMessage) {
-        setErrorMsg(check.conflictMessage);
-        return;
-      }
-    }
-
-    verifyCleanupRef.current?.();
-    verifyCleanupRef.current = await launchGmailVerifyWithGoogle({
-      providers,
-      loginHint: /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(normalizedEmail)
-        ? normalizedEmail
-        : undefined,
-      onStartLoading: () => setVerifyingGooglePhoto(true),
-      onStopLoading: () => setVerifyingGooglePhoto(false),
-      onVerified: (payload) => {
-        setVerifiedGmail(payload);
-        setEmailInput(payload.email);
-        setNameInput((prev) => prev.trim() || payload.name);
-        setEmailCheck(null);
-        setErrorMsg(null);
-      },
-      onError: (msg) => {
-        setErrorMsg(msg);
-      },
-    });
-  };
-
   const handleRequestRegisterOtp = async () => {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(normalizedEmail)) {
       setErrorMsg("Masukkan alamat email yang valid terlebih dahulu.");
@@ -353,6 +311,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setErrorMsg(null);
     setSuccessMsg(null);
     onClearAuthError?.();
+
+    const check = await runEmailCollisionCheck(normalizedEmail, "register");
+    if (check?.conflict && check.conflictMessage) {
+      setErrorMsg(check.conflictMessage);
+      return;
+    }
+
     setRequestingOtp(true);
     try {
       const res = await fetch("/api/auth/register/request-otp", {
@@ -389,11 +354,67 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setOtpExpiresAtMs(expMs);
       setOtpCooldownUntilMs(Date.now() + (data.resendCooldownSeconds || 60) * 1000);
       setOtpCodeInput("");
-      setSuccessMsg(`Kode OTP 6 digit telah dikirim ke ${normalizedEmail} (berlaku 5 menit).`);
+      setEmailVerifiedToken(null);
+      setEmailVerifiedFor(null);
+      setSuccessMsg(
+        `Kode OTP 6 digit telah dikirim ke ${normalizedEmail}. Periksa kotak masuk atau folder Spam (berlaku 5 menit).`
+      );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Gagal meminta kode OTP.");
+      setErrorMsg(err instanceof Error ? err.message : "Gagal mengirim kode OTP.");
     } finally {
       setRequestingOtp(false);
+    }
+  };
+
+  const handleVerifyRegisterOtp = async () => {
+    if (!isOtpSentForCurrentEmail || !otpChallengeToken) {
+      setErrorMsg("Kirim kode OTP terlebih dahulu ke alamat email Anda.");
+      return;
+    }
+    if (!/^\d{6}$/.test(otpCodeInput.trim())) {
+      setErrorMsg("Masukkan 6 digit kode OTP yang Anda terima di email.");
+      return;
+    }
+
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    onClearAuthError?.();
+    setVerifyingOtp(true);
+    try {
+      const res = await fetch("/api/auth/register/verify-otp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: normalizedEmail,
+          otpCode: otpCodeInput.trim(),
+          otpChallengeToken,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        email?: string;
+        emailVerifiedToken?: string;
+        otpChallengeToken?: string | null;
+        error?: string;
+      };
+      if (data.otpChallengeToken !== undefined) {
+        setOtpChallengeToken(data.otpChallengeToken);
+      }
+      if (!res.ok || !data.emailVerifiedToken) {
+        throw new Error(data.error || "Kode OTP tidak cocok atau sudah kedaluwarsa.");
+      }
+
+      setEmailVerifiedToken(data.emailVerifiedToken);
+      setEmailVerifiedFor(normalizedEmail);
+      setOtpChallengeToken(null);
+      setOtpExpiresAtMs(null);
+      setSuccessMsg(
+        `Email ${normalizedEmail} berhasil terverifikasi. Lengkapi profil nama dan kata sandi Anda di bawah.`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Gagal memverifikasi kode OTP.");
+    } finally {
+      setVerifyingOtp(false);
     }
   };
 
@@ -481,8 +502,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         setErrorMsg("Masukkan 6 digit kode OTP yang dikirim ke email Anda.");
         return;
       }
-      if (passwordInput.length < 8) {
-        setErrorMsg("Kata sandi baru minimal 8 karakter.");
+      if (!passwordValidation.allRequiredPassed) {
+        setErrorMsg(
+          passwordValidation.errorMessage || "Kata sandi baru belum memenuhi persyaratan keamanan."
+        );
         return;
       }
       if (confirmPasswordInput !== passwordInput) {
@@ -526,7 +549,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         setEmailFormMode("login");
         setSuccessMsg(
           data.message ||
-            "Kata sandi berhasil diperbarui & kunci akun dibuka. Silakan masuk dengan sandi baru."
+            "Kata sandi berhasil diperbarui dan kunci akun telah dibuka. Silakan masuk dengan sandi baru."
         );
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : "Gagal memperbarui kata sandi.");
@@ -536,22 +559,36 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       return;
     }
 
+    if (emailFormMode === "register") {
+      if (emailOtpEnabled && !isEmailOtpVerified) {
+        if (!isOtpSentForCurrentEmail) {
+          await handleRequestRegisterOtp();
+        } else {
+          await handleVerifyRegisterOtp();
+        }
+        return;
+      }
+
+      const cleanName = nameInput.trim();
+      if (cleanName.length < 2 || cleanName.length > 64) {
+        setErrorMsg("Nama lengkap harus antara 2 hingga 64 karakter.");
+        return;
+      }
+      if (!passwordValidation.allRequiredPassed) {
+        setErrorMsg(
+          passwordValidation.errorMessage || "Kata sandi belum memenuhi persyaratan keamanan."
+        );
+        return;
+      }
+      if (confirmPasswordInput !== passwordInput) {
+        setErrorMsg("Konfirmasi kata sandi tidak cocok. Pastikan kedua isian identik.");
+        return;
+      }
+    }
+
     const check = await runEmailCollisionCheck(normalizedEmail, emailFormMode);
     if (check?.conflict && check.conflictMessage) {
       setErrorMsg(check.conflictMessage);
-      return;
-    }
-
-    if (
-      emailFormMode === "register" &&
-      isGmailAddress &&
-      googleConfigured &&
-      !isVerifiedForCurrentEmail &&
-      !isOtpSentForCurrentEmail
-    ) {
-      setErrorMsg(
-        "Untuk mendaftar dengan Gmail, selesaikan Verifikasi Google (untuk baca foto profil) atau kirim kode OTP email terlebih dahulu."
-      );
       return;
     }
 
@@ -565,14 +602,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               email: normalizedEmail,
               name: nameInput.trim(),
               password: passwordInput,
-              ...(isVerifiedForCurrentEmail && verifiedGmail
-                ? { gmailVerificationToken: verifiedGmail.verificationToken }
-                : {}),
-              ...(isOtpSentForCurrentEmail && otpChallengeToken
-                ? {
-                    otpCode: otpCodeInput.trim(),
-                    otpChallengeToken,
-                  }
+              confirmPassword: confirmPasswordInput,
+              ...(isEmailOtpVerified && emailVerifiedToken
+                ? { emailVerifiedToken }
                 : {}),
             }
           : {
@@ -589,16 +621,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         error?: string;
         token?: string;
         user?: SaasUser;
-        otpChallengeToken?: string | null;
         locked?: boolean;
         lockedUntil?: number | null;
         retryAfterSeconds?: number;
         attemptsRemaining?: number;
         maxAttempts?: number;
       };
-      if (data.otpChallengeToken !== undefined && emailFormMode === "register") {
-        setOtpChallengeToken(data.otpChallengeToken);
-      }
       if (!res.ok) {
         if (emailFormMode === "login") {
           if (data.locked) {
@@ -619,7 +647,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           if (typeof data.attemptsRemaining === "number") {
             const maxAtt = data.maxAttempts || 3;
             setAttemptsWarning(
-              `Kata sandi salah. Sisa percobaan: ${data.attemptsRemaining} dari ${maxAtt} sebelum akun dikunci sementara.`
+              `Kata sandi tidak sesuai. Sisa percobaan: ${data.attemptsRemaining} dari ${maxAtt} sebelum akun dikunci sementara.`
             );
             setErrorMsg(null);
             return;
@@ -630,14 +658,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
       setAttemptsWarning(null);
       setLockoutState(null);
+      setEmailVerifiedToken(null);
+      setEmailVerifiedFor(null);
+      setOtpChallengeToken(null);
+      setOtpCodeInput("");
+      setPasswordInput("");
+      setConfirmPasswordInput("");
       if (data.token && data.user && onAuthSuccess) {
         onAuthSuccess(data.token, data.user);
       } else {
         onRefreshSession?.();
         onClose();
       }
-      setPasswordInput("");
-      setOtpCodeInput("");
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : "Autentikasi email gagal. Silakan coba lagi."
@@ -659,6 +691,174 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   };
 
+  const renderPasswordPolicySection = (opts: {
+    passwordId: string;
+    confirmId: string;
+    passwordLabel: string;
+    confirmLabel: string;
+    confirmPlaceholder: string;
+  }) => {
+    const strengthColor =
+      passwordValidation.strengthLevel === "strong" ||
+      passwordValidation.strengthLevel === "valid"
+        ? "bg-[#16a34a]"
+        : "bg-[#dc2626]";
+
+    return (
+      <>
+        <div>
+          <div className="flex items-center justify-between gap-2">
+            <label
+              htmlFor={opts.passwordId}
+              className="block text-xs font-semibold text-[#111216]"
+            >
+              {opts.passwordLabel}
+            </label>
+            {passwordInput.length > 0 && (
+              <span
+                className={`font-mono-tabular text-[11px] font-semibold ${
+                  passwordValidation.allRequiredPassed ? "text-[#16a34a]" : "text-[#dc2626]"
+                }`}
+              >
+                {passwordValidation.strengthLabel}
+              </span>
+            )}
+          </div>
+          <div className="relative mt-1.5">
+            <input
+              id={opts.passwordId}
+              type={showPassword ? "text" : "password"}
+              required
+              minLength={8}
+              maxLength={128}
+              autoComplete="new-password"
+              value={passwordInput}
+              onChange={(e) => setPasswordInput(e.target.value)}
+              placeholder="Min. 8 karakter, huruf besar/kecil & angka"
+              className={`min-h-[42px] w-full rounded-xl border bg-white py-2 pl-3.5 pr-10 text-xs text-[#111216] transition-colors focus:outline-none ${
+                passwordInput.length > 0 && !passwordValidation.allRequiredPassed
+                  ? "border-amber-400 focus:border-[#b91c1c]"
+                  : "border-[#e2e4ea] focus:border-[#b91c1c]"
+              }`}
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((prev) => !prev)}
+              aria-label={showPassword ? "Sembunyikan kata sandi" : "Tampilkan kata sandi"}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer rounded-lg p-1 text-[#5a606e] hover:text-[#111216]"
+            >
+              {showPassword ? (
+                <EyeOff className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <Eye className="h-4 w-4" aria-hidden="true" />
+              )}
+            </button>
+          </div>
+
+          {passwordInput.length > 0 && (
+            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#e2e4ea]">
+              <div
+                className={`h-full transition-all duration-200 ${strengthColor}`}
+                style={{ width: `${passwordValidation.strengthPercent}%` }}
+              />
+            </div>
+          )}
+
+          <ul className="mt-2 grid grid-cols-1 gap-1 sm:grid-cols-2">
+            {passwordValidation.checks.map((item) => (
+              <li
+                key={item.id}
+                className={`flex items-center gap-1.5 text-[11px] ${
+                  item.passed
+                    ? "font-medium text-[#16a34a]"
+                    : passwordInput.length > 0
+                    ? "text-[#5a606e]"
+                    : "text-[#5a606e]"
+                }`}
+              >
+                {item.passed ? (
+                  <Check className="h-3.5 w-3.5 shrink-0 text-[#16a34a]" aria-hidden="true" />
+                ) : (
+                  <span
+                    className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[#cbd0dc]"
+                    aria-hidden="true"
+                  />
+                )}
+                <span>{item.label}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        <div>
+          <label
+            htmlFor={opts.confirmId}
+            className="block text-xs font-semibold text-[#111216]"
+          >
+            {opts.confirmLabel}
+          </label>
+          <div className="relative mt-1.5">
+            <input
+              id={opts.confirmId}
+              type={showConfirmPassword ? "text" : "password"}
+              required
+              minLength={8}
+              maxLength={128}
+              autoComplete="new-password"
+              value={confirmPasswordInput}
+              onChange={(e) => setConfirmPasswordInput(e.target.value)}
+              placeholder={opts.confirmPlaceholder}
+              className={`min-h-[42px] w-full rounded-xl border bg-white py-2 pl-3.5 pr-10 text-xs text-[#111216] transition-colors focus:outline-none ${
+                passwordValidation.confirmStatus === "mismatch"
+                  ? "border-[#dc2626] focus:border-[#dc2626]"
+                  : passwordValidation.confirmStatus === "match" &&
+                    passwordValidation.allRequiredPassed
+                  ? "border-[#16a34a] focus:border-[#16a34a]"
+                  : "border-[#e2e4ea] focus:border-[#b91c1c]"
+              }`}
+            />
+            <button
+              type="button"
+              onClick={() => setShowConfirmPassword((prev) => !prev)}
+              aria-label={
+                showConfirmPassword
+                  ? "Sembunyikan konfirmasi kata sandi"
+                  : "Tampilkan konfirmasi kata sandi"
+              }
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer rounded-lg p-1 text-[#5a606e] hover:text-[#111216]"
+            >
+              {showConfirmPassword ? (
+                <EyeOff className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <Eye className="h-4 w-4" aria-hidden="true" />
+              )}
+            </button>
+          </div>
+          {passwordValidation.confirmMessage && (
+            <p
+              className={`mt-1.5 flex items-center gap-1.5 text-[11px] font-medium ${
+                passwordValidation.confirmStatus === "mismatch"
+                  ? "text-[#dc2626]"
+                  : passwordValidation.allRequiredPassed
+                  ? "text-[#16a34a]"
+                  : "text-[#5a606e]"
+              }`}
+            >
+              {passwordValidation.confirmStatus === "mismatch" ? (
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>{passwordValidation.confirmMessage}</span>
+            </p>
+          )}
+        </div>
+      </>
+    );
+  };
+
+  const registrationRequiresOtpStep1 = emailFormMode === "register" && emailOtpEnabled && !isEmailOtpVerified;
+
   return createPortal(
     <div
       className="fixed inset-0 z-[120] flex items-center justify-center bg-[#111216]/50 p-3 sm:p-5 backdrop-blur-xs overscroll-contain"
@@ -671,7 +871,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         className="bento-enter flex max-h-[92vh] w-full max-w-[840px] flex-col overflow-hidden rounded-3xl border border-[#e2e4ea] bg-white shadow-2xl md:grid md:grid-cols-12"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Left / Top Brand Showcase Panel — Aligned 100% with FiiTools Light Bento & Crimson Theme */}
+        {/* Left / Top Brand Showcase Panel — Aligned with FiiTools Light Bento & Crimson Theme */}
         <div className="relative flex flex-col justify-between border-b border-[#e2e4ea] bg-[#f8f9fb] bg-[linear-gradient(to_right,rgba(17,18,22,0.035)_1px,transparent_1px),linear-gradient(to_bottom,rgba(17,18,22,0.035)_1px,transparent_1px)] bg-[size:24px_24px] p-5 text-[#111216] sm:p-6 md:col-span-5 md:border-b-0 md:border-r md:p-7">
           <div>
             <div className="flex items-center justify-between gap-3">
@@ -704,14 +904,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
             <div className="mt-4 md:mt-7">
               <p className="font-mono-tabular text-[11px] font-bold text-[#b91c1c]">
-                WORKSPACE BUILD PRIBADI
+                Workspace Build Pribadi
               </p>
               <h3 className="font-display mt-1.5 text-lg font-bold leading-snug text-[#111216] text-balance sm:text-xl">
                 Kompilasi Web ke .APK &amp; .EXE dalam Satu Dashboard.
               </h3>
               <p className="mt-2 hidden text-xs leading-relaxed text-[#5a606e] md:block">
-                Simpan riwayat build, pantau progres secara langsung, dan hubungkan repository Anda
-                dengan kuota paket Starter gratis.
+                Daftar cepat dengan Google atau GitHub (otomatis membaca foto profil), atau daftar
+                dengan Email &amp; verifikasi OTP 6 digit.
               </p>
             </div>
           </div>
@@ -727,7 +927,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </div>
             <div className="flex items-center gap-2.5">
               <ShieldCheck className="h-4 w-4 shrink-0 text-[#16a34a]" aria-hidden="true" />
-              <span>Proteksi sandi 3x salah, OTP 5 menit, &amp; anti-bentrok</span>
+              <span>Verifikasi OTP 5 menit, validasi sandi kuat &amp; kunci 3x salah</span>
             </div>
           </div>
         </div>
@@ -741,7 +941,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 className="font-display text-lg font-bold text-[#111216] sm:text-xl"
               >
                 {authMethodTab === "oauth"
-                  ? "Masuk atau Daftar Cepat"
+                  ? "Masuk atau Daftar Instan"
                   : emailFormMode === "register"
                   ? "Daftar Akun Baru"
                   : emailFormMode === "forgot"
@@ -750,9 +950,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </h2>
               <p className="mt-1 text-xs text-[#5a606e]">
                 {authMethodTab === "oauth"
-                  ? "Pilih Google atau GitHub untuk langsung masuk ke ruang kerja Anda."
+                  ? "Gunakan Google atau GitHub untuk masuk otomatis beserta profil & foto Anda."
                   : emailFormMode === "register"
-                  ? "Daftarkan alamat Gmail Anda dengan verifikasi Google atau OTP 6 digit."
+                  ? emailOtpEnabled
+                    ? isEmailOtpVerified
+                      ? "Email terverifikasi. Lengkapi nama profil dan buat kata sandi yang kuat."
+                      : "Verifikasi email dengan kode OTP 6 digit terlebih dahulu sebelum melengkapi profil."
+                    : "Lengkapi nama profil dan buat kata sandi yang kuat untuk akun Starter Anda."
                   : emailFormMode === "forgot"
                   ? "Kami akan mengirim kode OTP 6 digit (berlaku 5 menit) ke email terdaftar Anda."
                   : "Masukkan email dan kata sandi akun FiiTools yang sudah terdaftar."}
@@ -802,7 +1006,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   setAttemptsWarning(null);
                   setEmailCheck(null);
                 }}
-                className={`min-h-[40px] cursor-pointer rounded-xl text-xs font-semibold transition-all ${
+                className={`min-h-[40px] cursor-pointer rounded-xl text-xs font-semibold whitespace-nowrap transition-all ${
                   authMethodTab === "oauth"
                     ? "bg-white text-[#111216] shadow-xs"
                     : "text-[#5a606e] hover:text-[#111216]"
@@ -816,14 +1020,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   setAuthMethodTab("email");
                   setErrorMsg(null);
                 }}
-                className={`inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-1.5 rounded-xl text-xs font-semibold transition-all ${
+                className={`inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all ${
                   authMethodTab === "email"
                     ? "bg-white text-[#111216] shadow-xs"
                     : "text-[#5a606e] hover:text-[#111216]"
                 }`}
               >
                 <Mail className="h-3.5 w-3.5 text-[#b91c1c]" aria-hidden="true" />
-                <span>Gmail &amp; Sandi</span>
+                <span>Email &amp; Sandi</span>
               </button>
             </div>
           )}
@@ -886,7 +1090,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     }}
                     className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 text-xs font-semibold text-[#5a606e] transition-colors hover:text-[#b91c1c]"
                   >
-                    <span>Atau daftar manual dengan Gmail &amp; Sandi</span>
+                    <span>Atau daftar dengan Email &amp; verifikasi OTP</span>
                     <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                 </div>
@@ -930,6 +1134,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       setSuccessMsg(null);
                       setAttemptsWarning(null);
                       setEmailCheck(null);
+                      setPasswordInput("");
+                      setConfirmPasswordInput("");
                       if (normalizedEmail) {
                         void runEmailCollisionCheck(normalizedEmail, nextMode);
                       }
@@ -943,63 +1149,90 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 </div>
               )}
 
-              {emailFormMode === "register" && (
-                <div>
-                  <label
-                    htmlFor="auth-name-input"
-                    className="block text-xs font-semibold text-[#111216]"
+              {/* Clean Typographic Step Indicator for OTP Registration */}
+              {emailFormMode === "register" && emailOtpEnabled && (
+                <div className="flex items-center gap-2 border-b border-[#e2e4ea] pb-2.5 text-[11px]">
+                  <span
+                    className={`font-semibold ${
+                      !isEmailOtpVerified ? "text-[#b91c1c]" : "text-[#16a34a]"
+                    }`}
                   >
-                    Nama Lengkap
-                  </label>
+                    {isEmailOtpVerified ? "01. Email Terverifikasi" : "01. Verifikasi Email OTP"}
+                  </span>
+                  <span className="text-[#5a606e]" aria-hidden="true">
+                    /
+                  </span>
+                  <span
+                    className={`font-semibold ${
+                      isEmailOtpVerified ? "text-[#b91c1c]" : "text-[#5a606e]"
+                    }`}
+                  >
+                    02. Profil &amp; Kata Sandi
+                  </span>
+                </div>
+              )}
+
+              {/* Email Input (disabled once OTP verified in Step 2, with Ganti option) */}
+              {emailFormMode === "register" && emailOtpEnabled && isEmailOtpVerified ? (
+                <div className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs">
+                  <div className="flex min-w-0 items-center gap-2 text-[#16a34a]">
+                    <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span className="font-mono-tabular truncate font-semibold text-[#111216]">
+                      {normalizedEmail}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEmailVerifiedToken(null);
+                      setEmailVerifiedFor(null);
+                      setOtpChallengeToken(null);
+                      setOtpCodeInput("");
+                      setSuccessMsg(null);
+                      setErrorMsg(null);
+                    }}
+                    className="shrink-0 cursor-pointer text-[11px] font-semibold text-[#5a606e] hover:text-[#b91c1c]"
+                  >
+                    Ganti Email
+                  </button>
+                </div>
+              ) : (
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="auth-email-input"
+                      className="block text-xs font-semibold text-[#111216]"
+                    >
+                      Alamat Email
+                    </label>
+                    {checkingEmail && (
+                      <span className="inline-flex items-center gap-1 text-[11px] text-[#5a606e]">
+                        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                        <span>Memeriksa...</span>
+                      </span>
+                    )}
+                  </div>
                   <input
-                    id="auth-name-input"
-                    type="text"
+                    id="auth-email-input"
+                    type="email"
                     required
-                    minLength={2}
-                    maxLength={64}
-                    value={nameInput}
-                    onChange={(e) => setNameInput(e.target.value)}
-                    placeholder="Nama Developer / Studio"
+                    value={emailInput}
+                    onChange={(e) => {
+                      setEmailInput(e.target.value);
+                      setEmailCheck(null);
+                      setErrorMsg(null);
+                      setAttemptsWarning(null);
+                    }}
+                    onBlur={() => {
+                      if (normalizedEmail && emailFormMode !== "forgot") {
+                        void runEmailCollisionCheck(normalizedEmail, emailFormMode);
+                      }
+                    }}
+                    placeholder="nama@gmail.com"
                     className="mt-1.5 min-h-[42px] w-full rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] px-3.5 py-2 text-xs text-[#111216] transition-colors focus:border-[#b91c1c] focus:bg-white focus:outline-none"
                   />
                 </div>
               )}
-
-              <div>
-                <div className="flex items-center justify-between gap-2">
-                  <label
-                    htmlFor="auth-email-input"
-                    className="block text-xs font-semibold text-[#111216]"
-                  >
-                    Alamat Gmail / Email
-                  </label>
-                  {checkingEmail && (
-                    <span className="inline-flex items-center gap-1 text-[11px] text-[#5a606e]">
-                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                      <span>Memeriksa...</span>
-                    </span>
-                  )}
-                </div>
-                <input
-                  id="auth-email-input"
-                  type="email"
-                  required
-                  value={emailInput}
-                  onChange={(e) => {
-                    setEmailInput(e.target.value);
-                    setEmailCheck(null);
-                    setErrorMsg(null);
-                    setAttemptsWarning(null);
-                  }}
-                  onBlur={() => {
-                    if (normalizedEmail && emailFormMode !== "forgot") {
-                      void runEmailCollisionCheck(normalizedEmail, emailFormMode);
-                    }
-                  }}
-                  placeholder="nama@gmail.com"
-                  className="mt-1.5 min-h-[42px] w-full rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] px-3.5 py-2 text-xs text-[#111216] transition-colors focus:border-[#b91c1c] focus:bg-white focus:outline-none"
-                />
-              </div>
 
               {/* Real-Time Anti-Collision Guidance Banner */}
               {emailFormMode !== "forgot" && emailCheck?.conflict && emailCheck.conflictMessage && (
@@ -1037,170 +1270,133 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                         }}
                         className="bento-btn-secondary min-h-[38px] bg-white px-3.5 py-1.5 text-xs font-semibold"
                       >
-                        Pindah ke Tab Masuk Email
+                        Pindah ke Masuk Akun
                       </button>
                     )}
                   </div>
                 </div>
               )}
 
-              {/* Register Verification, Google Photo Reader & Transactional Gmail SMTP OTP */}
-              {emailFormMode === "register" && !emailCheck?.conflict && (
+              {/* REGISTRATION STEP 1: Direct OTP Request & Verification */}
+              {registrationRequiresOtpStep1 && !emailCheck?.conflict && (
                 <div className="space-y-3 rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] p-3.5">
-                  {isVerifiedForCurrentEmail && verifiedGmail ? (
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="flex min-w-0 items-center gap-3">
-                        {verifiedGmail.avatarUrl ? (
-                          <img
-                            src={verifiedGmail.avatarUrl}
-                            alt={verifiedGmail.name || verifiedGmail.email}
-                            referrerPolicy="no-referrer"
-                            className="h-11 w-11 shrink-0 rounded-full border-2 border-[#16a34a] object-cover"
-                          />
-                        ) : (
-                          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#16a34a] text-sm font-bold text-white">
-                            {(verifiedGmail.name || verifiedGmail.email).slice(0, 1).toUpperCase()}
-                          </div>
-                        )}
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 text-xs font-bold text-[#16a34a]">
-                            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                            <span>Gmail &amp; Foto Google Terverifikasi</span>
-                          </div>
-                          <p className="font-mono-tabular truncate text-[11px] font-semibold text-[#111216]">
-                            {verifiedGmail.email}
-                          </p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setVerifiedGmail(null)}
-                        className="shrink-0 cursor-pointer text-[11px] font-semibold text-[#5a606e] hover:text-[#b91c1c]"
-                      >
-                        Ganti
-                      </button>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-[11px] text-[#5a606e]">
+                      <p className="font-semibold text-[#111216]">Verifikasi Kode OTP Email</p>
+                      <p className="font-mono-tabular mt-0.5">
+                        Berlaku 5 menit · Maks {maxOtpQuota}x kirim / 15 menit
+                        {otpRemainingQuota !== null
+                          ? ` · Sisa ${otpRemainingQuota}/${maxOtpQuota}`
+                          : ""}
+                      </p>
                     </div>
-                  ) : (
-                    <>
-                      <div className="flex items-start gap-2.5">
-                        <UserCheck
-                          className="mt-0.5 h-4 w-4 shrink-0 text-[#b91c1c]"
-                          aria-hidden="true"
-                        />
-                        <div className="min-w-0 text-[11px] leading-relaxed text-[#5a606e]">
-                          <p className="font-semibold text-[#111216]">
-                            {isGmailAddress
-                              ? "Verifikasi Gmail & Baca Foto Profil Google"
-                              : "Verifikasi Kepemilikan Email"}
-                          </p>
-                          <p className="mt-0.5">
-                            {isGmailAddress
-                              ? "Verifikasi akun Google Anda (untuk membaca foto profil) atau kirim OTP 6 digit dengan masa berlaku 5 menit."
-                              : "Verifikasi kepemilikan email sebelum membuat kata sandi akun baru."}
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-col gap-2 sm:flex-row">
-                        {googleConfigured && (
-                          <button
-                            type="button"
-                            disabled={oauthDisabled}
-                            onClick={handleStartGoogleVerifyPhoto}
-                            className="bento-btn-secondary flex min-h-[42px] flex-1 items-center justify-center gap-2 bg-white px-3.5 py-2 text-xs font-semibold text-[#111216] hover:border-[#b91c1c] disabled:opacity-55"
-                          >
-                            {verifyingGooglePhoto ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#b91c1c]" />
-                            ) : (
-                              <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                                <path
-                                  fill="#EA4335"
-                                  d="M12 10.2v3.9h5.4c-.2 1.2-1.4 3.6-5.4 3.6-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.7 3.1 14.6 2 12 2 6.5 2 2 6.5 2 12s4.5 10 10 10c5.8 0 9.6-4.1 9.6-9.8 0-.7-.1-1.3-.2-2H12z"
-                                />
-                              </svg>
-                            )}
-                            <span className="whitespace-nowrap">
-                              {verifyingGooglePhoto
-                                ? "Memverifikasi..."
-                                : "Autentikasi Google & Foto"}
-                            </span>
-                          </button>
-                        )}
-
-                        {emailOtpEnabled && (
-                          <button
-                            type="button"
-                            disabled={oauthDisabled || !normalizedEmail || regCooldownSec > 0}
-                            onClick={handleRequestRegisterOtp}
-                            className="bento-btn-secondary flex min-h-[42px] items-center justify-center gap-1.5 bg-white px-3.5 py-2 text-xs font-semibold text-[#111216] whitespace-nowrap disabled:opacity-55"
-                          >
-                            {requestingOtp && (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#b91c1c]" />
-                            )}
-                            <span>
-                              {regCooldownSec > 0
-                                ? `Tunggu ${regCooldownSec}d`
-                                : isOtpSentForCurrentEmail
-                                ? "Kirim Ulang OTP"
-                                : "Kirim OTP Email"}
-                            </span>
-                          </button>
-                        )}
-                      </div>
-
-                      {emailOtpEnabled && otpRemainingQuota !== null && (
-                        <p className="font-mono-tabular text-[11px] text-[#5a606e]">
-                          Sisa kuota kirim OTP periode ini: {otpRemainingQuota}/{maxOtpQuota} kali
-                        </p>
+                    <button
+                      type="button"
+                      disabled={oauthDisabled || !normalizedEmail || regCooldownSec > 0}
+                      onClick={handleRequestRegisterOtp}
+                      className="bento-btn-secondary inline-flex min-h-[38px] items-center gap-1.5 bg-white px-3.5 py-1.5 text-xs font-semibold text-[#111216] whitespace-nowrap disabled:opacity-55"
+                    >
+                      {requestingOtp && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[#b91c1c]" />
                       )}
+                      <span>
+                        {regCooldownSec > 0
+                          ? `Kirim Ulang (${regCooldownSec}d)`
+                          : isOtpSentForCurrentEmail
+                          ? "Kirim Ulang OTP"
+                          : "Kirim Kode OTP"}
+                      </span>
+                    </button>
+                  </div>
 
-                      {isOtpSentForCurrentEmail && (
-                        <div className="border-t border-[#e2e4ea] pt-2.5">
-                          <div className="flex items-center justify-between gap-2 text-[11px]">
-                            <label
-                              htmlFor="auth-otp-input"
-                              className="font-semibold text-[#111216]"
-                            >
-                              Kode OTP 6-Digit
-                            </label>
-                            <span
-                              className={`font-mono-tabular inline-flex items-center gap-1 font-semibold ${
-                                regOtpValidSec > 0 ? "text-[#b91c1c]" : "text-[#dc2626]"
-                              }`}
-                            >
-                              <Clock className="h-3 w-3" aria-hidden="true" />
-                              {regOtpValidSec > 0
-                                ? `Berlaku ${formatCountdownSeconds(regOtpValidSec)}`
-                                : "Kedaluwarsa"}
-                            </span>
-                          </div>
-                          <input
-                            id="auth-otp-input"
-                            type="text"
-                            inputMode="numeric"
-                            autoComplete="one-time-code"
-                            maxLength={6}
-                            required
-                            value={otpCodeInput}
-                            onChange={(e) =>
-                              setOtpCodeInput(e.target.value.replace(/\D/g, "").slice(0, 6))
-                            }
-                            placeholder="123456"
-                            className="font-mono-tabular mt-1.5 min-h-[42px] w-full rounded-xl border border-[#e2e4ea] bg-white px-3.5 py-2 text-center text-sm font-bold tracking-[0.35em] text-[#111216] focus:border-[#b91c1c] focus:outline-none"
-                          />
-                        </div>
-                      )}
-                    </>
+                  {isOtpSentForCurrentEmail && (
+                    <div className="space-y-2.5 border-t border-[#e2e4ea] pt-3">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <label
+                          htmlFor="auth-otp-input"
+                          className="font-semibold text-[#111216]"
+                        >
+                          Kode OTP 6-Digit
+                        </label>
+                        <span
+                          className={`font-mono-tabular inline-flex items-center gap-1 font-semibold ${
+                            regOtpValidSec > 0 ? "text-[#b91c1c]" : "text-[#dc2626]"
+                          }`}
+                        >
+                          <Clock className="h-3 w-3" aria-hidden="true" />
+                          {regOtpValidSec > 0
+                            ? `Berlaku ${formatCountdownSeconds(regOtpValidSec)}`
+                            : "Kedaluwarsa"}
+                        </span>
+                      </div>
+                      <input
+                        id="auth-otp-input"
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        maxLength={6}
+                        required
+                        value={otpCodeInput}
+                        onChange={(e) =>
+                          setOtpCodeInput(e.target.value.replace(/\D/g, "").slice(0, 6))
+                        }
+                        placeholder="123456"
+                        className="font-mono-tabular min-h-[44px] w-full rounded-xl border border-[#e2e4ea] bg-white px-3.5 py-2 text-center text-base font-bold tracking-[0.35em] text-[#111216] focus:border-[#b91c1c] focus:outline-none"
+                      />
+                    </div>
                   )}
                 </div>
               )}
 
-              {/* Forgot Password Step-by-Step Card */}
+              {/* Info banner when SMTP not yet set on preview server */}
+              {emailFormMode === "register" && !emailOtpEnabled && !emailCheck?.conflict && (
+                <div className="rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] p-3 text-[11px] leading-relaxed text-[#5a606e]">
+                  Layanan OTP email aktif setelah <span className="font-mono-tabular font-semibold text-[#111216]">GMAIL_SMTP_USER</span> &amp; <span className="font-mono-tabular font-semibold text-[#111216]">GMAIL_SMTP_APP_PASSWORD</span> dipasang di server. Anda tetap dapat mendaftar atau masuk lewat tab Google / GitHub.
+                </div>
+              )}
+
+              {/* REGISTRATION STEP 2: Profile Name + Strong Password & Confirm Password */}
+              {emailFormMode === "register" &&
+                (!emailOtpEnabled || isEmailOtpVerified) &&
+                !emailCheck?.conflict && (
+                  <div className="space-y-3.5">
+                    <div>
+                      <label
+                        htmlFor="auth-name-input"
+                        className="block text-xs font-semibold text-[#111216]"
+                      >
+                        Nama Lengkap / Profil
+                      </label>
+                      <input
+                        id="auth-name-input"
+                        type="text"
+                        required
+                        minLength={2}
+                        maxLength={64}
+                        autoComplete="name"
+                        value={nameInput}
+                        onChange={(e) => setNameInput(e.target.value)}
+                        placeholder="Masukkan nama lengkap atau nama studio Anda"
+                        className="mt-1.5 min-h-[42px] w-full rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] px-3.5 py-2 text-xs text-[#111216] transition-colors focus:border-[#b91c1c] focus:bg-white focus:outline-none"
+                      />
+                    </div>
+
+                    {renderPasswordPolicySection({
+                      passwordId: "register-password-input",
+                      confirmId: "register-confirm-password-input",
+                      passwordLabel: "Kata Sandi",
+                      confirmLabel: "Ulangi Kata Sandi",
+                      confirmPlaceholder: "Ketik ulang kata sandi yang sama",
+                    })}
+                  </div>
+                )}
+
+              {/* FORGOT PASSWORD: Request OTP + Verify OTP + New Password & Confirm */}
               {emailFormMode === "forgot" && (
                 <div className="space-y-3 rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] p-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="text-[11px] text-[#5a606e]">
-                      <p className="font-semibold text-[#111216]">Kirim OTP Reset ke Gmail / Email</p>
+                      <p className="font-semibold text-[#111216]">Kirim OTP Reset ke Email</p>
                       <p className="font-mono-tabular mt-0.5">
                         Maks {maxOtpQuota}x kirim per 15 menit · Masa berlaku 5 menit
                         {resetRemainingQuota !== null
@@ -1264,84 +1460,20 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                         />
                       </div>
 
-                      <div>
-                        <label
-                          htmlFor="reset-new-password"
-                          className="block text-xs font-semibold text-[#111216]"
-                        >
-                          Kata Sandi Baru
-                        </label>
-                        <div className="relative mt-1.5">
-                          <input
-                            id="reset-new-password"
-                            type={showPassword ? "text" : "password"}
-                            required
-                            minLength={8}
-                            value={passwordInput}
-                            onChange={(e) => setPasswordInput(e.target.value)}
-                            placeholder="Minimal 8 karakter"
-                            className="min-h-[42px] w-full rounded-xl border border-[#e2e4ea] bg-white py-2 pl-3.5 pr-10 text-xs text-[#111216] focus:border-[#b91c1c] focus:outline-none"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setShowPassword((prev) => !prev)}
-                            aria-label={
-                              showPassword ? "Sembunyikan kata sandi" : "Tampilkan kata sandi"
-                            }
-                            className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1 text-[#5a606e] hover:text-[#111216]"
-                          >
-                            {showPassword ? (
-                              <EyeOff className="h-4 w-4" aria-hidden="true" />
-                            ) : (
-                              <Eye className="h-4 w-4" aria-hidden="true" />
-                            )}
-                          </button>
-                        </div>
-                      </div>
-
-                      <div>
-                        <label
-                          htmlFor="reset-confirm-password"
-                          className="block text-xs font-semibold text-[#111216]"
-                        >
-                          Ulangi Kata Sandi Baru
-                        </label>
-                        <div className="relative mt-1.5">
-                          <input
-                            id="reset-confirm-password"
-                            type={showConfirmPassword ? "text" : "password"}
-                            required
-                            minLength={8}
-                            value={confirmPasswordInput}
-                            onChange={(e) => setConfirmPasswordInput(e.target.value)}
-                            placeholder="Ketik ulang kata sandi baru"
-                            className="min-h-[42px] w-full rounded-xl border border-[#e2e4ea] bg-white py-2 pl-3.5 pr-10 text-xs text-[#111216] focus:border-[#b91c1c] focus:outline-none"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setShowConfirmPassword((prev) => !prev)}
-                            aria-label={
-                              showConfirmPassword
-                                ? "Sembunyikan konfirmasi kata sandi"
-                                : "Tampilkan konfirmasi kata sandi"
-                            }
-                            className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1 text-[#5a606e] hover:text-[#111216]"
-                          >
-                            {showConfirmPassword ? (
-                              <EyeOff className="h-4 w-4" aria-hidden="true" />
-                            ) : (
-                              <Eye className="h-4 w-4" aria-hidden="true" />
-                            )}
-                          </button>
-                        </div>
-                      </div>
+                      {renderPasswordPolicySection({
+                        passwordId: "reset-new-password",
+                        confirmId: "reset-confirm-password",
+                        passwordLabel: "Kata Sandi Baru",
+                        confirmLabel: "Ulangi Kata Sandi Baru",
+                        confirmPlaceholder: "Ketik ulang kata sandi baru",
+                      })}
                     </div>
                   )}
                 </div>
               )}
 
-              {/* Standard Password Field for Login & Register */}
-              {emailFormMode !== "forgot" && (
+              {/* LOGIN: Standard Password Field */}
+              {emailFormMode === "login" && (
                 <div>
                   <div className="flex items-center justify-between gap-2">
                     <label
@@ -1350,15 +1482,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     >
                       Kata Sandi
                     </label>
-                    {emailFormMode === "login" && (
-                      <button
-                        type="button"
-                        onClick={() => openForgotPasswordMode(emailInput)}
-                        className="cursor-pointer text-[11px] font-semibold text-[#b91c1c] hover:underline"
-                      >
-                        Lupa kata sandi?
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => openForgotPasswordMode(emailInput)}
+                      className="cursor-pointer text-[11px] font-semibold text-[#b91c1c] hover:underline"
+                    >
+                      Lupa kata sandi?
+                    </button>
                   </div>
                   <div className="relative mt-1.5">
                     <input
@@ -1366,17 +1496,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       type={showPassword ? "text" : "password"}
                       required
                       minLength={8}
-                      disabled={emailFormMode === "login" && lockoutSec > 0}
+                      autoComplete="current-password"
+                      disabled={lockoutSec > 0}
                       value={passwordInput}
                       onChange={(e) => setPasswordInput(e.target.value)}
-                      placeholder="Minimal 8 karakter"
+                      placeholder="Masukkan kata sandi Anda"
                       className="min-h-[42px] w-full rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] py-2 pl-3.5 pr-10 text-xs text-[#111216] transition-colors focus:border-[#b91c1c] focus:bg-white focus:outline-none disabled:opacity-60"
                     />
                     <button
                       type="button"
                       onClick={() => setShowPassword((prev) => !prev)}
                       aria-label={showPassword ? "Sembunyikan kata sandi" : "Tampilkan kata sandi"}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1 text-[#5a606e] hover:text-[#111216]"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer rounded-lg p-1 text-[#5a606e] hover:text-[#111216]"
                     >
                       {showPassword ? (
                         <EyeOff className="h-4 w-4" aria-hidden="true" />
@@ -1388,7 +1519,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 </div>
               )}
 
-              {/* 3x Wrong Password Lockout Alert with Reset Password CTA & Live Countdown */}
+              {/* 3x Wrong Password Lockout Alert */}
               {emailFormMode === "login" && lockoutState && lockoutSec > 0 && (
                 <div className="rounded-2xl border border-red-200 bg-red-50 p-3.5 text-xs text-[#991b1b]">
                   <div className="flex items-start gap-2.5">
@@ -1437,20 +1568,40 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 disabled={
                   oauthDisabled ||
                   Boolean(emailCheck?.conflict && emailFormMode !== "forgot") ||
-                  (emailFormMode === "login" && lockoutSec > 0)
+                  (emailFormMode === "login" && lockoutSec > 0) ||
+                  (registrationRequiresOtpStep1 &&
+                    isOtpSentForCurrentEmail &&
+                    otpCodeInput.trim().length !== 6) ||
+                  (registrationRequiresOtpStep1 && !isOtpSentForCurrentEmail && regCooldownSec > 0) ||
+                  (emailFormMode === "register" &&
+                    (!emailOtpEnabled || isEmailOtpVerified) &&
+                    (!passwordValidation.allRequiredPassed ||
+                      confirmPasswordInput !== passwordInput)) ||
+                  (emailFormMode === "forgot" &&
+                    isResetOtpSentForCurrentEmail &&
+                    (!passwordValidation.allRequiredPassed ||
+                      confirmPasswordInput !== passwordInput))
                 }
                 className="bento-btn-primary flex min-h-[46px] w-full items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-55"
               >
-                {emailSubmitting && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                {(emailSubmitting || verifyingOtp || requestingOtp || requestingResetOtp) && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                )}
                 <span>
-                  {emailSubmitting
+                  {verifyingOtp
+                    ? "Memverifikasi OTP..."
+                    : emailSubmitting
                     ? "Memproses..."
+                    : registrationRequiresOtpStep1
+                    ? isOtpSentForCurrentEmail
+                      ? "Verifikasi Kode OTP & Lanjut"
+                      : "Kirim Kode OTP Verifikasi"
                     : emailFormMode === "forgot"
                     ? isResetOtpSentForCurrentEmail
-                      ? "Simpan Sandi Baru & Buka Akun"
+                      ? "Simpan Kata Sandi Baru & Buka Akun"
                       : "Kirim Kode OTP Reset"
                     : emailFormMode === "register"
-                    ? "Selesaikan Pendaftaran Starter"
+                    ? "Selesaikan Pendaftaran Akun"
                     : "Masuk ke Workspace"}
                 </span>
               </button>

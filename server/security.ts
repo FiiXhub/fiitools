@@ -149,6 +149,7 @@ export function resolveSaasSession(req: Request): SaasSessionPayload | null {
 export type OAuthFlowIntent = "login" | "connect_github" | "verify_gmail_register";
 
 export const GMAIL_VERIFY_COOKIE_NAME = "fiitools_gmail_verify";
+export const EMAIL_OTP_VERIFIED_COOKIE_NAME = "fiitools_email_otp_verified";
 export const OTP_CHALLENGE_COOKIE_NAME = "fiitools_otp_challenge";
 export const OTP_RESET_COOKIE_NAME = "fiitools_reset_otp_challenge";
 export const OTP_EXPIRY_SECONDS = 300; // 5 menit masa berlaku OTP
@@ -162,6 +163,11 @@ export interface OtpChallengePayload {
   nonce: string;
   attemptsLeft: number;
   purpose?: OtpChallengePurpose;
+  exp: number;
+}
+
+export interface EmailOtpVerifiedPayload {
+  email: string;
   exp: number;
 }
 
@@ -270,6 +276,52 @@ export function sanitizeGoogleAvatarUrl(raw: unknown): string | null {
   } catch {
     return null;
   }
+}
+
+export function sealEmailOtpVerifiedToken(payload: EmailOtpVerifiedPayload): string {
+  return sealGenericToken({
+    email: payload.email.trim().toLowerCase(),
+    exp: payload.exp,
+  });
+}
+
+export function unsealEmailOtpVerifiedToken(token: string): EmailOtpVerifiedPayload | null {
+  const parsed = unsealGenericToken<EmailOtpVerifiedPayload>(token);
+  if (!parsed || typeof parsed.email !== "string") {
+    return null;
+  }
+  return {
+    email: parsed.email.trim().toLowerCase(),
+    exp: parsed.exp,
+  };
+}
+
+export function validateStrongPassword(password: string): { valid: boolean; error?: string } {
+  if (typeof password !== "string" || password.length < 8) {
+    return { valid: false, error: "Kata sandi minimal 8 karakter." };
+  }
+  if (password.length > 128) {
+    return { valid: false, error: "Kata sandi maksimal 128 karakter." };
+  }
+  if (password !== password.trim()) {
+    return {
+      valid: false,
+      error: "Kata sandi tidak boleh diawali atau diakhiri spasi.",
+    };
+  }
+  if (!/[a-z]/.test(password) || !/[A-Z]/.test(password)) {
+    return {
+      valid: false,
+      error: "Kata sandi wajib menggabungkan huruf besar dan huruf kecil (A–Z, a–z).",
+    };
+  }
+  if (!/\d/.test(password)) {
+    return {
+      valid: false,
+      error: "Kata sandi wajib mengandung minimal 1 angka (0–9).",
+    };
+  }
+  return { valid: true };
 }
 
 export function sealGmailVerificationToken(payload: GmailVerificationPayload): string {
