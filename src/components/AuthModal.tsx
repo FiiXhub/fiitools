@@ -6,6 +6,7 @@ import {
   ArrowRight,
   Check,
   CheckCircle2,
+  ClipboardPaste,
   Clock,
   Eye,
   EyeOff,
@@ -691,6 +692,29 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   };
 
+  const handlePasteOtpCode = async (target: "register" | "reset") => {
+    try {
+      if (typeof navigator === "undefined" || !navigator.clipboard?.readText) {
+        setErrorMsg("Browser tidak mengizinkan tempel otomatis. Tempel manual ke kotak kode OTP.");
+        return;
+      }
+      const raw = await navigator.clipboard.readText();
+      const digits = (raw.match(/\d{6}/)?.[0] || raw.replace(/\D/g, "").slice(0, 6)).trim();
+      if (!digits) {
+        setErrorMsg("Tidak ada kode 6 digit di clipboard Anda.");
+        return;
+      }
+      setErrorMsg(null);
+      if (target === "register") {
+        setOtpCodeInput(digits);
+      } else {
+        setResetOtpCode(digits);
+      }
+    } catch {
+      setErrorMsg("Izinkan akses clipboard atau tempel manual ke kotak kode OTP.");
+    }
+  };
+
   const renderPasswordPolicySection = (opts: {
     passwordId: string;
     confirmId: string;
@@ -1236,9 +1260,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
               {/* Real-Time Anti-Collision Guidance Banner */}
               {emailFormMode !== "forgot" && emailCheck?.conflict && emailCheck.conflictMessage && (
-                <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-950">
-                  <p className="font-semibold">Akun Sudah Terdaftar dengan Metode Lain</p>
-                  <p className="mt-1 leading-relaxed text-amber-900">
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-snug text-amber-950">
+                  <p className="font-semibold">Metode Login Terhubung</p>
+                  <p className="mt-1 text-amber-900">
                     {emailCheck.conflictMessage}
                   </p>
                   <div className="mt-2.5 flex flex-wrap gap-2">
@@ -1277,14 +1301,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 </div>
               )}
 
-              {/* REGISTRATION STEP 1: Direct OTP Request & Verification */}
+              {/* REGISTRATION STEP 1: Compact Single-Row OTP Verification Card */}
               {registrationRequiresOtpStep1 && !emailCheck?.conflict && (
-                <div className="space-y-3 rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] p-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-[11px] text-[#5a606e]">
-                      <p className="font-semibold text-[#111216]">Verifikasi Kode OTP Email</p>
-                      <p className="font-mono-tabular mt-0.5">
-                        Berlaku 5 menit · Maks {maxOtpQuota}x kirim / 15 menit
+                <div className="space-y-3 rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] p-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1 text-[11px] leading-tight text-[#5a606e]">
+                      <p className="truncate font-semibold text-[#111216]">
+                        Verifikasi Kode OTP Email
+                      </p>
+                      <p className="font-mono-tabular mt-1 truncate">
+                        Berlaku 5 mnt · Maks {maxOtpQuota}x/15 mnt
                         {otpRemainingQuota !== null
                           ? ` · Sisa ${otpRemainingQuota}/${maxOtpQuota}`
                           : ""}
@@ -1294,23 +1320,23 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       type="button"
                       disabled={oauthDisabled || !normalizedEmail || regCooldownSec > 0}
                       onClick={handleRequestRegisterOtp}
-                      className="bento-btn-secondary inline-flex min-h-[38px] items-center gap-1.5 bg-white px-3.5 py-1.5 text-xs font-semibold text-[#111216] whitespace-nowrap disabled:opacity-55"
+                      className="bento-btn-secondary inline-flex min-h-[38px] shrink-0 items-center gap-1.5 bg-white px-3.5 py-1.5 text-xs font-semibold text-[#111216] whitespace-nowrap disabled:opacity-55"
                     >
                       {requestingOtp && (
                         <Loader2 className="h-3.5 w-3.5 animate-spin text-[#b91c1c]" />
                       )}
                       <span>
                         {regCooldownSec > 0
-                          ? `Kirim Ulang (${regCooldownSec}d)`
+                          ? `Ulang (${regCooldownSec}d)`
                           : isOtpSentForCurrentEmail
-                          ? "Kirim Ulang OTP"
+                          ? "Kirim Ulang"
                           : "Kirim Kode OTP"}
                       </span>
                     </button>
                   </div>
 
                   {isOtpSentForCurrentEmail && (
-                    <div className="space-y-2.5 border-t border-[#e2e4ea] pt-3">
+                    <div className="space-y-2 border-t border-[#e2e4ea] pt-2.5">
                       <div className="flex items-center justify-between gap-2 text-[11px]">
                         <label
                           htmlFor="auth-otp-input"
@@ -1329,20 +1355,31 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                             : "Kedaluwarsa"}
                         </span>
                       </div>
-                      <input
-                        id="auth-otp-input"
-                        type="text"
-                        inputMode="numeric"
-                        autoComplete="one-time-code"
-                        maxLength={6}
-                        required
-                        value={otpCodeInput}
-                        onChange={(e) =>
-                          setOtpCodeInput(e.target.value.replace(/\D/g, "").slice(0, 6))
-                        }
-                        placeholder="123456"
-                        className="font-mono-tabular min-h-[44px] w-full rounded-xl border border-[#e2e4ea] bg-white px-3.5 py-2 text-center text-base font-bold tracking-[0.35em] text-[#111216] focus:border-[#b91c1c] focus:outline-none"
-                      />
+                      <div className="flex items-center gap-2">
+                        <input
+                          id="auth-otp-input"
+                          type="text"
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
+                          maxLength={6}
+                          required
+                          value={otpCodeInput}
+                          onChange={(e) =>
+                            setOtpCodeInput(e.target.value.replace(/\D/g, "").slice(0, 6))
+                          }
+                          placeholder="123456"
+                          className="font-mono-tabular min-h-[42px] min-w-0 flex-1 rounded-xl border border-[#e2e4ea] bg-white px-3.5 py-2 text-center text-base font-bold tracking-[0.32em] text-[#111216] focus:border-[#b91c1c] focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handlePasteOtpCode("register")}
+                          title="Tempel 6 digit kode dari clipboard"
+                          className="bento-btn-secondary inline-flex min-h-[42px] shrink-0 items-center gap-1.5 bg-white px-3 py-2 text-xs font-semibold text-[#111216] whitespace-nowrap"
+                        >
+                          <ClipboardPaste className="h-3.5 w-3.5 text-[#b91c1c]" aria-hidden="true" />
+                          <span>Tempel</span>
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -1391,16 +1428,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   </div>
                 )}
 
-              {/* FORGOT PASSWORD: Request OTP + Verify OTP + New Password & Confirm */}
+              {/* FORGOT PASSWORD: Compact Single-Row OTP Request + Verify OTP + New Password */}
               {emailFormMode === "forgot" && (
-                <div className="space-y-3 rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] p-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-[11px] text-[#5a606e]">
-                      <p className="font-semibold text-[#111216]">Kirim OTP Reset ke Email</p>
-                      <p className="font-mono-tabular mt-0.5">
-                        Maks {maxOtpQuota}x kirim per 15 menit · Masa berlaku 5 menit
+                <div className="space-y-3 rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] p-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1 text-[11px] leading-tight text-[#5a606e]">
+                      <p className="truncate font-semibold text-[#111216]">Kirim OTP Reset ke Email</p>
+                      <p className="font-mono-tabular mt-1 truncate">
+                        Berlaku 5 mnt · Maks {maxOtpQuota}x/15 mnt
                         {resetRemainingQuota !== null
-                          ? ` · Sisa: ${resetRemainingQuota}/${maxOtpQuota}`
+                          ? ` · Sisa ${resetRemainingQuota}/${maxOtpQuota}`
                           : ""}
                       </p>
                     </div>
@@ -1408,16 +1445,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       type="button"
                       disabled={oauthDisabled || !normalizedEmail || resetCooldownSec > 0}
                       onClick={handleRequestResetOtp}
-                      className="bento-btn-secondary inline-flex min-h-[38px] items-center gap-1.5 bg-white px-3.5 py-1.5 text-xs font-semibold text-[#111216] whitespace-nowrap disabled:opacity-55"
+                      className="bento-btn-secondary inline-flex min-h-[38px] shrink-0 items-center gap-1.5 bg-white px-3.5 py-1.5 text-xs font-semibold text-[#111216] whitespace-nowrap disabled:opacity-55"
                     >
                       {requestingResetOtp && (
                         <Loader2 className="h-3.5 w-3.5 animate-spin text-[#b91c1c]" />
                       )}
                       <span>
                         {resetCooldownSec > 0
-                          ? `Kirim Ulang (${resetCooldownSec}d)`
+                          ? `Ulang (${resetCooldownSec}d)`
                           : isResetOtpSentForCurrentEmail
-                          ? "Kirim Ulang OTP"
+                          ? "Kirim Ulang"
                           : "Kirim Kode OTP"}
                       </span>
                     </button>
@@ -1444,20 +1481,31 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                               : "Kedaluwarsa — minta kode baru"}
                           </span>
                         </div>
-                        <input
-                          id="reset-otp-input"
-                          type="text"
-                          inputMode="numeric"
-                          autoComplete="one-time-code"
-                          maxLength={6}
-                          required
-                          value={resetOtpCode}
-                          onChange={(e) =>
-                            setResetOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))
-                          }
-                          placeholder="123456"
-                          className="font-mono-tabular mt-1.5 min-h-[42px] w-full rounded-xl border border-[#e2e4ea] bg-white px-3.5 py-2 text-center text-sm font-bold tracking-[0.35em] text-[#111216] focus:border-[#b91c1c] focus:outline-none"
-                        />
+                        <div className="mt-1.5 flex items-center gap-2">
+                          <input
+                            id="reset-otp-input"
+                            type="text"
+                            inputMode="numeric"
+                            autoComplete="one-time-code"
+                            maxLength={6}
+                            required
+                            value={resetOtpCode}
+                            onChange={(e) =>
+                              setResetOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))
+                            }
+                            placeholder="123456"
+                            className="font-mono-tabular min-h-[42px] min-w-0 flex-1 rounded-xl border border-[#e2e4ea] bg-white px-3.5 py-2 text-center text-sm font-bold tracking-[0.32em] text-[#111216] focus:border-[#b91c1c] focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void handlePasteOtpCode("reset")}
+                            title="Tempel 6 digit kode dari clipboard"
+                            className="bento-btn-secondary inline-flex min-h-[42px] shrink-0 items-center gap-1.5 bg-white px-3 py-2 text-xs font-semibold text-[#111216] whitespace-nowrap"
+                          >
+                            <ClipboardPaste className="h-3.5 w-3.5 text-[#b91c1c]" aria-hidden="true" />
+                            <span>Tempel</span>
+                          </button>
+                        </div>
                       </div>
 
                       {renderPasswordPolicySection({
@@ -1609,16 +1657,34 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           )}
 
           {successMsg && (
-            <div className="mt-4 flex items-start gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs text-[#16a34a]">
-              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-              <span className="break-words leading-relaxed">{successMsg}</span>
+            <div className="mt-3 flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-xs leading-snug text-[#16a34a]">
+              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="break-words">{successMsg}</span>
             </div>
           )}
 
           {displayedError && (
-            <div className="mt-4 flex items-start gap-2 rounded-2xl border border-red-200 bg-red-50 p-3.5 text-xs text-[#dc2626]">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-              <span className="break-words leading-relaxed">{displayedError}</span>
+            <div className="mt-3 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs leading-snug text-[#dc2626]">
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <div className="min-w-0 flex-1">
+                <p className="break-words">{displayedError}</p>
+                {authMethodTab === "oauth" &&
+                  /Email & Sandi/i.test(displayedError) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthMethodTab("email");
+                        setEmailFormMode("login");
+                        setErrorMsg(null);
+                        onClearAuthError?.();
+                      }}
+                      className="mt-1.5 inline-flex cursor-pointer items-center gap-1 text-[11px] font-semibold text-[#111216] hover:text-[#b91c1c] hover:underline"
+                    >
+                      <span>Buka Tab Email &amp; Sandi</span>
+                      <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  )}
+              </div>
             </div>
           )}
 

@@ -197,41 +197,172 @@ function isGmailDomain(email: string): boolean {
 
 function buildOtpEmailContent(input: {
   name: string;
+  toEmail: string;
   otpCode: string;
   purpose: "register" | "reset_password";
+  appBaseUrl: string;
 }) {
   const safeName = input.name.replace(/[<>&"]/g, "") || "Developer";
+  const safeEmail = input.toEmail.replace(/[<>&"]/g, "");
+  const safeAppUrl = /^https?:\/\//i.test(input.appBaseUrl)
+    ? input.appBaseUrl
+    : "https://fiitools.web.id";
   const isReset = input.purpose === "reset_password";
   const subject = isReset
-    ? `${input.otpCode} adalah kode OTP Reset Kata Sandi FiiTools Anda`
-    : `${input.otpCode} adalah kode verifikasi pendaftaran FiiTools Anda`;
+    ? `${input.otpCode} — Kode OTP Reset Kata Sandi FiiTools`
+    : `${input.otpCode} — Kode Verifikasi Pendaftaran FiiTools`;
+  const kicker = isReset ? "PEMULIHAN KATA SANDI" : "VERIFIKASI AKUN BARU";
   const heading = isReset
-    ? "Kode OTP Reset Kata Sandi"
-    : "Kode Verifikasi Pendaftaran Akun";
+    ? "Verifikasi Reset Kata Sandi"
+    : "Konfirmasi Pendaftaran Akun";
   const lead = isReset
-    ? "Kami menerima permintaan untuk mengatur ulang kata sandi akun FiiTools Anda. Masukkan kode 6 digit berikut sebelum masa berlaku habis:"
-    : "Masukkan kode verifikasi 6 digit berikut untuk menyelesaikan pendaftaran akun FiiTools Anda:";
+    ? "Kami menerima permintaan untuk mengatur ulang kata sandi akun FiiTools Anda. Gunakan kode verifikasi berikut untuk melanjutkan proses pemulihan akun:"
+    : "Terima kasih telah mendaftar di FiiTools SaaS. Gunakan kode verifikasi berikut untuk mengonfirmasi alamat email Anda:";
+
+  const text = [
+    `FiiTools SaaS — ${heading}`,
+    ``,
+    `Halo ${safeName},`,
+    lead,
+    ``,
+    `Kode OTP Anda: ${input.otpCode}`,
+    `Masa berlaku: 5 menit`,
+    `Akun tujuan: ${safeEmail}`,
+    ``,
+    `Jangan bagikan kode ini kepada siapa pun. Abaikan email ini jika Anda tidak merasa melakukan permintaan ini.`,
+    `${safeAppUrl}`,
+  ].join("\n");
 
   const html = `
-    <div style="font-family:Inter,system-ui,sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e2e4ea;border-radius:16px;background:#ffffff;color:#111216;">
-      <p style="font-size:12px;font-weight:700;color:#b91c1c;margin:0 0 8px;">FiiTools SaaS</p>
-      <h2 style="font-size:18px;margin:0 0 12px;">${heading}</h2>
-      <p style="font-size:13px;line-height:1.6;color:#5a606e;margin:0 0 16px;">
-        Halo <strong>${safeName}</strong>, ${lead}
-      </p>
-      <div style="font-family:monospace;font-size:28px;font-weight:700;letter-spacing:8px;text-align:center;padding:16px;background:#f8f9fb;border:1px solid #e2e4ea;border-radius:12px;color:#111216;">
-        ${input.otpCode}
-      </div>
-      <p style="font-size:12px;font-weight:600;color:#b91c1c;margin:14px 0 4px;">
-        Masa berlaku kode OTP: 5 menit.
-      </p>
-      <p style="font-size:11px;color:#5a606e;margin:6px 0 0;">
-        Jangan bagikan kode ini kepada siapa pun. Abaikan email ini jika Anda tidak meminta kode ini.
-      </p>
-    </div>
-  `;
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${subject}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#f4f5f7;font-family:'Plus Jakarta Sans','DM Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#111216;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#f4f5f7;padding:32px 16px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:520px;background-color:#ffffff;border:1px solid #e2e4ea;border-radius:20px;overflow:hidden;box-shadow:0 10px 30px rgba(17,18,22,0.06);">
+          <!-- Luxury Top Crimson Accent & Obsidian Brand Bar -->
+          <tr>
+            <td style="height:4px;background-color:#b91c1c;font-size:0;line-height:0;">&nbsp;</td>
+          </tr>
+          <tr>
+            <td style="background-color:#111216;padding:20px 28px;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+                <tr>
+                  <td align="left" valign="middle">
+                    <table role="presentation" cellspacing="0" cellpadding="0" border="0">
+                      <tr>
+                        <td style="width:34px;height:34px;background-color:#b91c1c;border-radius:10px;text-align:center;vertical-align:middle;font-family:'Plus Jakarta Sans',sans-serif;font-size:17px;font-weight:800;color:#ffffff;">
+                          F
+                        </td>
+                        <td style="padding-left:12px;vertical-align:middle;">
+                          <div style="font-size:15px;font-weight:700;color:#ffffff;letter-spacing:-0.01em;line-height:1.2;">
+                            FiiTools SaaS
+                          </div>
+                          <div style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:#cbd0dc;line-height:1.3;">
+                            fiitools.web.id
+                          </div>
+                        </td>
+                      </tr>
+                    </table>
+                  </td>
+                  <td align="right" valign="middle">
+                    <span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;font-weight:700;letter-spacing:0.08em;color:#fca5a5;">
+                      ${kicker}
+                    </span>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
 
-  return { subject, html };
+          <!-- Main Content -->
+          <tr>
+            <td style="padding:28px 28px 24px 28px;">
+              <h1 style="margin:0 0 10px 0;font-size:20px;font-weight:700;color:#111216;letter-spacing:-0.02em;line-height:1.3;">
+                ${heading}
+              </h1>
+              <p style="margin:0 0 22px 0;font-size:13px;line-height:1.65;color:#5a606e;">
+                Halo <strong style="color:#111216;">${safeName}</strong>, ${lead}
+              </p>
+
+              <!-- Bento OTP Box (1-Tap Auto-Select for Fast Copy) -->
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#f8f9fb;border:1px solid #e2e4ea;border-radius:16px;">
+                <tr>
+                  <td align="center" style="padding:22px 20px 18px 20px;">
+                    <div style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;font-weight:700;letter-spacing:0.12em;color:#5a606e;text-transform:uppercase;margin-bottom:12px;">
+                      Kode Verifikasi 6 Digit
+                    </div>
+                    <div style="display:inline-block;background-color:#ffffff;border:1px solid #cbd0dc;border-radius:12px;padding:12px 26px;">
+                      <code style="font-family:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace;font-size:32px;font-weight:800;letter-spacing:10px;color:#111216;user-select:all;-webkit-user-select:all;-moz-user-select:all;cursor:pointer;">${input.otpCode}</code>
+                    </div>
+                    <div style="margin-top:14px;">
+                      <span style="display:inline-block;background-color:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:6px 12px;font-size:11px;font-weight:600;color:#b91c1c;">
+                        Ketuk / klik 2x angka di atas untuk menyalin cepat
+                      </span>
+                    </div>
+                  </td>
+                </tr>
+              </table>
+
+              <!-- Session & Expiry Info Grid -->
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-top:18px;border-top:1px solid #e2e4ea;border-bottom:1px solid #e2e4ea;">
+                <tr>
+                  <td style="padding:11px 0;font-size:12px;color:#5a606e;border-bottom:1px solid #f1f2f5;">
+                    Masa Berlaku Kode
+                  </td>
+                  <td align="right" style="padding:11px 0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;font-weight:700;color:#b91c1c;border-bottom:1px solid #f1f2f5;">
+                    5 Menit
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding:11px 0;font-size:12px;color:#5a606e;">
+                    Email Tujuan
+                  </td>
+                  <td align="right" style="padding:11px 0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;font-weight:600;color:#111216;">
+                    ${safeEmail}
+                  </td>
+                </tr>
+              </table>
+
+              <!-- Primary Workspace Action -->
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-top:22px;">
+                <tr>
+                  <td align="center">
+                    <a href="${safeAppUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background-color:#b91c1c;color:#ffffff;text-decoration:none;font-size:13px;font-weight:600;padding:12px 24px;border-radius:12px;">
+                      Kembali ke Workspace FiiTools
+                    </a>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Footer Notice -->
+          <tr>
+            <td style="background-color:#f8f9fb;border-top:1px solid #e2e4ea;padding:16px 28px;">
+              <p style="margin:0;font-size:11px;line-height:1.55;color:#5a606e;">
+                Demi keamanan akun Anda, jangan pernah membagikan kode OTP ini kepada siapa pun. Apabila Anda tidak mengajukan permintaan ini, silakan abaikan email ini.
+              </p>
+              <p style="margin:8px 0 0 0;font-size:11px;color:#8b92a1;">
+                FiiTools SaaS &middot; fiitools.web.id
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
+  `.trim();
+
+  return { subject, text, html };
 }
 
 async function sendTransactionalOtpEmail(input: {
@@ -240,11 +371,14 @@ async function sendTransactionalOtpEmail(input: {
   name: string;
   otpCode: string;
   purpose: "register" | "reset_password";
+  appBaseUrl: string;
 }): Promise<void> {
-  const { subject, html } = buildOtpEmailContent({
+  const { subject, text, html } = buildOtpEmailContent({
     name: input.name,
+    toEmail: input.toEmail,
     otpCode: input.otpCode,
     purpose: input.purpose,
+    appBaseUrl: input.appBaseUrl,
   });
 
   if (input.mailer.provider === "gmail_smtp") {
@@ -261,6 +395,7 @@ async function sendTransactionalOtpEmail(input: {
       from: `FiiTools SaaS <${input.mailer.gmailUser}>`,
       to: input.toEmail,
       subject,
+      text,
       html,
     });
     return;
@@ -516,6 +651,7 @@ export function registerAuthRoutes(app: Express) {
         name: name || email.split("@")[0],
         otpCode,
         purpose: "register",
+        appBaseUrl: getAppBaseUrl(req),
       });
 
       const updatedQuota = await recordOtpSendAttempt({
@@ -1051,6 +1187,7 @@ export function registerAuthRoutes(app: Express) {
         name: existing.name || email.split("@")[0],
         otpCode,
         purpose: "reset_password",
+        appBaseUrl: getAppBaseUrl(req),
       });
 
       const updatedQuota = await recordOtpSendAttempt({

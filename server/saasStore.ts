@@ -253,20 +253,20 @@ export function getProviderConflictMessage(
 ): string {
   if (existingProvider === "google") {
     if (attemptedFlow === "email_register") {
-      return "Email Google ini sudah terdaftar langsung melalui Login Google. Gunakan tombol 'Lanjutkan dengan Google' agar tidak bentrok dengan pendaftaran Email & Sandi.";
+      return "Email ini telah terdaftar menggunakan Google. Silakan masuk melalui tombol Lanjutkan dengan Google.";
     }
-    return "Akun ini terdaftar langsung melalui Google. Gunakan tombol 'Lanjutkan dengan Google' untuk masuk.";
+    return "Akun ini terhubung dengan Google. Silakan masuk melalui tombol Lanjutkan dengan Google.";
   }
   if (existingProvider === "github") {
-    return "Email ini sudah terdaftar menggunakan GitHub. Gunakan tombol 'Lanjutkan dengan GitHub' untuk masuk agar akun tidak bentrok.";
+    return "Email ini telah terdaftar menggunakan GitHub. Silakan masuk melalui tombol Lanjutkan dengan GitHub.";
   }
   if (attemptedFlow === "google") {
-    return "Email ini sudah terdaftar menggunakan metode Email & Sandi. Masuk lewat tab 'Email & Sandi' menggunakan kata sandi Anda agar tidak bentrok dengan daftar Google langsung.";
+    return "Email ini telah terdaftar dengan Email & Sandi. Silakan masuk melalui tab Email & Sandi menggunakan kata sandi Anda.";
   }
   if (attemptedFlow === "github") {
-    return "Email ini sudah terdaftar menggunakan metode Email & Sandi. Masuk lewat tab 'Email & Sandi' untuk mengakses akun Anda.";
+    return "Email ini telah terdaftar dengan Email & Sandi. Silakan masuk melalui tab Email & Sandi untuk mengakses akun Anda.";
   }
-  return "Email ini sudah terdaftar menggunakan Email & Sandi. Silakan masuk di tab 'Masuk Email'.";
+  return "Alamat email ini sudah terdaftar. Silakan masuk ke akun Anda melalui tab Masuk Akun.";
 }
 
 export async function upsertOAuthUser(input: {
