@@ -1,6 +1,7 @@
 import React, { useState } from "react";
-import { MessageSquare, Plus, Send, LifeBuoy, CheckCircle2, Clock, ShieldAlert } from "lucide-react";
+import { MessageSquare, Plus, Send, LifeBuoy, CheckCircle2, Clock } from "lucide-react";
 import type { SaasUser } from "../types/saas";
+import { ModernSelect } from "./ModernSelect";
 
 export interface SupportTicket {
   id: string;
@@ -76,7 +77,7 @@ export const SupportTicketsView: React.FC<SupportTicketsViewProps> = ({
           <button
             type="button"
             onClick={onBackToConsole}
-            className="bento-btn-secondary px-4 py-2 text-xs font-semibold"
+            className="bento-btn-secondary min-h-[40px] px-4 py-2 text-xs font-semibold whitespace-nowrap"
           >
             ← Kembali ke Build Studio
           </button>
@@ -151,18 +152,20 @@ export const SupportTicketsView: React.FC<SupportTicketsViewProps> = ({
                   <label htmlFor="ticket-category" className="block text-xs font-semibold text-[#111216]">
                     Kategori Masalah
                   </label>
-                  <select
+                  <ModernSelect<SupportTicket["category"]>
                     id="ticket-category"
+                    ariaLabel="Kategori Masalah"
+                    className="mt-1.5"
                     value={category}
-                    onChange={(e) => setCategory(e.target.value as SupportTicket["category"])}
-                    className="mt-1.5 w-full rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] px-3.5 py-2.5 text-xs text-[#111216] focus:border-[#b91c1c] focus:bg-white focus:outline-none"
-                  >
-                    <option value="build_failed">Kompilasi Build Gagal (.APK / .EXE)</option>
-                    <option value="keystore">Key Rilis &amp; Keystore GitHub Secrets</option>
-                    <option value="billing">Paket SaaS, Upgrade &amp; Kuota Bulanan</option>
-                    <option value="custom_domain">Domain Custom &amp; OAuth Setup</option>
-                    <option value="other">Pertanyaan Umum Lainnya</option>
-                  </select>
+                    onChange={(val) => setCategory(val)}
+                    options={[
+                      { value: "build_failed", label: "Kompilasi Build Gagal (.APK / .EXE)" },
+                      { value: "keystore", label: "Key Rilis & Keystore GitHub Secrets" },
+                      { value: "billing", label: "Paket SaaS, Upgrade & Kuota Bulanan" },
+                      { value: "custom_domain", label: "Domain Custom & OAuth Setup" },
+                      { value: "other", label: "Pertanyaan Umum Lainnya" },
+                    ]}
+                  />
                 </div>
 
                 <div>
@@ -268,21 +271,24 @@ export const SupportTicketsView: React.FC<SupportTicketsViewProps> = ({
                           placeholder="Tulis balasan atau solusi teknis..."
                           className="w-full rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] p-3 text-xs text-[#111216] focus:border-[#b91c1c] focus:outline-none"
                         />
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <select
-                            value={replyStatus[ticket.id] ?? ticket.status}
-                            onChange={(e) =>
-                              setReplyStatus({
-                                ...replyStatus,
-                                [ticket.id]: e.target.value as SupportTicket["status"],
-                              })
-                            }
-                            className="rounded-lg border border-[#e2e4ea] bg-white px-2.5 py-1 text-xs text-[#111216]"
-                          >
-                            <option value="open">Status: Open</option>
-                            <option value="in_progress">Status: In Progress</option>
-                            <option value="resolved">Status: Resolved (Selesai)</option>
-                          </select>
+                        <div className="flex flex-wrap items-center justify-between gap-2.5">
+                          <div className="w-48">
+                            <ModernSelect<SupportTicket["status"]>
+                              ariaLabel="Status balasan tiket"
+                              value={replyStatus[ticket.id] ?? ticket.status}
+                              onChange={(val) =>
+                                setReplyStatus({
+                                  ...replyStatus,
+                                  [ticket.id]: val,
+                                })
+                              }
+                              options={[
+                                { value: "open", label: "Status: Open" },
+                                { value: "in_progress", label: "Status: In Progress" },
+                                { value: "resolved", label: "Status: Resolved (Selesai)" },
+                              ]}
+                            />
+                          </div>
                           <button
                             type="button"
                             onClick={() => {
@@ -295,7 +301,7 @@ export const SupportTicketsView: React.FC<SupportTicketsViewProps> = ({
                               );
                               setReplyText({ ...replyText, [ticket.id]: "" });
                             }}
-                            className="bento-btn-primary px-3.5 py-1.5 text-xs font-semibold"
+                            className="bento-btn-primary min-h-[40px] px-4 py-2 text-xs font-semibold whitespace-nowrap"
                           >
                             Kirim Balasan
                           </button>

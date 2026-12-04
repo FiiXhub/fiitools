@@ -24,6 +24,10 @@ export interface AuthProvidersStatus {
   google: { configured: boolean; callbackUrl: string; clientId?: string | null };
   github: { configured: boolean; callbackUrl: string; clientId?: string | null };
   emailAuthEnabled?: boolean;
+  emailOtpEnabled?: boolean;
+  otpMailerProvider?: "gmail_smtp" | null;
+  otpExpiresSeconds?: number;
+  otpMaxPerWindow?: number;
   authRequiredForProduction: boolean;
 }
 

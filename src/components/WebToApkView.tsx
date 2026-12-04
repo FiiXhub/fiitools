@@ -2034,7 +2034,7 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowDeepLinkModal(true)}
-                    className="bento-btn-secondary inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-[#111216] hover:border-[#b91c1c] hover:text-[#b91c1c]"
+                    className="bento-btn-secondary inline-flex min-h-[32px] shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-[#111216] whitespace-nowrap hover:border-[#b91c1c] hover:text-[#b91c1c]"
                     title="Buka panduan cara mengisi Skema Deep Link"
                   >
                     <HelpCircle className="h-3.5 w-3.5 text-[#b91c1c]" aria-hidden="true" />
@@ -2068,7 +2068,15 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
               </label>
             </div>
 
-            <DeepLinkInfoModal isOpen={showDeepLinkModal} onClose={() => setShowDeepLinkModal(false)} />
+            <DeepLinkInfoModal
+              isOpen={showDeepLinkModal}
+              onClose={() => setShowDeepLinkModal(false)}
+              currentScheme={
+                deepLinkScheme ||
+                (packageId.split(".").pop() || "fiitools").replace(/[^a-z0-9]/g, "")
+              }
+              packageId={packageId}
+            />
           </div>
 
           <div className="space-y-3 border-t border-[#e2e4ea] pt-4">

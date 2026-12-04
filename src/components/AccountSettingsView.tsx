@@ -140,7 +140,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
           <button
             type="button"
             onClick={onLogout}
-            className="bento-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#dc2626] hover:bg-red-50"
+            className="bento-btn-secondary inline-flex min-h-[40px] items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#dc2626] whitespace-nowrap hover:bg-red-50"
           >
             <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Keluar Akun</span>
@@ -148,21 +148,21 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
         </div>
 
         <dl className="mt-4 divide-y divide-[#e2e4ea] text-xs">
-          <div className="flex items-center justify-between py-3">
+          <div className="flex items-center justify-between gap-3 py-3">
             <dt className="text-[#5a606e]">Tenant User ID</dt>
-            <dd className="font-mono-tabular font-semibold text-[#111216]">{currentUser.id}</dd>
+            <dd className="font-mono-tabular truncate font-semibold text-[#111216]">{currentUser.id}</dd>
           </div>
-          <div className="flex items-center justify-between py-3">
+          <div className="flex items-center justify-between gap-3 py-3">
             <dt className="text-[#5a606e]">Metode Autentikasi Utama</dt>
             <dd className="font-semibold uppercase text-[#111216]">{currentUser.provider}</dd>
           </div>
-          <div className="flex items-center justify-between py-3">
+          <div className="flex items-center justify-between gap-3 py-3">
             <dt className="text-[#5a606e]">Peran Akses Workspace</dt>
             <dd className="font-semibold text-[#111216]">
               {currentUser.isOwner ? "Owner SaaS Admin" : "Member Tenant Terisolasi"}
             </dd>
           </div>
-          <div className="flex items-center justify-between py-3">
+          <div className="flex items-center justify-between gap-3 py-3">
             <dt className="text-[#5a606e]">Paket Aktif &amp; Batas ZIP</dt>
             <dd className="font-mono-tabular font-semibold text-[#111216]">
               {currentUser.planName} · Maks {currentUser.maxZipMb} MB
@@ -217,7 +217,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
         <button
           type="button"
           onClick={() => onChangeView("saas")}
-          className="bento-btn-primary mt-5 w-full px-4 py-2.5 text-xs font-semibold"
+          className="bento-btn-primary mt-5 min-h-[44px] w-full px-4 py-2.5 text-xs font-semibold whitespace-nowrap"
         >
           Kelola Paket &amp; Upgrade Kuota
         </button>
@@ -241,7 +241,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
         </div>
 
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] p-4">
-          <div className="text-xs">
+          <div className="min-w-0 flex-1 text-xs">
             <p className="font-semibold text-[#111216]">
               {ghConnected
                 ? `Terhubung${ghLogin ? ` sebagai @${ghLogin}` : ""}`
@@ -259,7 +259,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
               type="button"
               disabled={ghBusy}
               onClick={handleDisconnectGithub}
-              className="bento-btn-secondary px-3.5 py-2 text-xs font-semibold text-[#dc2626] disabled:opacity-50"
+              className="bento-btn-secondary min-h-[40px] px-3.5 py-2 text-xs font-semibold text-[#dc2626] whitespace-nowrap disabled:opacity-50"
             >
               Putuskan Koneksi
             </button>
@@ -268,7 +268,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
               type="button"
               disabled={ghBusy}
               onClick={handleConnectGithub}
-              className="bento-btn-primary px-3.5 py-2 text-xs font-semibold disabled:opacity-50"
+              className="bento-btn-primary min-h-[40px] px-3.5 py-2 text-xs font-semibold whitespace-nowrap disabled:opacity-50"
             >
               Hubungkan GitHub
             </button>

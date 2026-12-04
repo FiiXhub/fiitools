@@ -33,7 +33,10 @@ import {
 } from "./types/build";
 import type { AuthProvidersStatus, SaasUser } from "./types/saas";
 import type { WebSourceMode } from "./lib/webToApkGenerator";
-import { getAllowedOAuthOrigin } from "./lib/oauthClient";
+import {
+  getAllowedOAuthOrigin,
+  type GmailVerifySuccessPayload,
+} from "./lib/oauthClient";
 
 const NOTIFICATION_PREF_KEY = "fiitools_notifications_enabled";
 
@@ -324,6 +327,7 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<"login" | "register">("login");
   const [authError, setAuthError] = useState<string | null>(null);
+  const [verifiedGmailSeed, setVerifiedGmailSeed] = useState<GmailVerifySuccessPayload | null>(null);
   const [supportTickets, setSupportTickets] = useState<SupportTicket[]>([
     {
       id: "t-1001",
@@ -576,6 +580,8 @@ export default function App() {
           if (
             prev &&
             prev.id === nextUser.id &&
+            prev.name === nextUser.name &&
+            prev.avatarUrl === nextUser.avatarUrl &&
             prev.planId === nextUser.planId &&
             prev.monthlyBuildUsed === nextUser.monthlyBuildUsed &&
             prev.monthlyBuildLimit === nextUser.monthlyBuildLimit &&
@@ -667,6 +673,7 @@ export default function App() {
       const params = new URLSearchParams(window.location.search);
       const errParam = params.get("auth_error");
       const loginFlag = params.get("auth_login");
+      const gmailVerifyFlag = params.get("gmail_verify");
       let urlChanged = false;
 
       if (errParam) {
@@ -679,6 +686,35 @@ export default function App() {
         setAuthModalOpen(false);
         params.delete("auth_login");
         urlChanged = true;
+      }
+      if (gmailVerifyFlag) {
+        params.delete("gmail_verify");
+        urlChanged = true;
+        fetch("/api/auth/gmail-verify-session")
+          .then((r) => (r.ok ? r.json() : null))
+          .then(
+            (
+              json: {
+                verified?: boolean;
+                email?: string;
+                name?: string;
+                avatarUrl?: string | null;
+                verificationToken?: string;
+              } | null
+            ) => {
+              if (json?.verified && json.email && json.verificationToken) {
+                setVerifiedGmailSeed({
+                  email: json.email,
+                  name: json.name || "",
+                  avatarUrl: json.avatarUrl || null,
+                  verificationToken: json.verificationToken,
+                });
+                setAuthModalMode("register");
+                setAuthModalOpen(true);
+              }
+            }
+          )
+          .catch(() => {});
       }
       if (urlChanged) {
         const remaining = params.toString();
@@ -1248,13 +1284,13 @@ export default function App() {
                         Penyimpanan:{" "}
                         <strong className="font-semibold text-[#111216]">
                           {configStatus?.supabaseConfigured
-                            ? "Cloud Fii Terenkripsi"
-                            : "Pratinjau Terisolasi"}
+                            ? "Cloud Fii Aktif"
+                            : "Workspace Lokal"}
                         </strong>{" "}
                         · Mesin Build:{" "}
                         <strong className="font-semibold text-[#111216]">
                           {configStatus?.githubActionsConfigured
-                            ? `${activeOverviewMeta.runnerLabel} Aktif`
+                            ? `${activeOverviewMeta.runnerLabel}`
                             : "Siap Dihubungkan"}
                         </strong>
                       </span>
@@ -1664,6 +1700,8 @@ export default function App() {
         onRefreshProviders={refreshProviders}
         onAuthSuccess={handleAuthSuccess}
         onOpenLegal={(page) => setActiveView(page)}
+        initialVerifiedGmail={verifiedGmailSeed}
+        onConsumeInitialVerifiedGmail={() => setVerifiedGmailSeed(null)}
       />
 
       <UsbInstallModal

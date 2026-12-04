@@ -146,15 +146,167 @@ export function resolveSaasSession(req: Request): SaasSessionPayload | null {
   return null;
 }
 
-export type OAuthFlowIntent = "login" | "connect_github";
+export type OAuthFlowIntent = "login" | "connect_github" | "verify_gmail_register";
+
+export const GMAIL_VERIFY_COOKIE_NAME = "fiitools_gmail_verify";
+export const OTP_CHALLENGE_COOKIE_NAME = "fiitools_otp_challenge";
+export const OTP_RESET_COOKIE_NAME = "fiitools_reset_otp_challenge";
+export const OTP_EXPIRY_SECONDS = 300; // 5 menit masa berlaku OTP
+export const OTP_EXPIRY_MS = OTP_EXPIRY_SECONDS * 1000;
+
+export type OtpChallengePurpose = "register" | "reset_password";
+
+export interface OtpChallengePayload {
+  email: string;
+  otpHmac: string;
+  nonce: string;
+  attemptsLeft: number;
+  purpose?: OtpChallengePurpose;
+  exp: number;
+}
+
+export interface GmailVerificationPayload {
+  email: string;
+  name: string;
+  avatarUrl: string | null;
+  googleSub: string;
+  exp: number;
+}
+
+function sealGenericToken<T extends object>(payload: T): string {
+  const key = getSaasCryptoKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const plaintext = Buffer.from(JSON.stringify(payload), "utf8");
+  const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return [
+    iv.toString("base64url"),
+    tag.toString("base64url"),
+    encrypted.toString("base64url"),
+  ].join(".");
+}
+
+function unsealGenericToken<T extends { exp?: number }>(token: string): T | null {
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return null;
+    const iv = Buffer.from(parts[0], "base64url");
+    const tag = Buffer.from(parts[1], "base64url");
+    const encrypted = Buffer.from(parts[2], "base64url");
+    const decipher = crypto.createDecipheriv("aes-256-gcm", getSaasCryptoKey(), iv);
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]);
+    const parsed = JSON.parse(decrypted.toString("utf8")) as T;
+    if (!parsed || typeof parsed.exp !== "number" || Date.now() > parsed.exp) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function computeOtpHmac(
+  email: string,
+  otpCode: string,
+  nonce: string,
+  purpose: OtpChallengePurpose = "register"
+): string {
+  return crypto
+    .createHmac("sha256", getSaasCryptoKey())
+    .update(`otp:${purpose}:${email.trim().toLowerCase()}:${nonce}:${otpCode.trim()}`)
+    .digest("base64url");
+}
+
+export function verifyOtpHmacTimingSafe(
+  email: string,
+  otpCode: string,
+  nonce: string,
+  expectedHmac: string,
+  purpose: OtpChallengePurpose = "register"
+): boolean {
+  const actual = computeOtpHmac(email, otpCode, nonce, purpose);
+  const a = Buffer.from(actual, "utf8");
+  const b = Buffer.from(expectedHmac, "utf8");
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+export function sealOtpChallenge(payload: OtpChallengePayload): string {
+  return sealGenericToken({
+    ...payload,
+    purpose: payload.purpose || "register",
+  });
+}
+
+export function unsealOtpChallenge(token: string): OtpChallengePayload | null {
+  const parsed = unsealGenericToken<OtpChallengePayload>(token);
+  if (
+    !parsed ||
+    typeof parsed.email !== "string" ||
+    typeof parsed.otpHmac !== "string" ||
+    typeof parsed.nonce !== "string" ||
+    typeof parsed.attemptsLeft !== "number"
+  ) {
+    return null;
+  }
+  const purpose: OtpChallengePurpose =
+    parsed.purpose === "reset_password" ? "reset_password" : "register";
+  return {
+    ...parsed,
+    purpose,
+  };
+}
+
+export function sanitizeGoogleAvatarUrl(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== "https:") return null;
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function sealGmailVerificationToken(payload: GmailVerificationPayload): string {
+  return sealGenericToken(payload);
+}
+
+export function unsealGmailVerificationToken(token: string): GmailVerificationPayload | null {
+  const parsed = unsealGenericToken<GmailVerificationPayload>(token);
+  if (
+    !parsed ||
+    typeof parsed.email !== "string" ||
+    typeof parsed.googleSub !== "string"
+  ) {
+    return null;
+  }
+  return {
+    email: parsed.email.trim().toLowerCase(),
+    name: typeof parsed.name === "string" ? parsed.name : "",
+    avatarUrl: sanitizeGoogleAvatarUrl(parsed.avatarUrl),
+    googleSub: parsed.googleSub,
+    exp: parsed.exp,
+  };
+}
 
 export function signOAuthState(
   provider: "google" | "github",
   nonce: string,
   exp: number,
-  intent: OAuthFlowIntent = "login"
+  intent: OAuthFlowIntent = "login",
+  loginHint?: string
 ): string {
-  const payload = `${provider}.${intent}.${nonce}.${exp}`;
+  const encodedHint = loginHint
+    ? Buffer.from(loginHint.trim().toLowerCase(), "utf8").toString("base64url")
+    : "";
+  const payload = encodedHint
+    ? `${provider}.${intent}.${nonce}.${exp}.${encodedHint}`
+    : `${provider}.${intent}.${nonce}.${exp}`;
   const sig = crypto
     .createHmac("sha256", getSaasCryptoKey())
     .update(payload)
@@ -165,7 +317,7 @@ export function signOAuthState(
 export function verifyOAuthStateDetails(
   state: string,
   expectedProvider: "google" | "github"
-): { valid: boolean; intent: OAuthFlowIntent } {
+): { valid: boolean; intent: OAuthFlowIntent; loginHint?: string } {
   const parts = state.split(".");
   if (parts.length === 4) {
     const [provider, nonce, expStr, sig] = parts;
@@ -189,24 +341,65 @@ export function verifyOAuthStateDetails(
     return { valid: true, intent: "login" };
   }
 
-  if (parts.length !== 5) return { valid: false, intent: "login" };
-  const [provider, intentRaw, nonce, expStr, sig] = parts;
-  const intent: OAuthFlowIntent =
-    intentRaw === "connect_github" ? "connect_github" : intentRaw === "login" ? "login" : ("" as OAuthFlowIntent);
-  if (provider !== expectedProvider || !intent || !nonce || !expStr || !sig) {
-    return { valid: false, intent: "login" };
+  if (parts.length === 5) {
+    const [provider, intentRaw, nonce, expStr, sig] = parts;
+    const intent: OAuthFlowIntent =
+      intentRaw === "connect_github"
+        ? "connect_github"
+        : intentRaw === "verify_gmail_register"
+        ? "verify_gmail_register"
+        : intentRaw === "login"
+        ? "login"
+        : ("" as OAuthFlowIntent);
+    if (provider !== expectedProvider || !intent || !nonce || !expStr || !sig) {
+      return { valid: false, intent: "login" };
+    }
+    const exp = Number(expStr);
+    if (!Number.isFinite(exp) || Date.now() > exp) {
+      return { valid: false, intent: "login" };
+    }
+    const expected = signOAuthState(expectedProvider, nonce, exp, intent);
+    const a = Buffer.from(state, "utf8");
+    const b = Buffer.from(expected, "utf8");
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return { valid: false, intent: "login" };
+    }
+    return { valid: true, intent };
   }
-  const exp = Number(expStr);
-  if (!Number.isFinite(exp) || Date.now() > exp) {
-    return { valid: false, intent: "login" };
+
+  if (parts.length === 6) {
+    const [provider, intentRaw, nonce, expStr, encodedHint, sig] = parts;
+    const intent: OAuthFlowIntent =
+      intentRaw === "connect_github"
+        ? "connect_github"
+        : intentRaw === "verify_gmail_register"
+        ? "verify_gmail_register"
+        : intentRaw === "login"
+        ? "login"
+        : ("" as OAuthFlowIntent);
+    if (provider !== expectedProvider || !intent || !nonce || !expStr || !encodedHint || !sig) {
+      return { valid: false, intent: "login" };
+    }
+    const exp = Number(expStr);
+    if (!Number.isFinite(exp) || Date.now() > exp) {
+      return { valid: false, intent: "login" };
+    }
+    let decodedHint = "";
+    try {
+      decodedHint = Buffer.from(encodedHint, "base64url").toString("utf8");
+    } catch {
+      return { valid: false, intent: "login" };
+    }
+    const expected = signOAuthState(expectedProvider, nonce, exp, intent, decodedHint);
+    const a = Buffer.from(state, "utf8");
+    const b = Buffer.from(expected, "utf8");
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return { valid: false, intent: "login" };
+    }
+    return { valid: true, intent, loginHint: decodedHint || undefined };
   }
-  const expected = signOAuthState(expectedProvider, nonce, exp, intent);
-  const a = Buffer.from(state, "utf8");
-  const b = Buffer.from(expected, "utf8");
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-    return { valid: false, intent: "login" };
-  }
-  return { valid: true, intent };
+
+  return { valid: false, intent: "login" };
 }
 
 export function verifyOAuthState(

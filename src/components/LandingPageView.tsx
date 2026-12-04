@@ -32,17 +32,17 @@ const CAPABILITIES = [
   {
     num: "01",
     title: "Isolasi Workspace Multi-Tenant",
-    desc: "Setiap akun mendapat folder unggahan terpisah (uploads/<user_id>/), kuota bulanan, serta riwayat build & stream SSE pribadi tanpa saling bertabrakan.",
+    desc: "Setiap akun mendapat folder unggahan terpisah (uploads/<user_id>/), kuota bulanan, serta riwayat build & stream live pribadi tanpa saling bertabrakan.",
   },
   {
     num: "02",
     title: "4 Mode Web ke APK Tanpa Layar Putih",
-    desc: "Bungkus URL Website Live, Repository & Subfolder GitHub, kode/file HTML, atau bundel ZIP Vite/React dengan WebView hardware-accelerated & Strict MIME AssetLoader.",
+    desc: "Bungkus URL Website Live, Repository & Subfolder GitHub, kode/file HTML, atau bundel ZIP Vite/React dengan WebView hardware-accelerated & AssetLoader.",
   },
   {
     num: "03",
     title: "Signed URL + Auto-Chunk 35 MB",
-    desc: "Kirim proyek hingga 250 MB melewati batas payload serverless. Cache .gradle/ dan build/ otomatis dirampingkan & dipindai dari eksploit Zip-Slip.",
+    desc: "Kirim proyek hingga 250 MB melewati batas payload serverless. Cache .gradle/ dan build/ otomatis dirampingkan & dipindai sebelum kompilasi.",
   },
   {
     num: "04",
@@ -54,8 +54,8 @@ const CAPABILITIES = [
 const WORKFLOW_STEPS = [
   {
     step: "01",
-    title: "Masuk via Google atau GitHub",
-    desc: "Daftar & masuk otomatis lewat Google atau GitHub untuk membuka workspace pribadi Anda dengan aman.",
+    title: "Masuk via Google, GitHub, atau Gmail",
+    desc: "Daftar & masuk cepat lewat Google, GitHub, atau Gmail & Sandi dengan proteksi OTP dan foto profil Google otomatis.",
   },
   {
     step: "02",
@@ -89,6 +89,8 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
   const [loadingProvider, setLoadingProvider] = useState<OAuthProvider | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [prefetchedUrls, setPrefetchedUrls] = useState<Partial<Record<OAuthProvider, string>>>({});
+  const [selectedCapability, setSelectedCapability] = useState<string>("01");
+  const [selectedWorkflowStep, setSelectedWorkflowStep] = useState<string>("01");
   const [plans, setPlans] = useState<SaasPlanInfo[]>([]);
   const [ownerContact, setOwnerContact] = useState<OwnerContactInfo>({
     email: "fiihostdev@gmail.com",
@@ -140,8 +142,8 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
 
   return (
     <div id="top" className="space-y-4">
-      {/* HERO + EMBEDDED SAAS AUTH GATE (GOOGLE & GITHUB ONLY) */}
-      <section className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+      {/* HERO + EMBEDDED SAAS AUTH GATE */}
+      <section className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-stretch">
         {/* Left: Editorial SaaS Value Proposition */}
         <div className="bento-card flex flex-col justify-between p-6 sm:p-8 lg:col-span-7">
           <div>
@@ -161,9 +163,9 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenAuthModal("login")}
-                className="bento-btn-primary inline-flex min-h-[48px] items-center gap-2 px-6 py-3 text-sm font-semibold"
+                className="bento-btn-primary inline-flex min-h-[48px] items-center gap-2 px-6 py-3 text-sm font-semibold whitespace-nowrap"
               >
-                <span>Mulai Sekarang (Google / GitHub)</span>
+                <span>Mulai Sekarang</span>
                 <ArrowRight className="h-4 w-4" aria-hidden="true" />
               </button>
               <a
@@ -172,7 +174,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                   e.preventDefault();
                   document.getElementById("paket")?.scrollIntoView({ behavior: "smooth" });
                 }}
-                className="bento-btn-secondary inline-flex min-h-[48px] items-center px-5 py-3 text-sm font-semibold"
+                className="bento-btn-secondary inline-flex min-h-[48px] items-center px-5 py-3 text-sm font-semibold whitespace-nowrap"
               >
                 Lihat Paket SaaS
               </a>
@@ -207,7 +209,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
           </div>
         </div>
 
-        {/* Right: Embedded OAuth Card (Production Google & GitHub Only) */}
+        {/* Right: Embedded OAuth & Gmail Gate Card */}
         <div
           id="auth-gate-card"
           className="bento-card flex flex-col justify-between p-6 sm:p-8 lg:col-span-5"
@@ -230,7 +232,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                 type="button"
                 disabled={loadingProvider !== null}
                 onClick={() => startOAuth("google")}
-                className="flex min-h-[52px] w-full items-center justify-between rounded-xl border border-[#e2e4ea] bg-white px-5 py-3 text-sm font-semibold text-[#111216] transition-colors hover:border-[#b91c1c] hover:bg-[#f8f9fb] disabled:opacity-60"
+                className="group flex min-h-[52px] w-full cursor-pointer items-center justify-between rounded-xl border border-[#e2e4ea] bg-white px-5 py-3 text-sm font-semibold text-[#111216] transition-all hover:border-[#b91c1c] hover:bg-[#f8f9fb] active:scale-[0.99] disabled:opacity-60"
               >
                 <span className="flex items-center gap-3">
                   <svg className="h-5 w-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
@@ -245,14 +247,17 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                       : "Lanjutkan dengan Google"}
                   </span>
                 </span>
-                <span className="text-xs font-semibold text-[#b91c1c]">OAuth 2.0</span>
+                <ArrowRight
+                  className="h-4 w-4 shrink-0 text-[#5a606e] transition-transform group-hover:translate-x-0.5 group-hover:text-[#b91c1c]"
+                  aria-hidden="true"
+                />
               </button>
 
               <button
                 type="button"
                 disabled={loadingProvider !== null}
                 onClick={() => startOAuth("github")}
-                className="flex min-h-[52px] w-full items-center justify-between rounded-xl border border-[#111216] bg-[#111216] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#1f2229] disabled:opacity-60"
+                className="group flex min-h-[52px] w-full cursor-pointer items-center justify-between rounded-xl border border-[#111216] bg-[#111216] px-5 py-3 text-sm font-semibold text-white transition-all hover:bg-[#1f2229] active:scale-[0.99] disabled:opacity-60"
               >
                 <span className="flex items-center gap-3">
                   <svg className="h-5 w-5 shrink-0 fill-current" viewBox="0 0 24 24" aria-hidden="true">
@@ -264,18 +269,18 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                       : "Lanjutkan dengan GitHub"}
                   </span>
                 </span>
-                <span className="text-xs font-semibold text-white/75">+ Repo Access</span>
+                <span className="text-xs font-semibold text-white/75">+ Akses Repo</span>
               </button>
             </div>
 
             {providers?.emailAuthEnabled !== false && (
               <button
                 type="button"
-                onClick={() => onOpenAuthModal("login")}
-                className="bento-btn-secondary mt-3 flex min-h-[42px] w-full items-center justify-center gap-2 px-4 py-2 text-xs font-semibold"
+                onClick={() => onOpenAuthModal("register")}
+                className="bento-btn-secondary mt-3 flex min-h-[44px] w-full items-center justify-center gap-2 px-4 py-2 text-xs font-semibold whitespace-nowrap"
               >
                 <Mail className="h-3.5 w-3.5 text-[#b91c1c]" aria-hidden="true" />
-                <span>Atau Masuk / Daftar dengan Email</span>
+                <span>Daftar dengan Gmail &amp; Foto Google</span>
               </button>
             )}
 
@@ -288,14 +293,14 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
           </div>
 
           <p className="mt-6 border-t border-[#e2e4ea] pt-4 text-xs leading-relaxed text-[#5a606e]">
-            Sesi aman terenkripsi AES-256-GCM dengan isolasi multi-tenant di Cloud Fii.{" "}
+            Akun dan proyek Anda tersimpan aman serta terisolasi di Cloud Fii.{" "}
             {onOpenLegal && (
               <>
                 Baca{" "}
                 <button
                   type="button"
                   onClick={() => onOpenLegal("privacy")}
-                  className="font-semibold text-[#111216] hover:text-[#b91c1c] hover:underline"
+                  className="cursor-pointer font-semibold text-[#111216] hover:text-[#b91c1c] hover:underline"
                 >
                   Kebijakan Privasi
                 </button>{" "}
@@ -303,7 +308,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onOpenLegal("terms")}
-                  className="font-semibold text-[#111216] hover:text-[#b91c1c] hover:underline"
+                  className="cursor-pointer font-semibold text-[#111216] hover:text-[#b91c1c] hover:underline"
                 >
                   Syarat Layanan
                 </button>
@@ -314,46 +319,93 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
         </div>
       </section>
 
-      {/* SECTION 01-04: CORE ARCHITECTURE BENTO GRID */}
+      {/* SECTION 01-04: INTERACTIVE ARCHITECTURE BENTO GRID */}
       <section id="fitur" className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
-        {CAPABILITIES.map((cap) => (
-          <div key={cap.num} className="bento-card flex flex-col justify-between p-6">
-            <div>
-              <span className="font-mono-tabular text-xs font-bold text-[#b91c1c]">{cap.num}</span>
-              <h3 className="font-display mt-2 text-base font-bold text-[#111216]">
-                {cap.title}
-              </h3>
-              <p className="mt-2 text-xs leading-relaxed text-[#5a606e]">{cap.desc}</p>
-            </div>
-          </div>
-        ))}
+        {CAPABILITIES.map((cap) => {
+          const isSelected = selectedCapability === cap.num;
+          return (
+            <button
+              key={cap.num}
+              type="button"
+              onClick={() => setSelectedCapability(cap.num)}
+              aria-pressed={isSelected}
+              className={`bento-card-interactive flex cursor-pointer flex-col justify-between p-6 text-left ${
+                isSelected ? "border-[#b91c1c] bg-red-50/20 shadow-sm" : ""
+              }`}
+            >
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono-tabular text-xs font-bold text-[#b91c1c]">
+                    {cap.num}.
+                  </span>
+                  <span
+                    className={`text-[11px] font-semibold transition-opacity ${
+                      isSelected ? "text-[#b91c1c] opacity-100" : "text-[#5a606e] opacity-60"
+                    }`}
+                  >
+                    {isSelected ? "Dipilih" : "Detail"}
+                  </span>
+                </div>
+                <h3 className="font-display mt-2 text-base font-bold text-[#111216]">
+                  {cap.title}
+                </h3>
+                <p className="mt-2 text-xs leading-relaxed text-[#5a606e]">{cap.desc}</p>
+              </div>
+            </button>
+          );
+        })}
       </section>
 
-      {/* SECTION WORKFLOW: 3-STEP TENANT PIPELINE */}
+      {/* SECTION WORKFLOW: INTERACTIVE 3-STEP TENANT PIPELINE */}
       <section id="alur" className="bento-card p-6 sm:p-8">
-        <div className="max-w-2xl">
-          <p className="font-mono-tabular text-xs font-semibold text-[#b91c1c]">
-            ALUR KERJA FULL-STACK SAAS
-          </p>
-          <h2 className="font-display mt-1.5 text-xl font-bold text-[#111216] sm:text-2xl">
-            Dari Masuk Akun hingga File .APK Terinstall di HP
-          </h2>
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div className="max-w-2xl">
+            <p className="font-mono-tabular text-xs font-semibold text-[#b91c1c]">
+              ALUR KERJA FULL-STACK SAAS
+            </p>
+            <h2 className="font-display mt-1.5 text-xl font-bold text-[#111216] text-balance sm:text-2xl">
+              Dari Masuk Akun hingga File .APK Terinstall di HP
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={() => onOpenAuthModal("register")}
+            className="bento-btn-secondary inline-flex min-h-[42px] items-center gap-1.5 px-4 py-2 text-xs font-semibold whitespace-nowrap"
+          >
+            <span>Coba Sekarang</span>
+            <ArrowRight className="h-3.5 w-3.5 text-[#b91c1c]" aria-hidden="true" />
+          </button>
         </div>
+
         <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-3">
-          {WORKFLOW_STEPS.map((item) => (
-            <div
-              key={item.step}
-              className="rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] p-5"
-            >
-              <span className="font-mono-tabular inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[#111216] text-xs font-bold text-white">
-                {item.step}
-              </span>
-              <h3 className="font-display mt-3 text-sm font-bold text-[#111216]">
-                {item.title}
-              </h3>
-              <p className="mt-1.5 text-xs leading-relaxed text-[#5a606e]">{item.desc}</p>
-            </div>
-          ))}
+          {WORKFLOW_STEPS.map((item) => {
+            const active = selectedWorkflowStep === item.step;
+            return (
+              <button
+                key={item.step}
+                type="button"
+                onClick={() => setSelectedWorkflowStep(item.step)}
+                aria-pressed={active}
+                className={`cursor-pointer rounded-2xl border p-5 text-left transition-all ${
+                  active
+                    ? "border-[#b91c1c] bg-white shadow-md"
+                    : "border-[#e2e4ea] bg-[#f8f9fb] hover:border-[#cbd0dc] hover:bg-white"
+                }`}
+              >
+                <span
+                  className={`font-mono-tabular inline-flex h-7 w-7 items-center justify-center rounded-lg text-xs font-bold transition-colors ${
+                    active ? "bg-[#b91c1c] text-white" : "bg-[#111216] text-white"
+                  }`}
+                >
+                  {item.step}
+                </span>
+                <h3 className="font-display mt-3 text-sm font-bold text-[#111216]">
+                  {item.title}
+                </h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-[#5a606e]">{item.desc}</p>
+              </button>
+            );
+          })}
         </div>
       </section>
 
@@ -364,14 +416,14 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
             <p className="font-mono-tabular text-xs font-semibold text-[#b91c1c]">
               PAKET &amp; KUOTA SAAS
             </p>
-            <h2 className="font-display mt-1.5 text-xl font-bold text-[#111216] sm:text-2xl">
+            <h2 className="font-display mt-1.5 text-xl font-bold text-[#111216] text-balance sm:text-2xl">
               Mulai Gratis, Skalakan Sesuai Kebutuhan Build
             </h2>
           </div>
           <button
             type="button"
             onClick={() => onOpenAuthModal("login")}
-            className="bento-btn-secondary min-h-[42px] px-4 py-2 text-xs font-semibold"
+            className="bento-btn-secondary min-h-[42px] px-4 py-2 text-xs font-semibold whitespace-nowrap"
           >
             Masuk dengan Google / GitHub
           </button>
@@ -418,7 +470,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
           ).map((plan) => (
             <div
               key={plan.id}
-              className={`flex flex-col justify-between rounded-2xl border p-5 ${
+              className={`bento-card-interactive flex flex-col justify-between rounded-2xl border p-5 ${
                 plan.id === "pro"
                   ? "border-[#b91c1c] bg-red-50/30"
                   : "border-[#e2e4ea] bg-[#f8f9fb]"
@@ -463,12 +515,12 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
 
               <button
                 type="button"
-                onClick={() => onOpenAuthModal("login")}
-                className={`mt-5 min-h-[44px] w-full rounded-xl px-4 py-2 text-xs font-semibold ${
+                onClick={() => onOpenAuthModal(plan.price_idr === 0 ? "register" : "login")}
+                className={`mt-5 min-h-[44px] w-full rounded-xl px-4 py-2 text-xs font-semibold whitespace-nowrap ${
                   plan.id === "pro" ? "bento-btn-primary" : "bento-btn-secondary"
                 }`}
               >
-                {plan.price_idr === 0 ? "Mulai dengan Google/GitHub" : `Pilih ${plan.name}`}
+                {plan.price_idr === 0 ? "Mulai Gratis Sekarang" : `Pilih ${plan.name}`}
               </button>
             </div>
           ))}

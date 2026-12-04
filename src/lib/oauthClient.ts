@@ -61,12 +61,30 @@ export async function prefetchOAuthUrls(): Promise<Partial<Record<OAuthProvider,
   return out;
 }
 
+export interface GmailVerifySuccessPayload {
+  email: string;
+  name: string;
+  avatarUrl: string | null;
+  verificationToken: string;
+}
+
+export interface GmailVerifyHandlers {
+  providers: AuthProvidersStatus | null;
+  loginHint?: string;
+  onStartLoading: () => void;
+  onStopLoading: () => void;
+  onVerified: (payload: GmailVerifySuccessPayload) => void;
+  onError: (message: string) => void;
+}
+
 function isOAuthResultEventType(t: unknown): boolean {
   return (
     t === "SAAS_OAUTH_SUCCESS" ||
     t === "GITHUB_OAUTH_SUCCESS" ||
     t === "SAAS_OAUTH_ERROR" ||
-    t === "GITHUB_OAUTH_ERROR"
+    t === "GITHUB_OAUTH_ERROR" ||
+    t === "SAAS_GMAIL_VERIFIED" ||
+    t === "SAAS_GMAIL_VERIFY_ERROR"
   );
 }
 
@@ -264,4 +282,170 @@ export async function launchOAuthLogin(
   }
 
   return watchPopupClosure(onStopLoading, onSessionRefresh);
+}
+
+export async function launchGmailVerifyWithGoogle(
+  handlers: GmailVerifyHandlers
+): Promise<(() => void) | undefined> {
+  const { providers, loginHint, onStartLoading, onStopLoading, onVerified, onError } = handlers;
+
+  if (providers && providers.google && providers.google.configured === false) {
+    onError("Verifikasi Google belum aktif di server. Hubungi administrator.");
+    return undefined;
+  }
+
+  const queryParams = new URLSearchParams({ intent: "verify_gmail_register" });
+  if (loginHint && loginHint.trim()) {
+    queryParams.set("login_hint", loginHint.trim().toLowerCase());
+  }
+
+  // Top-level browser or APK WebView: redirect cleanly and recover verified Gmail via cookie on /?gmail_verify=1
+  if (!isEmbeddedIframe()) {
+    onStartLoading();
+    window.location.assign(`/api/auth/google?${queryParams.toString()}`);
+    return undefined;
+  }
+
+  onStartLoading();
+  const controller = new AbortController();
+  const tid = window.setTimeout(() => controller.abort(), 7000);
+  let targetUrl = "";
+  try {
+    const res = await fetch(`/api/auth/google/url?${queryParams.toString()}`, {
+      signal: controller.signal,
+    });
+    const data = (await res.json()) as { configured?: boolean; url?: string | null };
+    if (!res.ok || !data.configured || !data.url) {
+      throw new Error("Verifikasi Google belum tersedia di server.");
+    }
+    targetUrl = data.url;
+  } catch (err) {
+    onStopLoading();
+    onError(err instanceof Error ? err.message : "Gagal menghubungi layanan Google.");
+    return undefined;
+  } finally {
+    window.clearTimeout(tid);
+  }
+
+  let finished = false;
+  let channel: BroadcastChannel | null = null;
+  let focusDebounce: number | null = null;
+
+  const cleanup = () => {
+    if (finished) return;
+    finished = true;
+    if (focusDebounce !== null) window.clearTimeout(focusDebounce);
+    window.clearTimeout(safetyTimer);
+    window.removeEventListener("message", onMessage);
+    window.removeEventListener("focus", scheduleCookieFallback);
+    document.removeEventListener("visibilitychange", onVisibility);
+    try {
+      channel?.close();
+    } catch {
+      // ignore
+    }
+  };
+
+  const handlePayload = (payload: unknown) => {
+    if (!payload || typeof payload !== "object") return false;
+    const data = payload as Record<string, unknown>;
+    if (data.type === "SAAS_GMAIL_VERIFIED" && typeof data.email === "string") {
+      cleanup();
+      onStopLoading();
+      onVerified({
+        email: data.email,
+        name: typeof data.name === "string" ? data.name : "",
+        avatarUrl: typeof data.avatarUrl === "string" ? data.avatarUrl : null,
+        verificationToken:
+          typeof data.verificationToken === "string" ? data.verificationToken : "",
+      });
+      return true;
+    }
+    if (data.type === "SAAS_GMAIL_VERIFY_ERROR" || data.type === "SAAS_OAUTH_ERROR") {
+      cleanup();
+      onStopLoading();
+      onError(
+        typeof data.error === "string" && data.error.trim()
+          ? data.error
+          : "Verifikasi akun Google gagal."
+      );
+      return true;
+    }
+    return false;
+  };
+
+  const onMessage = (event: MessageEvent) => {
+    if (!getAllowedOAuthOrigin(event.origin || "")) return;
+    handlePayload(event.data);
+  };
+
+  const scheduleCookieFallback = () => {
+    if (finished || focusDebounce !== null) return;
+    focusDebounce = window.setTimeout(async () => {
+      if (finished) return;
+      try {
+        const check = await fetch("/api/auth/gmail-verify-session");
+        const json = (await check.json()) as {
+          verified?: boolean;
+          email?: string;
+          name?: string;
+          avatarUrl?: string | null;
+          verificationToken?: string;
+        };
+        if (json.verified && json.email && json.verificationToken) {
+          cleanup();
+          onStopLoading();
+          onVerified({
+            email: json.email,
+            name: json.name || "",
+            avatarUrl: json.avatarUrl || null,
+            verificationToken: json.verificationToken,
+          });
+          return;
+        }
+      } catch {
+        // ignore
+      }
+      cleanup();
+      onStopLoading();
+    }, 700);
+  };
+
+  const onVisibility = () => {
+    if (document.visibilityState === "visible") scheduleCookieFallback();
+  };
+
+  window.addEventListener("message", onMessage);
+  window.addEventListener("focus", scheduleCookieFallback);
+  document.addEventListener("visibilitychange", onVisibility);
+
+  try {
+    if (typeof BroadcastChannel !== "undefined") {
+      channel = new BroadcastChannel("fiitools_oauth");
+      channel.onmessage = (ev: MessageEvent) => {
+        handlePayload(ev.data);
+      };
+    }
+  } catch {
+    // ignore
+  }
+
+  const safetyTimer = window.setTimeout(() => {
+    cleanup();
+    onStopLoading();
+  }, 120000);
+
+  const popup = window.open(
+    targetUrl,
+    "fiitools_google_verify",
+    "width=540,height=660"
+  );
+  if (!popup) {
+    cleanup();
+    onStopLoading();
+    onError("Popup diblokir oleh browser. Izinkan popup untuk verifikasi Gmail.");
+    return undefined;
+  }
+
+  return cleanup;
 }

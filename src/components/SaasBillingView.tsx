@@ -301,7 +301,7 @@ export const SaasBillingView: React.FC<SaasBillingViewProps> = ({
         return (
           <section
             key={plan.id}
-            className={`bento-card flex flex-col justify-between p-6 lg:col-span-4 ${
+            className={`bento-card-interactive flex flex-col justify-between p-6 lg:col-span-4 ${
               plan.id === "pro" ? "border-[#b91c1c]" : ""
             }`}
           >

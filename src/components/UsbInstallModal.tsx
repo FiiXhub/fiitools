@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   Check,
@@ -106,16 +107,21 @@ export const UsbInstallModal: React.FC<UsbInstallModalProps> = ({ build, onClose
 
   useEffect(() => {
     if (!build) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !isBusy) {
         onClose();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", handleKeyDown);
+    };
   }, [build, isBusy, onClose]);
 
-  if (!build || !build.output_apk_url) {
+  if (!build || !build.output_apk_url || typeof document === "undefined") {
     return null;
   }
 
@@ -158,12 +164,12 @@ export const UsbInstallModal: React.FC<UsbInstallModalProps> = ({ build, onClose
     }
   };
 
-  return (
+  return createPortal(
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="usb-install-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#111216]/45 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[120] flex items-center justify-center bg-[#111216]/55 p-4 backdrop-blur-xs overscroll-contain"
       onClick={() => {
         if (!isBusy) onClose();
       }}
@@ -523,6 +529,7 @@ export const UsbInstallModal: React.FC<UsbInstallModalProps> = ({ build, onClose
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

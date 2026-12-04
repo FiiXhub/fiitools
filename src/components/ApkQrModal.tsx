@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import QRCode from "qrcode";
 import { Check, Copy, Download, QrCode, Smartphone, X } from "lucide-react";
 import type { BuildRecord } from "../types/build";
@@ -52,7 +53,21 @@ export const ApkQrModal: React.FC<ApkQrModalProps> = ({ build, onClose }) => {
     };
   }, [build, downloadUrl]);
 
-  if (!build) return null;
+  useEffect(() => {
+    if (!build) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [build, onClose]);
+
+  if (!build || typeof document === "undefined") return null;
 
   const handleCopyLink = () => {
     if (!downloadUrl) return;
@@ -61,14 +76,18 @@ export const ApkQrModal: React.FC<ApkQrModalProps> = ({ build, onClose }) => {
     setTimeout(() => setCopied(false), 1600);
   };
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 overflow-y-auto"
+      className="fixed inset-0 z-[120] flex items-center justify-center bg-[#111216]/55 p-4 backdrop-blur-xs overflow-y-auto overscroll-contain"
       role="dialog"
       aria-modal="true"
       aria-labelledby="apk-qr-modal-title"
+      onClick={onClose}
     >
-      <div className="my-auto w-full max-w-md rounded-2xl border border-[#e2e4ea] bg-white p-6 shadow-xl">
+      <div
+        className="my-auto w-full max-w-md rounded-3xl border border-[#e2e4ea] bg-white p-6 shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="flex items-start justify-between gap-4">
           <div className="flex items-start gap-2.5">
             <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-red-50 text-[#b91c1c]">
@@ -156,6 +175,7 @@ export const ApkQrModal: React.FC<ApkQrModalProps> = ({ build, onClose }) => {
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

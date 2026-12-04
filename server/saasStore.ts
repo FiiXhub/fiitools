@@ -138,12 +138,28 @@ interface LocalDeviceClaim {
   createdAt: string;
 }
 
+export type OtpPurpose = "register" | "reset_password";
+
+interface LocalOtpSendRecord {
+  email: string;
+  purpose: OtpPurpose;
+  sentAt: number;
+}
+
+interface LocalLoginSecurityRecord {
+  failedAttempts: number;
+  lockedUntil: number | null;
+  lastFailedAt: number;
+}
+
 interface LocalSaasStore {
   users: SaasUserRecord[];
   invoices: SaasInvoiceRecord[];
   auditLogs: SecurityAuditRecord[];
   oauthLinks: LocalOAuthLink[];
   deviceClaims: LocalDeviceClaim[];
+  otpSends?: LocalOtpSendRecord[];
+  loginSecurity?: Record<string, LocalLoginSecurityRecord>;
 }
 
 function getSupabaseClient(): SupabaseClient | null {
@@ -163,7 +179,15 @@ function nextMonthResetIso(): string {
 function readLocalStore(): LocalSaasStore {
   try {
     if (!fs.existsSync(LOCAL_SAAS_FILE)) {
-      return { users: [], invoices: [], auditLogs: [], oauthLinks: [], deviceClaims: [] };
+      return {
+        users: [],
+        invoices: [],
+        auditLogs: [],
+        oauthLinks: [],
+        deviceClaims: [],
+        otpSends: [],
+        loginSecurity: {},
+      };
     }
     const parsed = JSON.parse(fs.readFileSync(LOCAL_SAAS_FILE, "utf8")) as Partial<LocalSaasStore>;
     return {
@@ -172,9 +196,22 @@ function readLocalStore(): LocalSaasStore {
       auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
       oauthLinks: Array.isArray(parsed.oauthLinks) ? parsed.oauthLinks : [],
       deviceClaims: Array.isArray(parsed.deviceClaims) ? parsed.deviceClaims : [],
+      otpSends: Array.isArray(parsed.otpSends) ? parsed.otpSends : [],
+      loginSecurity:
+        parsed.loginSecurity && typeof parsed.loginSecurity === "object"
+          ? parsed.loginSecurity
+          : {},
     };
   } catch {
-    return { users: [], invoices: [], auditLogs: [], oauthLinks: [], deviceClaims: [] };
+    return {
+      users: [],
+      invoices: [],
+      auditLogs: [],
+      oauthLinks: [],
+      deviceClaims: [],
+      otpSends: [],
+      loginSecurity: {},
+    };
   }
 }
 
@@ -189,6 +226,47 @@ function writeLocalStore(data: LocalSaasStore) {
 
 export function getPlanById(planId: string): SaasPlan {
   return SAAS_PLANS.find((p) => p.id === planId) || SAAS_PLANS[0];
+}
+
+export async function findUserByEmail(email: string): Promise<SaasUserRecord | null> {
+  const normalizedEmail = email.trim().toLowerCase();
+  if (!normalizedEmail) return null;
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("users")
+      .select("*")
+      .ilike("email", normalizedEmail)
+      .maybeSingle();
+    if (error) {
+      throw new Error(`Supabase users query error: ${error.message}`);
+    }
+    return (data as SaasUserRecord) || null;
+  }
+  const store = readLocalStore();
+  return store.users.find((u) => u.email.toLowerCase() === normalizedEmail) || null;
+}
+
+export function getProviderConflictMessage(
+  existingProvider: "google" | "github" | "email",
+  attemptedFlow: "google" | "github" | "email_register" | "email_login"
+): string {
+  if (existingProvider === "google") {
+    if (attemptedFlow === "email_register") {
+      return "Email Google ini sudah terdaftar langsung melalui Login Google. Gunakan tombol 'Lanjutkan dengan Google' agar tidak bentrok dengan pendaftaran Email & Sandi.";
+    }
+    return "Akun ini terdaftar langsung melalui Google. Gunakan tombol 'Lanjutkan dengan Google' untuk masuk.";
+  }
+  if (existingProvider === "github") {
+    return "Email ini sudah terdaftar menggunakan GitHub. Gunakan tombol 'Lanjutkan dengan GitHub' untuk masuk agar akun tidak bentrok.";
+  }
+  if (attemptedFlow === "google") {
+    return "Email ini sudah terdaftar menggunakan metode Email & Sandi. Masuk lewat tab 'Email & Sandi' menggunakan kata sandi Anda agar tidak bentrok dengan daftar Google langsung.";
+  }
+  if (attemptedFlow === "github") {
+    return "Email ini sudah terdaftar menggunakan metode Email & Sandi. Masuk lewat tab 'Email & Sandi' untuk mengakses akun Anda.";
+  }
+  return "Email ini sudah terdaftar menggunakan Email & Sandi. Silakan masuk di tab 'Masuk Email'.";
 }
 
 export async function upsertOAuthUser(input: {
@@ -209,6 +287,7 @@ export async function upsertOAuthUser(input: {
 
   if (supabase) {
     let existing: SaasUserRecord | null = null;
+    let matchedByProviderIdentity = false;
 
     // 1. Check verified provider identity link first (handles GitHub primary email changes)
     try {
@@ -227,6 +306,7 @@ export async function upsertOAuthUser(input: {
           .maybeSingle();
         if (linkedUser) {
           existing = linkedUser as SaasUserRecord;
+          matchedByProviderIdentity = true;
         }
       }
     } catch {
@@ -250,6 +330,28 @@ export async function upsertOAuthUser(input: {
     }
 
     if (existing) {
+      if (
+        !isOwner &&
+        !matchedByProviderIdentity &&
+        existing.primary_provider !== input.provider
+      ) {
+        await recordAuditLog({
+          userId: existing.id,
+          actorEmail: normalizedEmail,
+          action: "auth.conflict.provider_mismatch",
+          ipHash: input.ipHash || null,
+          severity: "warn",
+          metadata: {
+            existingProvider: existing.primary_provider,
+            attemptedProvider: input.provider,
+          },
+        });
+        throw new OAuthAccountConflictError(
+          getProviderConflictMessage(existing.primary_provider, input.provider),
+          409
+        );
+      }
+
       const updates: Record<string, unknown> = {
         name: input.name || existing.name,
         avatar_url: input.avatarUrl || existing.avatar_url,
@@ -438,11 +540,13 @@ export async function upsertOAuthUser(input: {
   // Local store fallback
   const store = readLocalStore();
   let idx = -1;
+  let matchedByProviderIdentity = false;
   const linked = store.oauthLinks.find(
     (l) => l.provider === input.provider && l.providerSubject === input.providerSubject
   );
   if (linked) {
     idx = store.users.findIndex((u) => u.id === linked.userId);
+    if (idx >= 0) matchedByProviderIdentity = true;
   }
   if (idx === -1) {
     idx = store.users.findIndex((u) => u.email.toLowerCase() === normalizedEmail);
@@ -450,6 +554,28 @@ export async function upsertOAuthUser(input: {
 
   if (idx >= 0) {
     const existing = store.users[idx];
+    if (
+      !isOwner &&
+      !matchedByProviderIdentity &&
+      existing.primary_provider !== input.provider
+    ) {
+      await recordAuditLog({
+        userId: existing.id,
+        actorEmail: normalizedEmail,
+        action: "auth.conflict.provider_mismatch",
+        ipHash: input.ipHash || null,
+        severity: "warn",
+        metadata: {
+          existingProvider: existing.primary_provider,
+          attemptedProvider: input.provider,
+        },
+      });
+      throw new OAuthAccountConflictError(
+        getProviderConflictMessage(existing.primary_provider, input.provider),
+        409
+      );
+    }
+
     const updated: SaasUserRecord = {
       ...existing,
       name: input.name || existing.name,
@@ -569,15 +695,21 @@ export async function registerEmailUser(input: {
   email: string;
   name: string;
   password: string;
+  avatarUrl?: string | null;
 }): Promise<SaasUserRecord> {
   const normalizedEmail = input.email.trim().toLowerCase();
   if (normalizedEmail === OWNER_ADMIN_EMAIL) {
-    throw new Error(
-      `Akun Owner (${OWNER_ADMIN_EMAIL}) dilindungi dan hanya dapat masuk melalui Google OAuth terverifikasi.`
+    throw new OAuthAccountConflictError(
+      `Akun Owner (${OWNER_ADMIN_EMAIL}) dilindungi dan hanya dapat masuk melalui Google OAuth terverifikasi.`,
+      409
     );
   }
   const cleanName = input.name.trim().slice(0, 64);
   const passwordHash = hashPassword(input.password);
+  const avatarUrl =
+    input.avatarUrl && input.avatarUrl.startsWith("https://")
+      ? input.avatarUrl
+      : null;
   const now = new Date().toISOString();
   const starter = getPlanById("starter");
   const supabase = getSupabaseClient();
@@ -585,11 +717,15 @@ export async function registerEmailUser(input: {
   if (supabase) {
     const { data: existing } = await supabase
       .from("users")
-      .select("id")
+      .select("id, primary_provider")
       .ilike("email", normalizedEmail)
       .maybeSingle();
     if (existing) {
-      throw new Error("Email ini sudah terdaftar. Silakan masuk atau gunakan Google/GitHub.");
+      const provider = (existing.primary_provider || "email") as "google" | "github" | "email";
+      throw new OAuthAccountConflictError(
+        getProviderConflictMessage(provider, "email_register"),
+        409
+      );
     }
 
     const { data: created, error } = await supabase
@@ -597,7 +733,7 @@ export async function registerEmailUser(input: {
       .insert({
         email: normalizedEmail,
         name: cleanName,
-        avatar_url: null,
+        avatar_url: avatarUrl,
         primary_provider: "email",
         github_login: null,
         password_hash: passwordHash,
@@ -620,15 +756,19 @@ export async function registerEmailUser(input: {
   }
 
   const store = readLocalStore();
-  if (store.users.some((u) => u.email.toLowerCase() === normalizedEmail)) {
-    throw new Error("Email ini sudah terdaftar. Silakan masuk atau gunakan Google/GitHub.");
+  const existingLocal = store.users.find((u) => u.email.toLowerCase() === normalizedEmail);
+  if (existingLocal) {
+    throw new OAuthAccountConflictError(
+      getProviderConflictMessage(existingLocal.primary_provider, "email_register"),
+      409
+    );
   }
 
   const created: SaasUserRecord = {
     id: crypto.randomUUID(),
     email: normalizedEmail,
     name: cleanName,
-    avatar_url: null,
+    avatar_url: avatarUrl,
     primary_provider: "email",
     github_login: null,
     password_hash: passwordHash,
@@ -647,15 +787,397 @@ export async function registerEmailUser(input: {
   return created;
 }
 
-export async function authenticateEmailUser(input: {
+export const MAX_WRONG_PASSWORD_ATTEMPTS = 3;
+export const LOGIN_LOCKOUT_MS = 15 * 60 * 1000; // 15 menit kunci sementara
+export const OTP_RESEND_COOLDOWN_MS = 60 * 1000; // 60 detik jeda antar kirim OTP
+export const OTP_WINDOW_MS = 15 * 60 * 1000; // 15 menit
+export const OTP_MAX_PER_WINDOW = 3; // maks 3 OTP per 15 menit per user & tujuan
+export const OTP_MAX_PER_DAY = 5; // maks 5 OTP per 24 jam per user & tujuan
+
+const otpSendMemoryCache = new Map<string, number[]>();
+const loginSecurityMemoryCache = new Map<string, LocalLoginSecurityRecord>();
+
+export interface OtpQuotaStatus {
+  allowed: boolean;
+  reason?: string;
+  retryAfterSeconds: number;
+  remainingInWindow: number;
+  maxPerWindow: number;
+  dailyRemaining: number;
+}
+
+export async function checkOtpSendQuota(
+  email: string,
+  purpose: OtpPurpose
+): Promise<OtpQuotaStatus> {
+  const normalized = email.trim().toLowerCase();
+  const key = `${purpose}:${normalized}`;
+  const now = Date.now();
+  const dayCutoff = now - 24 * 60 * 60 * 1000;
+  const windowCutoff = now - OTP_WINDOW_MS;
+
+  const timestamps = new Set<number>();
+  for (const ts of otpSendMemoryCache.get(key) || []) {
+    if (ts >= dayCutoff) timestamps.add(ts);
+  }
+
+  const supabase = getSupabaseClient();
+  const auditAction =
+    purpose === "reset_password" ? "auth.forgot_password.otp_sent" : "auth.register.otp_sent";
+
+  if (supabase) {
+    try {
+      const { data } = await supabase
+        .from("audit_logs")
+        .select("created_at")
+        .eq("action", auditAction)
+        .ilike("actor_email", normalized)
+        .gte("created_at", new Date(dayCutoff).toISOString())
+        .order("created_at", { ascending: false })
+        .limit(20);
+      if (Array.isArray(data)) {
+        for (const row of data) {
+          const ts = new Date(String(row.created_at || 0)).getTime();
+          if (Number.isFinite(ts) && ts >= dayCutoff) timestamps.add(ts);
+        }
+      }
+    } catch {
+      // Merge with memory cache
+    }
+  } else {
+    const store = readLocalStore();
+    for (const item of store.otpSends || []) {
+      if (item.email === normalized && item.purpose === purpose && item.sentAt >= dayCutoff) {
+        timestamps.add(item.sentAt);
+      }
+    }
+  }
+
+  const sortedDesc = Array.from(timestamps)
+    .filter((t) => t >= dayCutoff)
+    .sort((a, b) => b - a);
+  otpSendMemoryCache.set(key, sortedDesc);
+
+  const recentWindow = sortedDesc.filter((t) => t >= windowCutoff);
+  const latest = sortedDesc[0] || 0;
+
+  if (latest && now - latest < OTP_RESEND_COOLDOWN_MS) {
+    const waitSec = Math.max(1, Math.ceil((OTP_RESEND_COOLDOWN_MS - (now - latest)) / 1000));
+    return {
+      allowed: false,
+      retryAfterSeconds: waitSec,
+      remainingInWindow: Math.max(0, OTP_MAX_PER_WINDOW - recentWindow.length),
+      maxPerWindow: OTP_MAX_PER_WINDOW,
+      dailyRemaining: Math.max(0, OTP_MAX_PER_DAY - sortedDesc.length),
+      reason: `Tunggu ${waitSec} detik sebelum mengirim ulang kode OTP.`,
+    };
+  }
+
+  if (recentWindow.length >= OTP_MAX_PER_WINDOW) {
+    const oldestInWindow = recentWindow[recentWindow.length - 1] || now;
+    const waitSec = Math.max(1, Math.ceil((oldestInWindow + OTP_WINDOW_MS - now) / 1000));
+    const waitMin = Math.max(1, Math.ceil(waitSec / 60));
+    return {
+      allowed: false,
+      retryAfterSeconds: waitSec,
+      remainingInWindow: 0,
+      maxPerWindow: OTP_MAX_PER_WINDOW,
+      dailyRemaining: Math.max(0, OTP_MAX_PER_DAY - sortedDesc.length),
+      reason: `Batas pengiriman OTP tercapai (maksimal ${OTP_MAX_PER_WINDOW}x per 15 menit). Coba lagi dalam ${waitMin} menit.`,
+    };
+  }
+
+  if (sortedDesc.length >= OTP_MAX_PER_DAY) {
+    const oldestInDay = sortedDesc[sortedDesc.length - 1] || now;
+    const waitSec = Math.max(60, Math.ceil((oldestInDay + 24 * 60 * 60 * 1000 - now) / 1000));
+    return {
+      allowed: false,
+      retryAfterSeconds: waitSec,
+      remainingInWindow: 0,
+      maxPerWindow: OTP_MAX_PER_WINDOW,
+      dailyRemaining: 0,
+      reason: `Batas harian pengiriman OTP untuk email ini (${OTP_MAX_PER_DAY}x/24 jam) telah habis. Coba lagi besok atau gunakan Login Google langsung.`,
+    };
+  }
+
+  return {
+    allowed: true,
+    retryAfterSeconds: 0,
+    remainingInWindow: Math.max(0, OTP_MAX_PER_WINDOW - recentWindow.length),
+    maxPerWindow: OTP_MAX_PER_WINDOW,
+    dailyRemaining: Math.max(0, OTP_MAX_PER_DAY - sortedDesc.length),
+  };
+}
+
+export async function recordOtpSendAttempt(input: {
+  email: string;
+  purpose: OtpPurpose;
+  ipHash?: string | null;
+  userAgent?: string | null;
+}): Promise<{ remainingInWindow: number; dailyRemaining: number }> {
+  const normalized = input.email.trim().toLowerCase();
+  const key = `${input.purpose}:${normalized}`;
+  const now = Date.now();
+  const dayCutoff = now - 24 * 60 * 60 * 1000;
+  const windowCutoff = now - OTP_WINDOW_MS;
+
+  const existing = (otpSendMemoryCache.get(key) || []).filter((t) => t >= dayCutoff);
+  existing.unshift(now);
+  otpSendMemoryCache.set(key, existing);
+
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    const store = readLocalStore();
+    const filtered = (store.otpSends || []).filter((item) => item.sentAt >= dayCutoff);
+    filtered.unshift({ email: normalized, purpose: input.purpose, sentAt: now });
+    store.otpSends = filtered.slice(0, 500);
+    writeLocalStore(store);
+  }
+
+  await recordAuditLog({
+    actorEmail: normalized,
+    action:
+      input.purpose === "reset_password"
+        ? "auth.forgot_password.otp_sent"
+        : "auth.register.otp_sent",
+    ipHash: input.ipHash || null,
+    userAgent: input.userAgent || null,
+    severity: "info",
+    metadata: { purpose: input.purpose },
+  });
+
+  const recentWindow = existing.filter((t) => t >= windowCutoff);
+  return {
+    remainingInWindow: Math.max(0, OTP_MAX_PER_WINDOW - recentWindow.length),
+    dailyRemaining: Math.max(0, OTP_MAX_PER_DAY - existing.length),
+  };
+}
+
+export interface LoginLockoutStatus {
+  locked: boolean;
+  failedAttempts: number;
+  attemptsRemaining: number;
+  maxAttempts: number;
+  lockedUntil: number | null;
+  retryAfterSeconds: number;
+}
+
+async function readLoginSecurityRecord(email: string): Promise<LocalLoginSecurityRecord> {
+  const normalized = email.trim().toLowerCase();
+  const now = Date.now();
+  const cached = loginSecurityMemoryCache.get(normalized);
+  if (cached) {
+    if (cached.lockedUntil && now >= cached.lockedUntil) {
+      const resetRec: LocalLoginSecurityRecord = {
+        failedAttempts: 0,
+        lockedUntil: null,
+        lastFailedAt: 0,
+      };
+      loginSecurityMemoryCache.set(normalized, resetRec);
+      return resetRec;
+    }
+    return cached;
+  }
+
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    try {
+      const sinceIso = new Date(now - 60 * 60 * 1000).toISOString();
+      const { data } = await supabase
+        .from("audit_logs")
+        .select("action, metadata, created_at")
+        .ilike("actor_email", normalized)
+        .in("action", [
+          "auth.login.email",
+          "auth.login.email_failed",
+          "auth.login.locked",
+          "auth.login.unlocked",
+          "auth.forgot_password.success",
+        ])
+        .gte("created_at", sinceIso)
+        .order("created_at", { ascending: false })
+        .limit(30);
+
+      let failedAttempts = 0;
+      let lockedUntil: number | null = null;
+      let lastFailedAt = 0;
+
+      for (const row of data || []) {
+        const act = String(row.action || "");
+        const ts = new Date(String(row.created_at || 0)).getTime();
+        if (
+          act === "auth.login.email" ||
+          act === "auth.login.unlocked" ||
+          act === "auth.forgot_password.success"
+        ) {
+          break;
+        }
+        if (act === "auth.login.locked") {
+          const meta = (row.metadata || {}) as Record<string, unknown>;
+          const candidateUntil =
+            typeof meta.lockedUntil === "number" ? meta.lockedUntil : ts + LOGIN_LOCKOUT_MS;
+          if (candidateUntil > now) {
+            lockedUntil = candidateUntil;
+            failedAttempts = MAX_WRONG_PASSWORD_ATTEMPTS;
+          }
+          break;
+        }
+        if (act === "auth.login.email_failed") {
+          failedAttempts += 1;
+          if (!lastFailedAt) lastFailedAt = ts;
+        }
+      }
+
+      const hydrated: LocalLoginSecurityRecord = {
+        failedAttempts: Math.min(MAX_WRONG_PASSWORD_ATTEMPTS, failedAttempts),
+        lockedUntil,
+        lastFailedAt,
+      };
+      loginSecurityMemoryCache.set(normalized, hydrated);
+      return hydrated;
+    } catch {
+      return { failedAttempts: 0, lockedUntil: null, lastFailedAt: 0 };
+    }
+  }
+
+  const store = readLocalStore();
+  const stored = store.loginSecurity?.[normalized];
+  if (!stored) {
+    return { failedAttempts: 0, lockedUntil: null, lastFailedAt: 0 };
+  }
+  if (stored.lockedUntil && now >= stored.lockedUntil) {
+    return { failedAttempts: 0, lockedUntil: null, lastFailedAt: 0 };
+  }
+  loginSecurityMemoryCache.set(normalized, stored);
+  return stored;
+}
+
+async function writeLoginSecurityRecord(
+  email: string,
+  rec: LocalLoginSecurityRecord
+): Promise<void> {
+  const normalized = email.trim().toLowerCase();
+  loginSecurityMemoryCache.set(normalized, rec);
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    const store = readLocalStore();
+    store.loginSecurity = store.loginSecurity || {};
+    if (rec.failedAttempts === 0 && !rec.lockedUntil) {
+      delete store.loginSecurity[normalized];
+    } else {
+      store.loginSecurity[normalized] = rec;
+    }
+    writeLocalStore(store);
+  }
+}
+
+export async function getLoginLockoutStatus(email: string): Promise<LoginLockoutStatus> {
+  const rec = await readLoginSecurityRecord(email);
+  const now = Date.now();
+  const locked = Boolean(rec.lockedUntil && rec.lockedUntil > now);
+  const retryAfterSeconds =
+    locked && rec.lockedUntil ? Math.max(1, Math.ceil((rec.lockedUntil - now) / 1000)) : 0;
+  return {
+    locked,
+    failedAttempts: rec.failedAttempts,
+    attemptsRemaining: locked
+      ? 0
+      : Math.max(0, MAX_WRONG_PASSWORD_ATTEMPTS - rec.failedAttempts),
+    maxAttempts: MAX_WRONG_PASSWORD_ATTEMPTS,
+    lockedUntil: locked ? rec.lockedUntil : null,
+    retryAfterSeconds,
+  };
+}
+
+export async function recordLoginFailure(input: {
+  email: string;
+  userId?: string | null;
+  ipHash?: string | null;
+  userAgent?: string | null;
+}): Promise<LoginLockoutStatus> {
+  const normalized = input.email.trim().toLowerCase();
+  const current = await readLoginSecurityRecord(normalized);
+  const now = Date.now();
+  if (current.lockedUntil && current.lockedUntil > now) {
+    return getLoginLockoutStatus(normalized);
+  }
+
+  const nextFailures = current.failedAttempts + 1;
+  const shouldLock = nextFailures >= MAX_WRONG_PASSWORD_ATTEMPTS;
+  const lockedUntil = shouldLock ? now + LOGIN_LOCKOUT_MS : null;
+
+  await writeLoginSecurityRecord(normalized, {
+    failedAttempts: nextFailures,
+    lockedUntil,
+    lastFailedAt: now,
+  });
+
+  await recordAuditLog({
+    userId: input.userId || null,
+    actorEmail: normalized,
+    action: shouldLock ? "auth.login.locked" : "auth.login.email_failed",
+    ipHash: input.ipHash || null,
+    userAgent: input.userAgent || null,
+    severity: shouldLock ? "critical" : "warn",
+    metadata: {
+      failedAttempts: nextFailures,
+      maxAttempts: MAX_WRONG_PASSWORD_ATTEMPTS,
+      lockedUntil,
+    },
+  });
+
+  return {
+    locked: shouldLock,
+    failedAttempts: nextFailures,
+    attemptsRemaining: Math.max(0, MAX_WRONG_PASSWORD_ATTEMPTS - nextFailures),
+    maxAttempts: MAX_WRONG_PASSWORD_ATTEMPTS,
+    lockedUntil,
+    retryAfterSeconds: lockedUntil ? Math.ceil(LOGIN_LOCKOUT_MS / 1000) : 0,
+  };
+}
+
+export async function clearLoginFailures(input: {
+  email: string;
+  userId?: string | null;
+  ipHash?: string | null;
+  reason?: string;
+}): Promise<void> {
+  const normalized = input.email.trim().toLowerCase();
+  const prev = await readLoginSecurityRecord(normalized);
+  await writeLoginSecurityRecord(normalized, {
+    failedAttempts: 0,
+    lockedUntil: null,
+    lastFailedAt: 0,
+  });
+  if (prev.failedAttempts > 0 || prev.lockedUntil) {
+    await recordAuditLog({
+      userId: input.userId || null,
+      actorEmail: normalized,
+      action: "auth.login.unlocked",
+      ipHash: input.ipHash || null,
+      severity: "info",
+      metadata: { reason: input.reason || "authenticated" },
+    });
+  }
+}
+
+export type EmailAuthDetailedResult =
+  | { status: "ok"; user: SaasUserRecord }
+  | { status: "not_found" }
+  | { status: "wrong_password"; user: SaasUserRecord }
+  | { status: "banned" }
+  | { status: "conflict"; message: string };
+
+export async function authenticateEmailUserDetailed(input: {
   email: string;
   password: string;
-}): Promise<SaasUserRecord | null> {
+}): Promise<EmailAuthDetailedResult> {
   const normalizedEmail = input.email.trim().toLowerCase();
   if (normalizedEmail === OWNER_ADMIN_EMAIL) {
-    throw new Error(
-      `Akun Owner (${OWNER_ADMIN_EMAIL}) wajib masuk menggunakan tombol Google OAuth terverifikasi.`
-    );
+    return {
+      status: "conflict",
+      message: `Akun Owner (${OWNER_ADMIN_EMAIL}) wajib masuk menggunakan tombol Google terverifikasi.`,
+    };
   }
 
   const now = new Date().toISOString();
@@ -667,11 +1189,18 @@ export async function authenticateEmailUser(input: {
       .ilike("email", normalizedEmail)
       .maybeSingle();
     const rec = found as SaasUserRecord | null;
-    if (!rec || !rec.password_hash || !verifyPassword(input.password, rec.password_hash)) {
-      return null;
+    if (!rec) return { status: "not_found" };
+    if (rec.primary_provider !== "email" && !rec.password_hash) {
+      return {
+        status: "conflict",
+        message: getProviderConflictMessage(rec.primary_provider, "email_login"),
+      };
     }
     if (rec.is_banned) {
-      throw new Error("Akun ini sedang dinonaktifkan oleh Owner.");
+      return { status: "banned" };
+    }
+    if (!rec.password_hash || !verifyPassword(input.password, rec.password_hash)) {
+      return { status: "wrong_password", user: rec };
     }
     const { data: updated } = await supabase
       .from("users")
@@ -679,22 +1208,133 @@ export async function authenticateEmailUser(input: {
       .eq("id", rec.id)
       .select("*")
       .single();
-    return (updated as SaasUserRecord) || rec;
+    return { status: "ok", user: (updated as SaasUserRecord) || rec };
+  }
+
+  const store = readLocalStore();
+  const idx = store.users.findIndex((u) => u.email.toLowerCase() === normalizedEmail);
+  if (idx === -1) return { status: "not_found" };
+  const rec = store.users[idx];
+  if (rec.primary_provider !== "email" && !rec.password_hash) {
+    return {
+      status: "conflict",
+      message: getProviderConflictMessage(rec.primary_provider, "email_login"),
+    };
+  }
+  if (rec.is_banned) {
+    return { status: "banned" };
+  }
+  if (!rec.password_hash || !verifyPassword(input.password, rec.password_hash)) {
+    return { status: "wrong_password", user: rec };
+  }
+  store.users[idx] = { ...rec, last_login_at: now };
+  writeLocalStore(store);
+  return { status: "ok", user: store.users[idx] };
+}
+
+export async function authenticateEmailUser(input: {
+  email: string;
+  password: string;
+}): Promise<SaasUserRecord | null> {
+  const result = await authenticateEmailUserDetailed(input);
+  if (result.status === "conflict") {
+    throw new OAuthAccountConflictError(result.message, 409);
+  }
+  if (result.status === "banned") {
+    throw new Error("Akun ini sedang dinonaktifkan oleh Owner.");
+  }
+  if (result.status === "ok") {
+    return result.user;
+  }
+  return null;
+}
+
+export async function updateUserPasswordByEmail(input: {
+  email: string;
+  newPassword: string;
+  ipHash?: string | null;
+  userAgent?: string | null;
+}): Promise<SaasUserRecord | null> {
+  const normalizedEmail = input.email.trim().toLowerCase();
+  if (normalizedEmail === OWNER_ADMIN_EMAIL) {
+    throw new OAuthAccountConflictError(
+      `Akun Owner (${OWNER_ADMIN_EMAIL}) wajib masuk menggunakan Google.`,
+      409
+    );
+  }
+
+  const passwordHash = hashPassword(input.newPassword);
+  const supabase = getSupabaseClient();
+
+  if (supabase) {
+    const { data: found } = await supabase
+      .from("users")
+      .select("*")
+      .ilike("email", normalizedEmail)
+      .maybeSingle();
+    const rec = found as SaasUserRecord | null;
+    if (!rec) return null;
+    if (rec.primary_provider !== "email" && !rec.password_hash) {
+      throw new OAuthAccountConflictError(
+        getProviderConflictMessage(rec.primary_provider, "email_login"),
+        409
+      );
+    }
+    const { data: updated, error } = await supabase
+      .from("users")
+      .update({ password_hash: passwordHash })
+      .eq("id", rec.id)
+      .select("*")
+      .single();
+    if (error || !updated) {
+      throw new Error(error?.message || "Gagal memperbarui kata sandi.");
+    }
+    await clearLoginFailures({
+      email: normalizedEmail,
+      userId: rec.id,
+      ipHash: input.ipHash,
+      reason: "forgot_password_reset",
+    });
+    await recordAuditLog({
+      userId: rec.id,
+      actorEmail: normalizedEmail,
+      action: "auth.forgot_password.success",
+      ipHash: input.ipHash || null,
+      userAgent: input.userAgent || null,
+      severity: "info",
+    });
+    return updated as SaasUserRecord;
   }
 
   const store = readLocalStore();
   const idx = store.users.findIndex((u) => u.email.toLowerCase() === normalizedEmail);
   if (idx === -1) return null;
   const rec = store.users[idx];
-  if (!rec.password_hash || !verifyPassword(input.password, rec.password_hash)) {
-    return null;
+  if (rec.primary_provider !== "email" && !rec.password_hash) {
+    throw new OAuthAccountConflictError(
+      getProviderConflictMessage(rec.primary_provider, "email_login"),
+      409
+    );
   }
-  if (rec.is_banned) {
-    throw new Error("Akun ini sedang dinonaktifkan oleh Owner.");
-  }
-  store.users[idx] = { ...rec, last_login_at: now };
+  const updated: SaasUserRecord = { ...rec, password_hash: passwordHash };
+  store.users[idx] = updated;
   writeLocalStore(store);
-  return store.users[idx];
+
+  await clearLoginFailures({
+    email: normalizedEmail,
+    userId: updated.id,
+    ipHash: input.ipHash,
+    reason: "forgot_password_reset",
+  });
+  await recordAuditLog({
+    userId: updated.id,
+    actorEmail: normalizedEmail,
+    action: "auth.forgot_password.success",
+    ipHash: input.ipHash || null,
+    userAgent: input.userAgent || null,
+    severity: "info",
+  });
+  return updated;
 }
 
 export async function getUserById(userId: string): Promise<SaasUserRecord | null> {

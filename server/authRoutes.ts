@@ -1,26 +1,49 @@
 import crypto from "node:crypto";
 import type { Express, Request, Response } from "express";
+import nodemailer from "nodemailer";
 import {
   DEVICE_COOKIE_NAME,
+  GMAIL_VERIFY_COOKIE_NAME,
+  OTP_CHALLENGE_COOKIE_NAME,
+  OTP_EXPIRY_MS,
+  OTP_EXPIRY_SECONDS,
+  OTP_RESET_COOKIE_NAME,
   OWNER_ADMIN_EMAIL,
   SAAS_COOKIE_NAME,
+  computeOtpHmac,
   escapeJsonForInlineScript,
   getClientIp,
   hashIpForAudit,
+  parseCookieMap,
   resolveOrMintDeviceId,
   resolveSaasSession,
+  sanitizeGoogleAvatarUrl,
+  sealGmailVerificationToken,
+  sealOtpChallenge,
   sealSaasSession,
   signOAuthState,
+  unsealGmailVerificationToken,
+  unsealOtpChallenge,
   verifyOAuthStateDetails,
+  verifyOtpHmacTimingSafe,
 } from "./security.ts";
 import {
+  OTP_MAX_PER_WINDOW,
   OAuthAccountConflictError,
-  authenticateEmailUser,
+  authenticateEmailUserDetailed,
+  checkOtpSendQuota,
+  clearLoginFailures,
+  findUserByEmail,
+  getLoginLockoutStatus,
   getPlanById,
+  getProviderConflictMessage,
   getUserById,
   isDeviceOrIpBlockedForNewStarter,
   recordAuditLog,
+  recordLoginFailure,
+  recordOtpSendAttempt,
   registerEmailUser,
+  updateUserPasswordByEmail,
   upsertOAuthUser,
 } from "./saasStore.ts";
 
@@ -115,6 +138,23 @@ export function getGitHubOAuthConfig(req?: Request) {
   };
 }
 
+function getEmailOtpMailerConfig() {
+  const gmailUser = cleanEnvCredential(process.env.GMAIL_SMTP_USER);
+  const gmailAppPassword = cleanEnvCredential(process.env.GMAIL_SMTP_APP_PASSWORD).replace(
+    /\s+/g,
+    ""
+  );
+  const configured = Boolean(gmailUser && gmailAppPassword);
+  const provider: "gmail_smtp" | null = configured ? "gmail_smtp" : null;
+
+  return {
+    configured,
+    provider,
+    gmailUser,
+    gmailAppPassword,
+  };
+}
+
 export function isAnyAuthProviderConfigured(): boolean {
   return getGoogleOAuthConfig().configured || getGitHubOAuthConfig().configured;
 }
@@ -146,13 +186,96 @@ export function buildPublicUserView(
   };
 }
 
+function isGmailDomain(email: string): boolean {
+  const domain = email.trim().toLowerCase().split("@")[1] || "";
+  return domain === "gmail.com" || domain === "googlemail.com";
+}
+
+function buildOtpEmailContent(input: {
+  name: string;
+  otpCode: string;
+  purpose: "register" | "reset_password";
+}) {
+  const safeName = input.name.replace(/[<>&"]/g, "") || "Developer";
+  const isReset = input.purpose === "reset_password";
+  const subject = isReset
+    ? `${input.otpCode} adalah kode OTP Reset Kata Sandi FiiTools Anda`
+    : `${input.otpCode} adalah kode verifikasi pendaftaran FiiTools Anda`;
+  const heading = isReset
+    ? "Kode OTP Reset Kata Sandi"
+    : "Kode Verifikasi Pendaftaran Akun";
+  const lead = isReset
+    ? "Kami menerima permintaan untuk mengatur ulang kata sandi akun FiiTools Anda. Masukkan kode 6 digit berikut sebelum masa berlaku habis:"
+    : "Masukkan kode verifikasi 6 digit berikut untuk menyelesaikan pendaftaran akun FiiTools Anda:";
+
+  const html = `
+    <div style="font-family:Inter,system-ui,sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e2e4ea;border-radius:16px;background:#ffffff;color:#111216;">
+      <p style="font-size:12px;font-weight:700;color:#b91c1c;margin:0 0 8px;">FiiTools SaaS</p>
+      <h2 style="font-size:18px;margin:0 0 12px;">${heading}</h2>
+      <p style="font-size:13px;line-height:1.6;color:#5a606e;margin:0 0 16px;">
+        Halo <strong>${safeName}</strong>, ${lead}
+      </p>
+      <div style="font-family:monospace;font-size:28px;font-weight:700;letter-spacing:8px;text-align:center;padding:16px;background:#f8f9fb;border:1px solid #e2e4ea;border-radius:12px;color:#111216;">
+        ${input.otpCode}
+      </div>
+      <p style="font-size:12px;font-weight:600;color:#b91c1c;margin:14px 0 4px;">
+        Masa berlaku kode OTP: 5 menit.
+      </p>
+      <p style="font-size:11px;color:#5a606e;margin:6px 0 0;">
+        Jangan bagikan kode ini kepada siapa pun. Abaikan email ini jika Anda tidak meminta kode ini.
+      </p>
+    </div>
+  `;
+
+  return { subject, html };
+}
+
+async function sendTransactionalOtpEmail(input: {
+  mailer: ReturnType<typeof getEmailOtpMailerConfig>;
+  toEmail: string;
+  name: string;
+  otpCode: string;
+  purpose: "register" | "reset_password";
+}): Promise<void> {
+  const { subject, html } = buildOtpEmailContent({
+    name: input.name,
+    otpCode: input.otpCode,
+    purpose: input.purpose,
+  });
+
+  if (input.mailer.provider === "gmail_smtp") {
+    const transporter = nodemailer.createTransport({
+      host: "smtp.gmail.com",
+      port: 465,
+      secure: true,
+      auth: {
+        user: input.mailer.gmailUser,
+        pass: input.mailer.gmailAppPassword,
+      },
+    });
+    await transporter.sendMail({
+      from: `FiiTools SaaS <${input.mailer.gmailUser}>`,
+      to: input.toEmail,
+      subject,
+      html,
+    });
+    return;
+  }
+
+  throw new Error(
+    "Pengirim OTP Gmail SMTP (GMAIL_SMTP_USER & GMAIL_SMTP_APP_PASSWORD) belum dikonfigurasi di server."
+  );
+}
+
 function sendOAuthPopupOrRedirectError(
   res: Response,
   statusCode: number,
   provider: "google" | "github",
-  message: string
+  message: string,
+  customEventType?: string
 ) {
-  const eventType = provider === "google" ? "SAAS_OAUTH_ERROR" : "GITHUB_OAUTH_ERROR";
+  const eventType =
+    customEventType || (provider === "google" ? "SAAS_OAUTH_ERROR" : "GITHUB_OAUTH_ERROR");
   const payload = escapeJsonForInlineScript({
     type: eventType,
     provider,
@@ -200,10 +323,11 @@ function sendOAuthPopupOrRedirectError(
 }
 
 export function registerAuthRoutes(app: Express) {
-  // 1. OAuth Provider availability + callback URLs (clientId strictly restricted to verified Owner)
+  // 1. OAuth & Email OTP capability status (clientId strictly restricted to verified Owner)
   app.get("/api/auth/providers", (req: Request, res: Response) => {
     const google = getGoogleOAuthConfig(req);
     const github = getGitHubOAuthConfig(req);
+    const otpMailer = getEmailOtpMailerConfig();
     const session = resolveSaasSession(req);
     const isOwner = Boolean(
       session &&
@@ -222,11 +346,204 @@ export function registerAuthRoutes(app: Express) {
         ...(isOwner ? { clientId: github.clientId || null } : {}),
       },
       emailAuthEnabled: true,
+      emailOtpEnabled: otpMailer.configured,
+      otpMailerProvider: otpMailer.provider,
+      otpExpiresSeconds: OTP_EXPIRY_SECONDS,
+      otpMaxPerWindow: OTP_MAX_PER_WINDOW,
       authRequiredForProduction: true,
     });
   });
 
-  // 1b. Email + Password Registration
+  // 1a. Collision pre-check before Email/Gmail registration or sign-in
+  app.post("/api/auth/check-email", async (req: Request, res: Response) => {
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    const flowRaw = typeof req.body?.flow === "string" ? req.body.flow : "register";
+    const flow = flowRaw === "login" ? "email_login" : "email_register";
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      res.status(400).json({ error: "Format alamat email tidak valid." });
+      return;
+    }
+
+    if (email === OWNER_ADMIN_EMAIL) {
+      res.json({
+        exists: true,
+        provider: "google",
+        conflict: true,
+        conflictMessage: `Akun Owner (${OWNER_ADMIN_EMAIL}) wajib masuk menggunakan tombol Google terverifikasi.`,
+      });
+      return;
+    }
+
+    try {
+      const existing = await findUserByEmail(email);
+      if (!existing) {
+        res.json({
+          exists: false,
+          provider: null,
+          conflict: false,
+          conflictMessage: null,
+          isGmail: isGmailDomain(email),
+        });
+        return;
+      }
+
+      const conflict =
+        flow === "email_register" || existing.primary_provider !== "email";
+
+      res.json({
+        exists: true,
+        provider: existing.primary_provider,
+        conflict,
+        conflictMessage: conflict
+          ? getProviderConflictMessage(existing.primary_provider, flow)
+          : null,
+        isGmail: isGmailDomain(email),
+      });
+    } catch {
+      res.status(500).json({ error: "Gagal memeriksa ketersediaan email." });
+    }
+  });
+
+  // 1b. Read temporary verified Gmail session (supports mobile redirect return /?gmail_verify=1)
+  app.get("/api/auth/gmail-verify-session", (req: Request, res: Response) => {
+    const cookies = parseCookieMap(req.headers.cookie);
+    const raw = cookies[GMAIL_VERIFY_COOKIE_NAME];
+    if (!raw) {
+      res.json({ verified: false });
+      return;
+    }
+    const payload = unsealGmailVerificationToken(raw);
+    if (!payload) {
+      res.setHeader("Set-Cookie", buildSessionCookie(req, GMAIL_VERIFY_COOKIE_NAME, "", 0));
+      res.json({ verified: false });
+      return;
+    }
+    res.json({
+      verified: true,
+      email: payload.email,
+      name: payload.name,
+      avatarUrl: payload.avatarUrl,
+      verificationToken: raw,
+    });
+  });
+
+  // 1c. Request 6-digit OTP to email (Gmail SMTP App Password; rate-limited per user)
+  app.post("/api/auth/register/request-otp", async (req: Request, res: Response) => {
+    const existingSession = resolveSaasSession(req);
+    if (existingSession) {
+      res.status(409).json({
+        error: `Anda masih masuk sebagai ${existingSession.email}. Keluar terlebih dahulu sebelum mendaftar akun baru.`,
+      });
+      return;
+    }
+
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      res.status(400).json({ error: "Format alamat email tidak valid." });
+      return;
+    }
+    if (email === OWNER_ADMIN_EMAIL) {
+      res.status(409).json({
+        error: `Akun Owner (${OWNER_ADMIN_EMAIL}) dilindungi dan hanya dapat masuk melalui Google.`,
+      });
+      return;
+    }
+
+    const did = resolveOrMintDeviceId(req);
+    const ipHash = hashIpForAudit(getClientIp(req));
+
+    try {
+      const existing = await findUserByEmail(email);
+      if (existing) {
+        res.status(409).json({
+          conflictProvider: existing.primary_provider,
+          error: getProviderConflictMessage(existing.primary_provider, "email_register"),
+        });
+        return;
+      }
+
+      await isDeviceOrIpBlockedForNewStarter({
+        email,
+        deviceHash: did.deviceHash,
+        ipHash,
+        isNewDevice: did.isNew,
+      });
+
+      const mailer = getEmailOtpMailerConfig();
+      if (!mailer.configured) {
+        res.status(422).json({
+          code: "OTP_MAILER_NOT_CONFIGURED",
+          fallbackGoogleAvailable: getGoogleOAuthConfig(req).configured,
+          error:
+            "Pengiriman OTP Gmail SMTP (GMAIL_SMTP_USER & GMAIL_SMTP_APP_PASSWORD) belum dikonfigurasi di server. Gunakan tombol 'Autentikasi Google & Baca Foto' untuk verifikasi resmi melalui Google.",
+        });
+        return;
+      }
+
+      const quota = await checkOtpSendQuota(email, "register");
+      if (!quota.allowed) {
+        res.status(429).json({
+          error: quota.reason || "Batas pengiriman OTP tercapai. Tunggu beberapa saat.",
+          retryAfterSeconds: quota.retryAfterSeconds,
+          remainingQuota: quota.remainingInWindow,
+          maxQuota: quota.maxPerWindow,
+        });
+        return;
+      }
+
+      const otpCode = String(crypto.randomInt(100000, 1000000));
+      const nonce = crypto.randomBytes(12).toString("hex");
+      const expiresAt = Date.now() + OTP_EXPIRY_MS;
+      const challengeToken = sealOtpChallenge({
+        email,
+        otpHmac: computeOtpHmac(email, otpCode, nonce, "register"),
+        nonce,
+        attemptsLeft: 5,
+        purpose: "register",
+        exp: expiresAt,
+      });
+
+      await sendTransactionalOtpEmail({
+        mailer,
+        toEmail: email,
+        name: name || email.split("@")[0],
+        otpCode,
+        purpose: "register",
+      });
+
+      const updatedQuota = await recordOtpSendAttempt({
+        email,
+        purpose: "register",
+        ipHash,
+        userAgent: typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : null,
+      });
+
+      res.setHeader(
+        "Set-Cookie",
+        buildSessionCookie(req, OTP_CHALLENGE_COOKIE_NAME, challengeToken, OTP_EXPIRY_SECONDS)
+      );
+      res.json({
+        ok: true,
+        otpChallengeToken: challengeToken,
+        expiresInSeconds: OTP_EXPIRY_SECONDS,
+        expiresAt,
+        resendCooldownSeconds: 60,
+        remainingQuota: updatedQuota.remainingInWindow,
+        maxQuota: OTP_MAX_PER_WINDOW,
+        mailerProvider: mailer.provider,
+      });
+    } catch (err) {
+      const status = err instanceof OAuthAccountConflictError ? err.statusCode : 500;
+      res.status(status).json({
+        error: err instanceof Error ? err.message : "Gagal mengirim kode verifikasi OTP.",
+      });
+    }
+  });
+
+  // 1d. Email / Gmail + Password Registration (with verified Google profile photo OR verified 6-digit OTP)
   app.post("/api/auth/register", async (req: Request, res: Response) => {
     const existingSession = resolveSaasSession(req);
     if (existingSession) {
@@ -239,6 +556,13 @@ export function registerAuthRoutes(app: Express) {
     const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
     const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
     const password = typeof req.body?.password === "string" ? req.body.password : "";
+    const otpCode = typeof req.body?.otpCode === "string" ? req.body.otpCode.trim() : "";
+    const bodyOtpToken =
+      typeof req.body?.otpChallengeToken === "string" ? req.body.otpChallengeToken.trim() : "";
+    const bodyGmailVerifyToken =
+      typeof req.body?.gmailVerificationToken === "string"
+        ? req.body.gmailVerificationToken.trim()
+        : "";
 
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
       res.status(400).json({ error: "Format alamat email tidak valid." });
@@ -253,10 +577,23 @@ export function registerAuthRoutes(app: Express) {
       return;
     }
 
+    const cookies = parseCookieMap(req.headers.cookie);
+    const gmailTokenRaw = bodyGmailVerifyToken || cookies[GMAIL_VERIFY_COOKIE_NAME] || "";
+    const otpTokenRaw = bodyOtpToken || cookies[OTP_CHALLENGE_COOKIE_NAME] || "";
+
     const did = resolveOrMintDeviceId(req);
     const ipHash = hashIpForAudit(getClientIp(req));
 
     try {
+      const existing = await findUserByEmail(email);
+      if (existing) {
+        res.status(409).json({
+          conflictProvider: existing.primary_provider,
+          error: getProviderConflictMessage(existing.primary_provider, "email_register"),
+        });
+        return;
+      }
+
       await isDeviceOrIpBlockedForNewStarter({
         email,
         deviceHash: did.deviceHash,
@@ -264,7 +601,90 @@ export function registerAuthRoutes(app: Express) {
         isNewDevice: did.isNew,
       });
 
-      const saasUser = await registerEmailUser({ email, name, password });
+      let verifiedAvatarUrl: string | null = null;
+      let verificationUsed: "google" | "otp" | "direct" = "direct";
+
+      if (gmailTokenRaw) {
+        const gmailProof = unsealGmailVerificationToken(gmailTokenRaw);
+        if (!gmailProof || gmailProof.email !== email) {
+          res.status(400).json({
+            error:
+              "Token verifikasi Google tidak cocok atau sudah kedaluwarsa. Klik tombol verifikasi Google ulang.",
+          });
+          return;
+        }
+        verifiedAvatarUrl = gmailProof.avatarUrl;
+        verificationUsed = "google";
+      } else if (otpCode || otpTokenRaw) {
+        if (!/^\d{6}$/.test(otpCode)) {
+          res.status(400).json({ error: "Masukkan 6 digit kode OTP yang dikirim ke email Anda." });
+          return;
+        }
+        const challenge = otpTokenRaw ? unsealOtpChallenge(otpTokenRaw) : null;
+        if (!challenge || challenge.email !== email || challenge.purpose === "reset_password") {
+          res.status(400).json({
+            error: "Sesi kode OTP tidak ditemukan atau telah kedaluwarsa (berlaku 5 menit). Minta kode OTP baru.",
+          });
+          return;
+        }
+        if (challenge.attemptsLeft <= 0) {
+          res.setHeader("Set-Cookie", buildSessionCookie(req, OTP_CHALLENGE_COOKIE_NAME, "", 0));
+          res.status(429).json({
+            error: "Batas percobaan kode OTP habis. Silakan minta kode OTP baru.",
+          });
+          return;
+        }
+
+        const matched = verifyOtpHmacTimingSafe(
+          email,
+          otpCode,
+          challenge.nonce,
+          challenge.otpHmac,
+          "register"
+        );
+        if (!matched) {
+          const remaining = Math.max(0, challenge.attemptsLeft - 1);
+          const rotated = sealOtpChallenge({ ...challenge, attemptsLeft: remaining });
+          res.setHeader(
+            "Set-Cookie",
+            buildSessionCookie(
+              req,
+              OTP_CHALLENGE_COOKIE_NAME,
+              remaining > 0 ? rotated : "",
+              remaining > 0 ? OTP_EXPIRY_SECONDS : 0
+            )
+          );
+          res.status(400).json({
+            otpChallengeToken: remaining > 0 ? rotated : null,
+            error:
+              remaining > 0
+                ? `Kode OTP salah. Sisa percobaan: ${remaining} kali.`
+                : "Kode OTP salah dan percobaan habis. Silakan minta kode baru.",
+          });
+          return;
+        }
+        verificationUsed = "otp";
+      } else if (isGmailDomain(email) && getGoogleOAuthConfig(req).configured) {
+        res.status(400).json({
+          requireVerification: true,
+          error:
+            "Untuk mendaftar dengan alamat Gmail, selesaikan Verifikasi Google terlebih dahulu agar akun & foto profil Anda tervalidasi.",
+        });
+        return;
+      } else if (getEmailOtpMailerConfig().configured) {
+        res.status(400).json({
+          requireVerification: true,
+          error: "Masukkan kode OTP 6 digit yang dikirim ke email Anda terlebih dahulu.",
+        });
+        return;
+      }
+
+      const saasUser = await registerEmailUser({
+        email,
+        name,
+        password,
+        avatarUrl: verifiedAvatarUrl,
+      });
 
       await recordAuditLog({
         userId: saasUser.id,
@@ -277,6 +697,7 @@ export function registerAuthRoutes(app: Express) {
           deviceHash: did.deviceHash,
           emailMasked: saasUser.email.replace(/^(..).*(@.*)$/, "$1***$2"),
           provider: "email",
+          verificationUsed,
         },
       });
 
@@ -295,6 +716,8 @@ export function registerAuthRoutes(app: Express) {
       res.setHeader("Set-Cookie", [
         buildSessionCookie(req, SAAS_COOKIE_NAME, sessionToken),
         buildSessionCookie(req, DEVICE_COOKIE_NAME, did.deviceCookieToken, 31536000),
+        buildSessionCookie(req, GMAIL_VERIFY_COOKIE_NAME, "", 0),
+        buildSessionCookie(req, OTP_CHALLENGE_COOKIE_NAME, "", 0),
       ]);
 
       res.status(201).json({
@@ -309,7 +732,7 @@ export function registerAuthRoutes(app: Express) {
     }
   });
 
-  // 1c. Email + Password Login
+  // 1e. Email + Password Login (with 3-attempt lockout & OTP reset prompt)
   app.post("/api/auth/login", async (req: Request, res: Response) => {
     const existingSession = resolveSaasSession(req);
     const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
@@ -328,19 +751,87 @@ export function registerAuthRoutes(app: Express) {
     }
 
     const ipHash = hashIpForAudit(getClientIp(req));
+    const ua = typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : null;
+
     try {
-      const saasUser = await authenticateEmailUser({ email, password });
-      if (!saasUser) {
-        await recordAuditLog({
-          actorEmail: email,
-          action: "auth.login.email_failed",
-          ipHash,
-          userAgent: req.headers["user-agent"],
-          severity: "warn",
+      const lockout = await getLoginLockoutStatus(email);
+      if (lockout.locked) {
+        const mins = Math.max(1, Math.ceil(lockout.retryAfterSeconds / 60));
+        res.status(423).json({
+          locked: true,
+          lockedUntil: lockout.lockedUntil,
+          retryAfterSeconds: lockout.retryAfterSeconds,
+          attemptsRemaining: 0,
+          maxAttempts: lockout.maxAttempts,
+          suggestPasswordReset: true,
+          error: `Akun dikunci sementara setelah ${lockout.maxAttempts}x salah kata sandi. Tunggu sekitar ${mins} menit atau gunakan Reset Kata Sandi via OTP.`,
         });
-        res.status(401).json({ error: "Email atau kata sandi tidak sesuai." });
         return;
       }
+
+      const authResult = await authenticateEmailUserDetailed({ email, password });
+      if (authResult.status === "conflict") {
+        res.status(409).json({ error: authResult.message });
+        return;
+      }
+      if (authResult.status === "banned") {
+        res.status(403).json({ error: "Akun ini sedang dinonaktifkan oleh Owner." });
+        return;
+      }
+      if (authResult.status === "not_found") {
+        await recordAuditLog({
+          actorEmail: email,
+          action: "auth.login.email_unknown",
+          ipHash,
+          userAgent: ua,
+          severity: "info",
+        });
+        res.status(401).json({
+          error: "Alamat email belum terdaftar atau kata sandi tidak sesuai.",
+        });
+        return;
+      }
+
+      if (authResult.status === "wrong_password") {
+        const failureStatus = await recordLoginFailure({
+          email,
+          userId: authResult.user.id,
+          ipHash,
+          userAgent: ua,
+        });
+
+        if (failureStatus.locked) {
+          const mins = Math.max(1, Math.ceil(failureStatus.retryAfterSeconds / 60));
+          res.status(423).json({
+            locked: true,
+            lockedUntil: failureStatus.lockedUntil,
+            retryAfterSeconds: failureStatus.retryAfterSeconds,
+            failedAttempts: failureStatus.failedAttempts,
+            attemptsRemaining: 0,
+            maxAttempts: failureStatus.maxAttempts,
+            suggestPasswordReset: true,
+            error: `Terlalu banyak percobaan (${failureStatus.maxAttempts}x salah kata sandi). Akun dikunci selama ${mins} menit. Silakan reset kata sandi Anda via OTP atau tunggu hingga kunci berakhir.`,
+          });
+          return;
+        }
+
+        res.status(401).json({
+          locked: false,
+          failedAttempts: failureStatus.failedAttempts,
+          attemptsRemaining: failureStatus.attemptsRemaining,
+          maxAttempts: failureStatus.maxAttempts,
+          error: `Kata sandi tidak sesuai. Sisa percobaan: ${failureStatus.attemptsRemaining} dari ${failureStatus.maxAttempts} sebelum akun terkunci sementara.`,
+        });
+        return;
+      }
+
+      const saasUser = authResult.user;
+      await clearLoginFailures({
+        email,
+        userId: saasUser.id,
+        ipHash,
+        reason: "login_success",
+      });
 
       const sessionToken = sealSaasSession({
         userId: saasUser.id,
@@ -359,7 +850,7 @@ export function registerAuthRoutes(app: Express) {
         actorEmail: saasUser.email,
         action: "auth.login.email",
         ipHash,
-        userAgent: req.headers["user-agent"],
+        userAgent: ua,
         severity: "info",
       });
 
@@ -369,8 +860,221 @@ export function registerAuthRoutes(app: Express) {
         user: buildPublicUserView(saasUser, Boolean(existingSession?.githubAccessToken)),
       });
     } catch (err) {
-      res.status(403).json({
+      const status = err instanceof OAuthAccountConflictError ? err.statusCode : 403;
+      res.status(status).json({
         error: err instanceof Error ? err.message : "Gagal masuk dengan email.",
+      });
+    }
+  });
+
+  // 1f. Forgot Password - Request OTP (rate-limited per user + 5-min expiry via Gmail SMTP)
+  app.post("/api/auth/forgot-password/request-otp", async (req: Request, res: Response) => {
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      res.status(400).json({ error: "Format alamat email tidak valid." });
+      return;
+    }
+    if (email === OWNER_ADMIN_EMAIL) {
+      res.status(409).json({
+        error: `Akun Owner (${OWNER_ADMIN_EMAIL}) dilindungi dan wajib masuk melalui tombol Google.`,
+      });
+      return;
+    }
+
+    const ipHash = hashIpForAudit(getClientIp(req));
+    const ua = typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : null;
+
+    try {
+      const existing = await findUserByEmail(email);
+      if (!existing) {
+        res.status(404).json({
+          error: "Alamat email ini belum terdaftar di FiiTools SaaS.",
+        });
+        return;
+      }
+      if (existing.primary_provider !== "email" && !existing.password_hash) {
+        res.status(409).json({
+          conflictProvider: existing.primary_provider,
+          error: getProviderConflictMessage(existing.primary_provider, "email_login"),
+        });
+        return;
+      }
+      if (existing.is_banned) {
+        res.status(403).json({ error: "Akun ini sedang dinonaktifkan oleh Owner." });
+        return;
+      }
+
+      const mailer = getEmailOtpMailerConfig();
+      if (!mailer.configured) {
+        res.status(422).json({
+          code: "OTP_MAILER_NOT_CONFIGURED",
+          error:
+            "Layanan pengiriman OTP Reset Kata Sandi (Gmail SMTP) belum dikonfigurasi di server. Hubungi Owner FiiTools untuk mengaktifkan GMAIL_SMTP_USER & GMAIL_SMTP_APP_PASSWORD.",
+        });
+        return;
+      }
+
+      const quota = await checkOtpSendQuota(email, "reset_password");
+      if (!quota.allowed) {
+        res.status(429).json({
+          error: quota.reason || "Batas pengiriman OTP reset sandi tercapai. Tunggu beberapa saat.",
+          retryAfterSeconds: quota.retryAfterSeconds,
+          remainingQuota: quota.remainingInWindow,
+          maxQuota: quota.maxPerWindow,
+        });
+        return;
+      }
+
+      const otpCode = String(crypto.randomInt(100000, 1000000));
+      const nonce = crypto.randomBytes(12).toString("hex");
+      const expiresAt = Date.now() + OTP_EXPIRY_MS;
+      const challengeToken = sealOtpChallenge({
+        email,
+        otpHmac: computeOtpHmac(email, otpCode, nonce, "reset_password"),
+        nonce,
+        attemptsLeft: 5,
+        purpose: "reset_password",
+        exp: expiresAt,
+      });
+
+      await sendTransactionalOtpEmail({
+        mailer,
+        toEmail: email,
+        name: existing.name || email.split("@")[0],
+        otpCode,
+        purpose: "reset_password",
+      });
+
+      const updatedQuota = await recordOtpSendAttempt({
+        email,
+        purpose: "reset_password",
+        ipHash,
+        userAgent: ua,
+      });
+
+      res.setHeader(
+        "Set-Cookie",
+        buildSessionCookie(req, OTP_RESET_COOKIE_NAME, challengeToken, OTP_EXPIRY_SECONDS)
+      );
+      res.json({
+        ok: true,
+        otpChallengeToken: challengeToken,
+        expiresInSeconds: OTP_EXPIRY_SECONDS,
+        expiresAt,
+        resendCooldownSeconds: 60,
+        remainingQuota: updatedQuota.remainingInWindow,
+        maxQuota: OTP_MAX_PER_WINDOW,
+        mailerProvider: mailer.provider,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Gagal mengirim OTP reset kata sandi.",
+      });
+    }
+  });
+
+  // 1g. Forgot Password - Verify OTP & Set New Password (also unlocks 3x wrong-password lockout)
+  app.post("/api/auth/forgot-password/reset", async (req: Request, res: Response) => {
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    const otpCode = typeof req.body?.otpCode === "string" ? req.body.otpCode.trim() : "";
+    const newPassword = typeof req.body?.newPassword === "string" ? req.body.newPassword : "";
+    const confirmPassword =
+      typeof req.body?.confirmPassword === "string" ? req.body.confirmPassword : undefined;
+    const bodyOtpToken =
+      typeof req.body?.otpChallengeToken === "string" ? req.body.otpChallengeToken.trim() : "";
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      res.status(400).json({ error: "Format alamat email tidak valid." });
+      return;
+    }
+    if (!/^\d{6}$/.test(otpCode)) {
+      res.status(400).json({ error: "Masukkan 6 digit kode OTP yang dikirim ke email Anda." });
+      return;
+    }
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      res.status(400).json({ error: "Kata sandi baru minimal 8 karakter." });
+      return;
+    }
+    if (confirmPassword !== undefined && confirmPassword !== newPassword) {
+      res.status(400).json({ error: "Konfirmasi kata sandi baru tidak cocok." });
+      return;
+    }
+
+    const cookies = parseCookieMap(req.headers.cookie);
+    const tokenRaw = bodyOtpToken || cookies[OTP_RESET_COOKIE_NAME] || "";
+    const challenge = tokenRaw ? unsealOtpChallenge(tokenRaw) : null;
+
+    if (!challenge || challenge.email !== email || challenge.purpose !== "reset_password") {
+      res.status(400).json({
+        error:
+          "Kode OTP reset tidak ditemukan atau sudah kedaluwarsa (berlaku 5 menit). Minta kode OTP baru.",
+      });
+      return;
+    }
+
+    if (challenge.attemptsLeft <= 0) {
+      res.setHeader("Set-Cookie", buildSessionCookie(req, OTP_RESET_COOKIE_NAME, "", 0));
+      res.status(429).json({
+        error: "Batas percobaan kode OTP habis. Silakan minta kode OTP reset baru.",
+      });
+      return;
+    }
+
+    const matched = verifyOtpHmacTimingSafe(
+      email,
+      otpCode,
+      challenge.nonce,
+      challenge.otpHmac,
+      "reset_password"
+    );
+    if (!matched) {
+      const remaining = Math.max(0, challenge.attemptsLeft - 1);
+      const rotated = sealOtpChallenge({ ...challenge, attemptsLeft: remaining });
+      res.setHeader(
+        "Set-Cookie",
+        buildSessionCookie(
+          req,
+          OTP_RESET_COOKIE_NAME,
+          remaining > 0 ? rotated : "",
+          remaining > 0 ? OTP_EXPIRY_SECONDS : 0
+        )
+      );
+      res.status(400).json({
+        otpChallengeToken: remaining > 0 ? rotated : null,
+        error:
+          remaining > 0
+            ? `Kode OTP reset salah. Sisa percobaan: ${remaining} kali.`
+            : "Kode OTP salah dan percobaan habis. Silakan minta kode baru.",
+      });
+      return;
+    }
+
+    const ipHash = hashIpForAudit(getClientIp(req));
+    const ua = typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : null;
+
+    try {
+      const updated = await updateUserPasswordByEmail({
+        email,
+        newPassword,
+        ipHash,
+        userAgent: ua,
+      });
+      if (!updated) {
+        res.status(404).json({ error: "Akun pengguna tidak ditemukan." });
+        return;
+      }
+
+      res.setHeader("Set-Cookie", buildSessionCookie(req, OTP_RESET_COOKIE_NAME, "", 0));
+      res.json({
+        ok: true,
+        unlocked: true,
+        message:
+          "Kata sandi baru berhasil disimpan dan kunci akun telah dibuka. Silakan masuk dengan kata sandi baru Anda.",
+      });
+    } catch (err) {
+      const status = err instanceof OAuthAccountConflictError ? err.statusCode : 500;
+      res.status(status).json({
+        error: err instanceof Error ? err.message : "Gagal memperbarui kata sandi.",
       });
     }
   });
@@ -399,6 +1103,38 @@ export function registerAuthRoutes(app: Express) {
     }
   });
 
+  const buildGoogleAuthParams = (req: Request, clientId: string, callbackUrl: string) => {
+    const rawIntent = typeof req.query.intent === "string" ? req.query.intent.trim() : "";
+    const intent =
+      rawIntent === "verify_gmail_register" ? "verify_gmail_register" : "login";
+    const rawHint =
+      typeof req.query.login_hint === "string" ? req.query.login_hint.trim().toLowerCase() : "";
+    const validHint = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(rawHint) ? rawHint : undefined;
+
+    const state = signOAuthState(
+      "google",
+      crypto.randomBytes(16).toString("hex"),
+      Date.now() + 10 * 60 * 1000,
+      intent,
+      intent === "verify_gmail_register" ? validHint : undefined
+    );
+
+    const params = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: callbackUrl,
+      response_type: "code",
+      scope: "openid email profile",
+      access_type: "online",
+      prompt: "select_account",
+      state,
+    });
+
+    if (validHint) {
+      params.set("login_hint", validHint);
+    }
+    return params;
+  };
+
   // 3a. Direct Google OAuth initiation (302 redirect — immune to popup blockers)
   app.get("/api/auth/google", (req: Request, res: Response) => {
     const google = getGoogleOAuthConfig(req);
@@ -407,7 +1143,7 @@ export function registerAuthRoutes(app: Express) {
         res,
         500,
         "google",
-        `Login Google belum aktif di server. Pastikan GOOGLE_OAUTH_CLIENT_ID & GOOGLE_OAUTH_CLIENT_SECRET terpasang dan Callback URL: ${google.callbackUrl}`
+        `Login Google belum aktif di server. Pastikan GOOGLE_OAUTH_CLIENT_ID & GOOGLE_OAUTH_CLIENT_SECRET terpasang.`
       );
       return;
     }
@@ -420,23 +1156,7 @@ export function registerAuthRoutes(app: Express) {
       );
     }
 
-    const state = signOAuthState(
-      "google",
-      crypto.randomBytes(16).toString("hex"),
-      Date.now() + 10 * 60 * 1000,
-      "login"
-    );
-
-    const params = new URLSearchParams({
-      client_id: google.clientId,
-      redirect_uri: google.callbackUrl,
-      response_type: "code",
-      scope: "openid email profile",
-      access_type: "online",
-      prompt: "select_account",
-      state,
-    });
-
+    const params = buildGoogleAuthParams(req, google.clientId, google.callbackUrl);
     res.redirect(302, `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
   });
 
@@ -460,23 +1180,7 @@ export function registerAuthRoutes(app: Express) {
       );
     }
 
-    const state = signOAuthState(
-      "google",
-      crypto.randomBytes(16).toString("hex"),
-      Date.now() + 10 * 60 * 1000,
-      "login"
-    );
-
-    const params = new URLSearchParams({
-      client_id: google.clientId,
-      redirect_uri: google.callbackUrl,
-      response_type: "code",
-      scope: "openid email profile",
-      access_type: "online",
-      prompt: "select_account",
-      state,
-    });
-
+    const params = buildGoogleAuthParams(req, google.clientId, google.callbackUrl);
     res.json({
       configured: true,
       url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
@@ -495,7 +1199,9 @@ export function registerAuthRoutes(app: Express) {
       return;
     }
 
-    const stateDetails = state ? verifyOAuthStateDetails(state, "google") : { valid: false, intent: "login" as const };
+    const stateDetails = state
+      ? verifyOAuthStateDetails(state, "google")
+      : { valid: false, intent: "login" as const };
     if (!code || !state || !stateDetails.valid) {
       sendOAuthPopupOrRedirectError(
         res,
@@ -506,13 +1212,15 @@ export function registerAuthRoutes(app: Express) {
       return;
     }
 
+    const isVerifyRegisterIntent = stateDetails.intent === "verify_gmail_register";
     const google = getGoogleOAuthConfig(req);
     if (!google.configured) {
       sendOAuthPopupOrRedirectError(
         res,
         500,
         "google",
-        "GOOGLE_OAUTH_CLIENT_ID atau GOOGLE_OAUTH_CLIENT_SECRET belum dikonfigurasi di server."
+        "GOOGLE_OAUTH_CLIENT_ID atau GOOGLE_OAUTH_CLIENT_SECRET belum dikonfigurasi di server.",
+        isVerifyRegisterIntent ? "SAAS_GMAIL_VERIFY_ERROR" : undefined
       );
       return;
     }
@@ -540,7 +1248,7 @@ export function registerAuthRoutes(app: Express) {
         throw new Error(
           tokenJson.error_description ||
             tokenJson.error ||
-            `Gagal menukar kode OAuth Google (callback: ${google.callbackUrl}).`
+            "Gagal menukar kode otorisasi Google."
         );
       }
 
@@ -560,14 +1268,106 @@ export function registerAuthRoutes(app: Express) {
         throw new Error("Email Google belum terverifikasi atau gagal membaca profil Google.");
       }
 
+      const normalizedGoogleEmail = profile.email.trim().toLowerCase();
+      const safeAvatarUrl = sanitizeGoogleAvatarUrl(profile.picture);
       const did = resolveOrMintDeviceId(req);
       const ipHash = hashIpForAudit(getClientIp(req));
+
+      // Special Flow: Verify Gmail & read Google profile photo for Email/Password registration
+      if (isVerifyRegisterIntent) {
+        if (stateDetails.loginHint && stateDetails.loginHint !== normalizedGoogleEmail) {
+          throw new OAuthAccountConflictError(
+            `Akun Google yang dipilih (${normalizedGoogleEmail}) berbeda dengan Gmail yang Anda masukkan (${stateDetails.loginHint}). Pilih akun Google yang sama.`,
+            409
+          );
+        }
+
+        const existingUser = await findUserByEmail(normalizedGoogleEmail);
+        if (existingUser) {
+          throw new OAuthAccountConflictError(
+            getProviderConflictMessage(existingUser.primary_provider, "email_register"),
+            409
+          );
+        }
+        if (normalizedGoogleEmail === OWNER_ADMIN_EMAIL) {
+          throw new OAuthAccountConflictError(
+            `Akun Owner (${OWNER_ADMIN_EMAIL}) dilindungi dan wajib masuk langsung lewat tombol Google.`,
+            409
+          );
+        }
+
+        await isDeviceOrIpBlockedForNewStarter({
+          email: normalizedGoogleEmail,
+          deviceHash: did.deviceHash,
+          ipHash,
+          isNewDevice: did.isNew,
+        });
+
+        const verificationToken = sealGmailVerificationToken({
+          email: normalizedGoogleEmail,
+          name: profile.name || normalizedGoogleEmail.split("@")[0],
+          avatarUrl: safeAvatarUrl,
+          googleSub: profile.sub,
+          exp: Date.now() + 15 * 60 * 1000,
+        });
+
+        res.setHeader("Set-Cookie", [
+          buildSessionCookie(req, GMAIL_VERIFY_COOKIE_NAME, verificationToken, 900),
+          buildSessionCookie(req, DEVICE_COOKIE_NAME, did.deviceCookieToken, 31536000),
+        ]);
+
+        const postData = escapeJsonForInlineScript({
+          type: "SAAS_GMAIL_VERIFIED",
+          email: normalizedGoogleEmail,
+          name: profile.name || normalizedGoogleEmail.split("@")[0],
+          avatarUrl: safeAvatarUrl,
+          verificationToken,
+        });
+
+        res.status(200).setHeader("Content-Type", "text/html; charset=utf-8").send(`
+          <!DOCTYPE html>
+          <html lang="id">
+            <body style="font-family:system-ui,-apple-system,sans-serif;padding:24px;color:#111216;">
+              <script>
+                (function() {
+                  var payload = ${postData};
+                  try {
+                    if (typeof BroadcastChannel !== "undefined") {
+                      var bc = new BroadcastChannel("fiitools_oauth");
+                      bc.postMessage(payload);
+                      bc.close();
+                    }
+                  } catch (e) {}
+                  var handledOpener = false;
+                  try {
+                    if (window.opener && !window.opener.closed) {
+                      window.opener.postMessage(payload, window.location.origin);
+                      handledOpener = true;
+                      window.close();
+                    }
+                  } catch (e) {}
+                  if (!handledOpener) {
+                    if (window.name && window.name.indexOf("fiitools_") === 0) {
+                      setTimeout(function() { window.close(); }, 150);
+                    }
+                    window.location.replace("/?gmail_verify=1");
+                  }
+                })();
+              </script>
+              <p>Verifikasi Gmail dan foto profil Google berhasil. Kembali ke FiiTools...</p>
+              <p><a href="/?gmail_verify=1">Lanjutkan Pendaftaran</a></p>
+            </body>
+          </html>
+        `);
+        return;
+      }
+
       const existingSession = resolveSaasSession(req);
 
       const saasUser = await upsertOAuthUser({
-        email: profile.email,
-        name: profile.name || profile.email.split("@")[0],
-        avatarUrl: profile.picture || null,
+        email: normalizedGoogleEmail,
+        name: profile.name || normalizedGoogleEmail.split("@")[0],
+        avatarUrl: safeAvatarUrl,
         provider: "google",
         providerSubject: profile.sub,
         deviceHash: did.deviceHash,
@@ -671,7 +1471,13 @@ export function registerAuthRoutes(app: Express) {
     } catch (err) {
       const status = err instanceof OAuthAccountConflictError ? err.statusCode : 500;
       const msg = err instanceof Error ? err.message : "Gagal masuk menggunakan Google.";
-      sendOAuthPopupOrRedirectError(res, status, "google", msg);
+      sendOAuthPopupOrRedirectError(
+        res,
+        status,
+        "google",
+        msg,
+        isVerifyRegisterIntent ? "SAAS_GMAIL_VERIFY_ERROR" : undefined
+      );
     }
   };
 
@@ -693,6 +1499,9 @@ export function registerAuthRoutes(app: Express) {
     res.setHeader("Set-Cookie", [
       buildSessionCookie(req, SAAS_COOKIE_NAME, "", 0),
       buildSessionCookie(req, "fiitools_gh_session", "", 0),
+      buildSessionCookie(req, GMAIL_VERIFY_COOKIE_NAME, "", 0),
+      buildSessionCookie(req, OTP_CHALLENGE_COOKIE_NAME, "", 0),
+      buildSessionCookie(req, OTP_RESET_COOKIE_NAME, "", 0),
     ]);
     res.json({ ok: true });
   });

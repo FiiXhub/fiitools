@@ -676,6 +676,10 @@ export async function createApiApp() {
 
   app.use("/api/auth/login", strictAuthActionLimiter);
   app.use("/api/auth/register", strictAuthActionLimiter);
+  app.use("/api/auth/register/request-otp", strictAuthActionLimiter);
+  app.use("/api/auth/forgot-password/request-otp", strictAuthActionLimiter);
+  app.use("/api/auth/forgot-password/reset", strictAuthActionLimiter);
+  app.use("/api/auth/check-email", strictAuthActionLimiter);
   app.use("/api/auth", authLimiter);
   app.use("/api/builds/trigger", buildLimiter);
   app.use("/api/builds/upload-url", buildLimiter);

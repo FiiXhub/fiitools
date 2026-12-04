@@ -42,6 +42,9 @@
   background-color: var(--bento-surface);
   border: 1px solid var(--bento-border);
   border-radius: 24px;
+  transition:
+    border-color 180ms ease,
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .bento-card-interactive {
@@ -51,17 +54,23 @@
   transition:
     transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
     border-color 180ms ease,
-    box-shadow 180ms ease,
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
     background-color 180ms ease;
 }
 
 .bento-card-interactive:hover {
+  transform: translateY(-2px);
   border-color: #cbd0dc;
-  box-shadow: 0 8px 24px rgba(17, 18, 22, 0.05);
+  box-shadow: 0 10px 28px rgba(17, 18, 22, 0.06);
 }
 
 .bento-card-interactive:active {
-  transform: scale(0.995);
+  transform: scale(0.992);
+}
+
+.bento-card-interactive:focus-visible {
+  outline: 2px solid var(--bento-crimson);
+  outline-offset: 2px;
 }
 
 @keyframes panelReveal {
@@ -76,22 +85,32 @@
 }
 
 .bento-enter {
-  animation: panelReveal 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: panelReveal 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .bento-btn-primary {
   background-color: var(--bento-crimson);
   color: #ffffff;
   border-radius: 12px;
-  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease;
+  cursor: pointer;
+  transition:
+    transform 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 150ms ease,
+    box-shadow 150ms ease;
 }
 
 .bento-btn-primary:hover:not(:disabled) {
   background-color: var(--bento-crimson-hover);
+  box-shadow: 0 6px 16px rgba(185, 28, 28, 0.22);
 }
 
 .bento-btn-primary:active:not(:disabled) {
   transform: scale(0.98);
+}
+
+.bento-btn-primary:focus-visible {
+  outline: 2px solid var(--bento-crimson);
+  outline-offset: 2px;
 }
 
 .bento-btn-secondary {
@@ -99,22 +118,34 @@
   color: var(--bento-ink);
   border: 1px solid var(--bento-border);
   border-radius: 12px;
-  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease, border-color 150ms ease;
+  cursor: pointer;
+  transition:
+    transform 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 150ms ease,
+    border-color 150ms ease,
+    box-shadow 150ms ease;
 }
 
 .bento-btn-secondary:hover:not(:disabled) {
   background-color: var(--bento-surface-muted);
   border-color: #cbd0dc;
+  box-shadow: 0 4px 12px rgba(17, 18, 22, 0.05);
 }
 
 .bento-btn-secondary:active:not(:disabled) {
   transform: scale(0.98);
 }
 
+.bento-btn-secondary:focus-visible {
+  outline: 2px solid var(--bento-crimson);
+  outline-offset: 2px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .bento-enter {
     animation: none;
   }
+  .bento-card,
   .bento-card-interactive,
   .bento-btn-primary,
   .bento-btn-secondary {

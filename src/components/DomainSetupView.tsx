@@ -31,6 +31,8 @@ export const DomainSetupView: React.FC<DomainSetupViewProps> = ({
     { key: "BUILD_WEBHOOK_SECRET", scope: "Server Only", desc: "Token Bearer verifikasi callback GitHub Actions" },
     { key: "ANDROID_APP_PACKAGE_NAME", scope: "Server Only", desc: "Package ID APK untuk App Links (/.well-known/assetlinks.json)" },
     { key: "ANDROID_SHA256_CERT_FINGERPRINTS", scope: "Server Only", desc: "SHA-256 keystore APK agar OAuth kembali ke app native" },
+    { key: "GMAIL_SMTP_USER", scope: "Server Only", desc: "Alamat Gmail pengirim OTP & reset sandi (SMTP Gmail)" },
+    { key: "GMAIL_SMTP_APP_PASSWORD", scope: "Server Only", desc: "App Password 16 digit akun Google (bukan sandi utama)" },
   ];
 
   const githubSecrets = [
@@ -117,6 +119,11 @@ export const DomainSetupView: React.FC<DomainSetupViewProps> = ({
             {
               label: "Login & Repo GitHub OAuth",
               ok: Boolean(providers?.github.configured),
+              fallback: "Belum Disetel",
+            },
+            {
+              label: "Pengiriman OTP Email (Gmail SMTP)",
+              ok: Boolean(providers?.emailOtpEnabled),
               fallback: "Belum Disetel",
             },
             {
