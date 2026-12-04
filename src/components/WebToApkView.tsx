@@ -10,6 +10,7 @@ import {
   FolderOpen,
   GitBranch,
   Globe,
+  HelpCircle,
   Image as ImageIcon,
   Layers,
   Loader2,
@@ -51,6 +52,7 @@ import { BuildHistoryBento } from "./BuildHistoryBento";
 import { LogInspectorBento } from "./LogInspectorBento";
 import { ModernSelect } from "./ModernSelect";
 import { DeepLinkInfoModal } from "./DeepLinkInfoModal";
+import { ApkLoginGuideCard } from "./ApkLoginGuideCard";
 
 const MAX_WEBSITE_ZIP_BYTES = 200 * 1024 * 1024;
 
@@ -2032,22 +2034,27 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowDeepLinkModal(true)}
-                    className="inline-flex items-center gap-1 rounded-lg bg-red-50 px-2 py-0.5 text-[10px] font-bold text-[#b91c1c] hover:bg-red-100 transition-colors shadow-xs"
-                    title="Klik untuk panduan cara mengisi Deep Link"
+                    className="bento-btn-secondary inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-[#111216] hover:border-[#b91c1c] hover:text-[#b91c1c]"
+                    title="Buka panduan cara mengisi Skema Deep Link"
                   >
-                    <span>!</span>
-                    <span>Cara Isi?</span>
+                    <HelpCircle className="h-3.5 w-3.5 text-[#b91c1c]" aria-hidden="true" />
+                    <span>Cara Isi</span>
                   </button>
                 </div>
-                <input
-                  id="web2apk-deeplink"
-                  type="text"
-                  maxLength={32}
-                  value={deepLinkScheme}
-                  onChange={(e) => setDeepLinkScheme(e.target.value.toLowerCase().replace(/[^a-z0-9.-]/g, ""))}
-                  placeholder={`${(packageId.split(".").pop() || "fiitools").replace(/[^a-z0-9]/g, "")}://auth`}
-                  className="font-mono-tabular mt-1.5 w-full rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] px-3 py-2 text-xs text-[#111216] placeholder:text-[#8b92a1] focus:border-[#b91c1c] focus:bg-white focus:outline-none"
-                />
+                <div className="mt-1.5 flex items-center overflow-hidden rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] focus-within:border-[#b91c1c] focus-within:bg-white">
+                  <input
+                    id="web2apk-deeplink"
+                    type="text"
+                    maxLength={32}
+                    value={deepLinkScheme}
+                    onChange={(e) => setDeepLinkScheme(e.target.value.toLowerCase().replace(/[^a-z0-9.-]/g, ""))}
+                    placeholder={(packageId.split(".").pop() || "fiitools").replace(/[^a-z0-9]/g, "")}
+                    className="font-mono-tabular min-w-0 flex-1 bg-transparent px-3 py-2 text-xs text-[#111216] placeholder:text-[#8b92a1] focus:outline-none"
+                  />
+                  <span className="font-mono-tabular shrink-0 border-l border-[#e2e4ea] bg-[#f4f5f7] px-2.5 py-2 text-[11px] font-semibold text-[#5a606e]">
+                    ://auth
+                  </span>
+                </div>
               </div>
 
               <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] px-3 py-2 text-xs font-medium text-[#111216]">
@@ -2179,6 +2186,11 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
               ))}
             </div>
           </div>
+
+          <ApkLoginGuideCard
+            packageId={packageId}
+            onOpenDeepLinkGuide={() => setShowDeepLinkModal(true)}
+          />
 
           <label className="flex cursor-pointer items-center gap-2.5 text-xs text-[#5a606e]">
             <input

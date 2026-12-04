@@ -719,6 +719,11 @@ jobs:
           # Hapus APK sisa/intermediate lainnya di folder output agar hanya tersisa 1 APK target
           find "$PROJECT_DIR" -type f -path "*/build/outputs/apk/*" -name "*.apk" ! -samefile "$APK_FILE" -delete 2>/dev/null || true
 
+          if [ -n "${APKSIGNER_BIN:-}" ]; then
+            echo "=== SERTIFIKAT PENANDA APK (SHA-1 / SHA-256 untuk Android OAuth Client ID) ==="
+            "$APKSIGNER_BIN" verify --print-certs "$APK_FILE" || true
+          fi
+
           echo "apk_file=$APK_FILE" >> "$GITHUB_OUTPUT"
           echo "APK ditemukan & terverifikasi: $APK_FILE"
 

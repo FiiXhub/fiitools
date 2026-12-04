@@ -62,14 +62,25 @@ export const DeepLinkInfoModal: React.FC<DeepLinkInfoModalProps> = ({ isOpen, on
             <ol className="list-decimal pl-4 space-y-1.5 text-xs">
               <li>Cukup ketik nama unik bebas (huruf kecil semua tanpa spasi), misal: <span className="font-mono-tabular font-bold">fiicloud</span> atau <span className="font-mono-tabular font-bold">myapp</span>.</li>
               <li>Sistem otomatis membentuk skema lengkap <span className="font-mono-tabular font-bold">fiicloud://auth</span>.</li>
-              <li>Pastikan website login Anda (atau konfigurasi Firebase/Google Console OAuth) mendaftarkan Redirect URI dengan skema yang sama.</li>
+              <li>Pastikan website login Anda (atau konfigurasi Firebase/Google Console OAuth) mendaftarkan Redirect URI dengan skema yang sama jika memakai alur kembali lewat browser.</li>
+            </ol>
+          </div>
+
+          <div className="space-y-2 border-t border-[#e2e4ea] pt-3">
+            <h3 className="font-semibold text-[#111216] text-sm">Ingin Muncul Pop-Up Daftar Akun Google HP?</h3>
+            <p className="text-[11px] leading-relaxed">
+              Secara bawaan, pengguna cukup login Google <strong>1x di dalam APK</strong> dan sesi login akan tersimpan otomatis agar tidak perlu login ulang. Namun, jika Anda ingin menampilkan daftar akun Google bawaan HP (<em>Google Play Services</em>), pemilik website wajib:
+            </p>
+            <ol className="list-decimal pl-4 space-y-1 text-[11px]">
+              <li>Mendaftarkan <strong>Android OAuth Client ID</strong> di <strong>Google Cloud Console → Credentials → Android</strong> berisi <strong>Package Name</strong> APK dan <strong>SHA-1 Keystore APK</strong>.</li>
+              <li>Memproses token login native (<code className="font-mono-tabular">idToken</code>) di backend website tujuan (misal lewat <code className="font-mono-tabular">signInWithIdToken</code> pada Supabase/Firebase).</li>
             </ol>
           </div>
 
           <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-amber-900 space-y-1">
             <p className="font-semibold">Tips Praktis untuk Anda:</p>
             <p className="text-[11px]">
-              Jika aplikasi web Anda memproses login Google langsung di dalam WebView tanpa membuka browser luar, Anda bisa mengosongkan atau memakai default. Gunakan Deep Link ini jika Anda memakai tombol OAuth Google/GitHub yang membuka tab/browser eksternal.
+              FiiTools sudah menampung login Google langsung di dalam APK agar tidak terlempar ke browser. Anda tetap dapat mengosongkan kolom Deep Link ini jika website Anda sudah berjalan normal, atau mengisinya jika website memanggil callback <span className="font-mono-tabular font-semibold">skema://auth</span>.
             </p>
           </div>
         </div>

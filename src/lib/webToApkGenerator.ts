@@ -1280,10 +1280,14 @@ import android.app.Activity
 import android.app.Dialog
 import android.app.DownloadManager
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.print.PrintAttributes
+import android.print.PrintManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
@@ -1397,6 +1401,8 @@ class MainActivity : AppCompatActivity() {
     private var visitedOAuthFlow: Boolean = false
     private var popupDialog: Dialog? = null
     private var popupWebView: WebView? = null
+    private var lastBlobSavedKey: String = ""
+    private var lastBlobSavedMs: Long = 0L
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -1503,6 +1509,14 @@ class MainActivity : AppCompatActivity() {
                     return
                 }
                 val cleanBase64 = base64Data.substringAfter(",")
+                val dedupKey = "\${fileName}:\${cleanBase64.length}"
+                val nowMs = SystemClock.uptimeMillis()
+                if (dedupKey == lastBlobSavedKey && (nowMs - lastBlobSavedMs) < 1500L) {
+                    return
+                }
+                lastBlobSavedKey = dedupKey
+                lastBlobSavedMs = nowMs
+
                 val bytes = Base64.decode(cleanBase64, Base64.DEFAULT)
                 val safeName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank {
                     "fiitools-\${System.currentTimeMillis()}"
@@ -1563,8 +1577,10 @@ class MainActivity : AppCompatActivity() {
     inner class AndroidBackBridge {
         @JavascriptInterface
         fun onBackResult(handled: Boolean) {
-            if (!handled) {
-                runOnUiThread {
+            runOnUiThread {
+                if (handled) {
+                    lastBackPressedMs = 0L
+                } else {
                     performNativeBackOrExit()
                 }
             }
@@ -1620,6 +1636,35 @@ class MainActivity : AppCompatActivity() {
                     vib?.vibrate(clamped)
                 }
             } catch (_: Throwable) {
+            }
+        }
+
+        @JavascriptInterface
+        fun printPage() {
+            runOnUiThread {
+                try {
+                    val pm = getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return@runOnUiThread
+                    val jobName = "\${getString(R.string.app_name)} Document"
+                    val adapter = webView.createPrintDocumentAdapter(jobName)
+                    pm.print(jobName, adapter, PrintAttributes.Builder().build())
+                } catch (_: Throwable) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Fitur cetak / simpan PDF tidak tersedia.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun copyText(text: String): Boolean {
+            return try {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+                cm.setPrimaryClip(ClipData.newPlainText("text", text))
+                true
+            } catch (_: Throwable) {
+                false
             }
         }
     }
@@ -1688,7 +1733,10 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(
+                if (FEATURE_FULLSCREEN || LIGHT_STATUS_BAR_ICONS) Color.WHITE
+                else Color.parseColor(THEME_COLOR_HEX)
+            )
         }
 
         ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
@@ -1696,7 +1744,11 @@ class MainActivity : AppCompatActivity() {
                 val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
                 view.setPadding(0, 0, 0, ime.bottom)
             } else {
-                val bars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
+                val bars = windowInsets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() or
+                        WindowInsetsCompat.Type.displayCutout() or
+                        WindowInsetsCompat.Type.ime()
+                )
                 view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             }
             WindowInsetsCompat.CONSUMED
@@ -2167,10 +2219,11 @@ ${runtimePermissionCheck}
             IS_LIVE_URL -> WebSettings.LOAD_DEFAULT
             else -> WebSettings.LOAD_NO_CACHE
         }
+        val cleanDefaultUa = settings.userAgentString.replace("; wv", "").replace("Version/4.0 ", "")
         settings.userAgentString = when (USER_AGENT_MODE) {
             "desktop" -> "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-            "custom" -> if (CUSTOM_USER_AGENT.isNotBlank()) CUSTOM_USER_AGENT else settings.userAgentString.replace("; wv", "")
-            else -> settings.userAgentString.replace("; wv", "")
+            "custom" -> if (CUSTOM_USER_AGENT.isNotBlank()) CUSTOM_USER_AGENT else cleanDefaultUa
+            else -> cleanDefaultUa
         }
         if (PERM_LOCATION) {
             settings.setGeolocationEnabled(true)
@@ -2284,8 +2337,21 @@ ${runtimePermissionCheck}
                     return normalizeAssetResponse(remappedResp, mappedPath)
                 }
 
-                // 3. SPA route fallback for main-frame navigations without file extension
+                // 3. Multi-page static fallback (<path>.html or <path>/index.html) before SPA root fallback
                 if (request.isForMainFrame && !rawPath.substringAfterLast('/').contains('.')) {
+                    val trimmedRoute = rawPath.trim('/')
+                    if (trimmedRoute.isNotEmpty()) {
+                        val htmlFilePath = "/assets/www/\${trimmedRoute}.html"
+                        val htmlFileResp = assetLoader.shouldInterceptRequest(url.buildUpon().path(htmlFilePath).build())
+                        if (htmlFileResp != null) {
+                            return normalizeAssetResponse(htmlFileResp, htmlFilePath)
+                        }
+                        val dirIndexPath = "/assets/www/\${trimmedRoute}/index.html"
+                        val dirIndexResp = assetLoader.shouldInterceptRequest(url.buildUpon().path(dirIndexPath).build())
+                        if (dirIndexResp != null) {
+                            return normalizeAssetResponse(dirIndexResp, dirIndexPath)
+                        }
+                    }
                     val fallbackPath = "/assets/www/${escapeKotlinString(cleanEntry)}"
                     val fallbackUri = url.buildUpon().path(fallbackPath).build()
                     return normalizeAssetResponse(assetLoader.shouldInterceptRequest(fallbackUri), fallbackPath)
@@ -2359,11 +2425,16 @@ ${runtimePermissionCheck}
                     }
                     return false
                 }
-                return false
+                if (scheme == "about" || scheme == "javascript" || scheme == "data" || scheme == "blob" || scheme == "file") {
+                    return false
+                }
+                openExternalUri(uri)
+                return true
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
+                lastBackPressedMs = 0L
                 pullGestureEligible = false
                 domReportsScrolledOrBlocked = false
                 errorOverlay.visibility = View.GONE
@@ -2564,8 +2635,13 @@ ${runtimePermissionCheck}
                             return true
                         }
                         if (isExternalAppDomain(uri) || scheme == "tel" || scheme == "mailto" ||
-                            scheme == "sms" || scheme == "geo" || scheme == "whatsapp" || scheme == "tg"
+                            scheme == "sms" || scheme == "geo" || scheme == "whatsapp" || scheme == "tg" || scheme == "market"
                         ) {
+                            openExternalUri(uri)
+                            dismissPopupWindow()
+                            return true
+                        }
+                        if (scheme != "http" && scheme != "https" && scheme != "about" && scheme != "javascript" && scheme != "data" && scheme != "blob") {
                             openExternalUri(uri)
                             dismissPopupWindow()
                             return true
@@ -2838,21 +2914,96 @@ ${runtimePermissionCheck}
                     });
                   };
                 }
+                if (typeof navigator !== 'undefined' && !navigator.vibrate && window.AndroidNativeBridge && window.AndroidNativeBridge.vibrate) {
+                  navigator.vibrate = function(pattern) {
+                    try {
+                      var ms = Array.isArray(pattern) ? (pattern[0] || 40) : Number(pattern || 40);
+                      window.AndroidNativeBridge.vibrate(ms);
+                      return true;
+                    } catch (e) {
+                      return false;
+                    }
+                  };
+                }
+                if (window.AndroidNativeBridge && window.AndroidNativeBridge.printPage) {
+                  window.print = function() {
+                    try { window.AndroidNativeBridge.printPage(); } catch (e) {}
+                  };
+                }
+                if (typeof navigator !== 'undefined' && window.AndroidNativeBridge && window.AndroidNativeBridge.copyText) {
+                  try {
+                    if (!navigator.clipboard) {
+                      navigator.clipboard = {
+                        writeText: function(txt) {
+                          return new Promise(function(resolve, reject) {
+                            if (window.AndroidNativeBridge.copyText(String(txt || ''))) resolve();
+                            else reject(new Error('Clipboard unavailable'));
+                          });
+                        }
+                      };
+                    } else if (typeof navigator.clipboard.writeText === 'function') {
+                      var origWriteText = navigator.clipboard.writeText.bind(navigator.clipboard);
+                      navigator.clipboard.writeText = function(txt) {
+                        return origWriteText(txt).catch(function() {
+                          if (window.AndroidNativeBridge.copyText(String(txt || ''))) return;
+                          throw new Error('Clipboard write failed');
+                        });
+                      };
+                    }
+                  } catch (e) {}
+                }
+                if (window.AndroidBlobBridge && window.AndroidBlobBridge.saveBase64File) {
+                  document.addEventListener('click', function(ev) {
+                    try {
+                      var a = ev.target && ev.target.closest ? ev.target.closest('a[download]') : null;
+                      if (!a) return;
+                      var href = a.getAttribute('href') || '';
+                      if (href.indexOf('blob:') !== 0 && href.indexOf('data:') !== 0) return;
+                      var dlName = a.getAttribute('download') || ('download-' + Date.now());
+                      ev.preventDefault();
+                      fetch(href).then(function(r) { return r.blob(); }).then(function(b) {
+                        var rd = new FileReader();
+                        rd.onloadend = function() {
+                          window.AndroidBlobBridge.saveBase64File(String(rd.result || ''), String(dlName), String(b.type || 'application/octet-stream'));
+                        };
+                        rd.readAsDataURL(b);
+                      }).catch(function() {});
+                    } catch (e) {}
+                  }, true);
+                }
               }
 
               if (!window.__fiitoolsBackHook) {
                 window.__fiitoolsBackHook = true;
                 window.__fiitoolsSpaDepth = 0;
+                window.__fiitoolsRootHash = window.location.hash || '';
+                window.__fiitoolsLastOverlayEl = null;
+                window.__fiitoolsLastOverlayMs = 0;
                 window.__fiitoolsResetSpaDepth = function() {
                   window.__fiitoolsSpaDepth = 0;
+                  window.__fiitoolsRootHash = window.location.hash || '';
+                  window.__fiitoolsLastOverlayEl = null;
+                  window.__fiitoolsLastOverlayMs = 0;
                 };
+
+                function isAuthPath(p) {
+                  var s = (p || '').toLowerCase();
+                  return s.indexOf('/login') !== -1 || s.indexOf('/signin') !== -1 || s.indexOf('/sign-in') !== -1 || s.indexOf('/auth') !== -1 || s.indexOf('/oauth') !== -1;
+                }
 
                 try {
                   var origPushState = window.history.pushState;
                   if (typeof origPushState === 'function') {
                     window.history.pushState = function() {
+                      var prevHref = window.location.pathname || '';
                       var res = origPushState.apply(this, arguments);
-                      window.__fiitoolsSpaDepth = (window.__fiitoolsSpaDepth || 0) + 1;
+                      var nextHref = window.location.pathname || '';
+                      if (isAuthPath(prevHref) && !isAuthPath(nextHref)) {
+                        window.__fiitoolsSpaDepth = 0;
+                        window.__fiitoolsRootHash = window.location.hash || '';
+                      } else if (!isAuthPath(nextHref)) {
+                        window.__fiitoolsSpaDepth = (window.__fiitoolsSpaDepth || 0) + 1;
+                      }
                       return res;
                     };
                   }
@@ -2878,13 +3029,14 @@ ${runtimePermissionCheck}
                 function findOpenOverlays() {
                   var hits = [];
                   var seen = new Set();
-                  var selectors = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-headlessui-state="open"], [data-state="open"], [vaul-drawer], .modal.show, .drawer.open';
+                  var selectors = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-radix-dialog-content], [data-radix-menu-content], [data-radix-select-content], [data-radix-popover-content], [vaul-drawer], .modal.show, .drawer.open';
                   try {
                     var list = document.querySelectorAll(selectors);
                     for (var i = 0; i < list.length; i++) {
                       var el = list[i];
                       var tag = (el.tagName || '').toUpperCase();
-                      if (tag === 'HEADER' || tag === 'FOOTER') continue;
+                      if (tag === 'HEADER' || tag === 'FOOTER' || tag === 'MAIN' || tag === 'BODY') continue;
+                      if (el.id === 'root' || el.id === '__next' || el.id === 'app') continue;
                       if (!isElementVisible(el)) continue;
                       if (!seen.has(el)) { seen.add(el); hits.push(el); }
                     }
@@ -2898,23 +3050,30 @@ ${runtimePermissionCheck}
                       var fx = floatingNodes[j];
                       if (seen.has(fx) || !isElementVisible(fx)) continue;
                       var fxTag = (fx.tagName || '').toUpperCase();
-                      if (fxTag === 'HEADER' || fxTag === 'FOOTER') continue;
+                      if (fxTag === 'HEADER' || fxTag === 'FOOTER' || fxTag === 'MAIN' || fxTag === 'BODY') continue;
+                      if (fx.id === 'root' || fx.id === '__next' || fx.id === 'app') continue;
+                      if (fx.querySelector('main, #root, #__next')) continue;
                       var st = window.getComputedStyle(fx);
+                      if (st.pointerEvents === 'none') continue;
                       var pos = st.position || '';
                       if (pos !== 'fixed' && pos !== 'absolute') continue;
                       var z = parseInt(st.zIndex || '0', 10);
-                      if (isNaN(z) || z < 20) continue;
+                      if (isNaN(z) || z < 25) continue;
                       var r = fx.getBoundingClientRect();
                       if (r.height < 64) continue;
+                      var hasInteractive = Boolean(fx.querySelector('button, a, input, select, textarea, [role="dialog"], [role="menu"], [role="menuitem"], [role="option"]'));
+                      var hasVisibleBg = Boolean(st.backgroundColor && st.backgroundColor !== 'rgba(0, 0, 0, 0)' && st.backgroundColor !== 'transparent');
                       if (pos === 'fixed' && ((r.width >= vw * 0.85 && r.height >= vh * 0.65) || r.height >= vh * 0.85)) {
-                        seen.add(fx);
-                        hits.push(fx);
+                        if (hasInteractive || (z >= 30 && hasVisibleBg)) {
+                          seen.add(fx);
+                          hits.push(fx);
+                        }
                         continue;
                       }
-                      if (z >= 25 && r.width < vw * 0.96 && r.height <= vh * 0.85 && !fx.querySelector('main')) {
+                      if (r.width < vw * 0.96 && r.height <= vh * 0.85) {
                         var hasShadow = st.boxShadow && st.boxShadow !== 'none';
                         var items = fx.querySelectorAll('button, a, [role="menuitem"], [role="option"], li');
-                        if (hasShadow && items && items.length >= 2) {
+                        if ((hasShadow || hasVisibleBg) && items && items.length >= 2) {
                           seen.add(fx);
                           hits.push(fx);
                         }
@@ -2933,8 +3092,8 @@ ${runtimePermissionCheck}
                       if (!isElementVisible(el)) continue;
                       var controls = el.getAttribute('aria-controls');
                       var hasPopup = el.getAttribute('aria-haspopup');
-                      var inNav = Boolean(el.closest && el.closest('header, nav, [role="toolbar"]'));
-                      if (hasPopup || inNav || (controls && isElementVisible(document.getElementById(controls)))) {
+                      var ctrlEl = controls ? document.getElementById(controls) : null;
+                      if (hasPopup || (ctrlEl && isElementVisible(ctrlEl))) {
                         out.push(el);
                       }
                     }
@@ -2961,7 +3120,17 @@ ${runtimePermissionCheck}
 
                     var overlays = findOpenOverlays();
                     var triggers = findExpandedTriggers();
+                    var activeCandidate = overlays.length > 0 ? overlays[overlays.length - 1] : (triggers.length > 0 ? triggers[triggers.length - 1] : null);
+                    var nowMs = Date.now();
+                    if (activeCandidate && window.__fiitoolsLastOverlayEl === activeCandidate && (nowMs - (window.__fiitoolsLastOverlayMs || 0)) < 2500) {
+                      overlays = [];
+                      triggers = [];
+                      activeCandidate = null;
+                    }
+
                     if (overlays.length > 0 || triggers.length > 0) {
+                      window.__fiitoolsLastOverlayEl = activeCandidate;
+                      window.__fiitoolsLastOverlayMs = nowMs;
                       var evtTarget = document.activeElement || document.body || document;
                       try {
                         var escDown = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true });
@@ -3016,6 +3185,8 @@ ${runtimePermissionCheck}
                                 }
                               }
                             }
+                          } else {
+                            window.__fiitoolsLastOverlayEl = null;
                           }
                         } catch (e) {}
                       }, 45);
@@ -3024,6 +3195,8 @@ ${runtimePermissionCheck}
                       return;
                     }
 
+                    window.__fiitoolsLastOverlayEl = null;
+
                     var customEv = new CustomEvent('fiitools:back-pressed', { cancelable: true });
                     window.dispatchEvent(customEv);
                     if (customEv.defaultPrevented) {
@@ -3031,11 +3204,28 @@ ${runtimePermissionCheck}
                       return;
                     }
 
-                    var hasNonRootHash = window.location.hash && window.location.hash !== '#' && window.location.hash !== '#/' && window.location.hash.indexOf('access_token=') === -1;
+                    var curHash = window.location.hash || '';
+                    var rootHash = window.__fiitoolsRootHash || '';
+                    var hasNonRootHash = Boolean(
+                      curHash &&
+                      curHash !== '#' &&
+                      curHash !== '#/' &&
+                      curHash !== rootHash &&
+                      curHash.indexOf('access_token=') === -1
+                    );
                     if ((window.__fiitoolsSpaDepth || 0) > 0 || hasNonRootHash) {
+                      var beforeHref = window.location.href;
                       window.__fiitoolsSpaDepth = Math.max(0, (window.__fiitoolsSpaDepth || 0) - 1);
                       window.history.back();
-                      notifyBack(true);
+                      setTimeout(function() {
+                        if (window.location.href !== beforeHref) {
+                          notifyBack(true);
+                        } else {
+                          window.__fiitoolsSpaDepth = 0;
+                          window.__fiitoolsRootHash = window.location.hash || '';
+                          notifyBack(false);
+                        }
+                      }, 70);
                       return;
                     }
                   } catch (e) {}
@@ -3059,13 +3249,14 @@ ${runtimePermissionCheck}
     private fun performNativeBackOrExit() {
         val safeIdx = if (FEATURE_BACK_NAVIGATION) findSafeBackIndex() else -1
         if (safeIdx >= 0) {
+            lastBackPressedMs = 0L
             val list = webView.copyBackForwardList()
             webView.goBackOrForward(safeIdx - list.currentIndex)
             return
         }
         val now = System.currentTimeMillis()
-        if (now - lastBackPressedMs < 2000L) {
-            finish()
+        if (lastBackPressedMs > 0L && (now - lastBackPressedMs) < 2500L) {
+            finishAffinity()
         } else {
             lastBackPressedMs = now
             Toast.makeText(
@@ -3080,10 +3271,12 @@ ${runtimePermissionCheck}
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (customView != null) {
+                    lastBackPressedMs = 0L
                     webView.webChromeClient?.onHideCustomView()
                     return
                 }
                 if (popupDialog?.isShowing == true) {
+                    lastBackPressedMs = 0L
                     val pv = popupWebView
                     if (pv != null && pv.canGoBack()) {
                         pv.goBack()
@@ -3095,6 +3288,7 @@ ${runtimePermissionCheck}
                 if (errorOverlay.visibility == View.VISIBLE) {
                     val safeIdx = findSafeBackIndex()
                     if (safeIdx >= 0) {
+                        lastBackPressedMs = 0L
                         errorOverlay.visibility = View.GONE
                         val list = webView.copyBackForwardList()
                         webView.goBackOrForward(safeIdx - list.currentIndex)
@@ -3103,6 +3297,11 @@ ${runtimePermissionCheck}
                 }
                 if (!FEATURE_BACK_NAVIGATION) {
                     performNativeBackOrExit()
+                    return
+                }
+                val now = System.currentTimeMillis()
+                if (lastBackPressedMs > 0L && (now - lastBackPressedMs) < 2500L && findSafeBackIndex() < 0) {
+                    finishAffinity()
                     return
                 }
                 webView.evaluateJavascript(

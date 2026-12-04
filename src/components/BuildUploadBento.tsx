@@ -22,6 +22,7 @@ import {
 } from "../lib/projectValidator";
 import { PreBuildValidationCard } from "./PreBuildValidationCard";
 import { ModernSelect } from "./ModernSelect";
+import { ApkLoginGuideCard } from "./ApkLoginGuideCard";
 
 const MAX_BYTES = 250 * 1024 * 1024;
 
@@ -1094,6 +1095,8 @@ export const BuildUploadBento: React.FC<BuildUploadBentoProps> = ({
             }
           />
         )}
+
+        <ApkLoginGuideCard packageId={analysis?.applicationId || undefined} />
 
         <label className="flex cursor-pointer items-center gap-2.5 text-xs text-[#5a606e]">
           <input
