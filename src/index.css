@@ -19,11 +19,13 @@
   body {
     background-color: var(--bento-canvas);
     color: var(--bento-ink);
-    font-family: "DM Sans", system-ui, -apple-system, sans-serif;
+    font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
     overflow-x: clip;
     background-image:
-      linear-gradient(to right, rgba(17, 18, 22, 0.042) 1px, transparent 1px),
-      linear-gradient(to bottom, rgba(17, 18, 22, 0.042) 1px, transparent 1px);
+      linear-gradient(to right, rgba(17, 18, 22, 0.036) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(17, 18, 22, 0.036) 1px, transparent 1px);
     background-size: 32px 32px;
     background-position: center top;
   }
@@ -31,6 +33,11 @@
 
 .font-display {
   font-family: "Plus Jakarta Sans", system-ui, sans-serif;
+  letter-spacing: -0.02em;
+}
+
+.font-editorial {
+  font-family: "Playfair Display", Georgia, serif;
 }
 
 .font-mono-tabular {

@@ -37,6 +37,7 @@ interface BentoHeaderProps {
 
 const LANDING_ANCHORS = [
   { href: "#fitur", label: "Fitur" },
+  { href: "#preview", label: "Pratinjau" },
   { href: "#alur", label: "Alur Kerja" },
   { href: "#paket", label: "Paket SaaS" },
   { href: "#kontak", label: "Kontak" },
@@ -114,60 +115,56 @@ export const BentoHeader: React.FC<BentoHeaderProps> = ({
     const id = href.replace(/^#/, "");
     const el = document.getElementById(id);
     if (el) {
-      el.scrollIntoView({ behavior: "smooth" });
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
     }
   };
 
   return (
     <>
-      {/* 1. DEDICATED DESKTOP NAVBAR (md and up) — Locked sticky 3-zone contract */}
-      <header className="hidden md:flex bento-card sticky top-3 z-40 items-center justify-between gap-6 bg-white/95 px-6 py-3.5 shadow-[0_6px_24px_rgba(17,18,22,0.06)] backdrop-blur-md">
-        {/* Zone 1: Brand Wordmark */}
-        <a
-          href={currentUser ? "#console" : "#top"}
-          onClick={(e) => {
-            e.preventDefault();
-            if (currentUser) {
-              onChangeView("console");
-            } else {
-              window.scrollTo({ top: 0, behavior: "smooth" });
-            }
-          }}
-          className="flex items-center gap-3 whitespace-nowrap shrink-0 rounded-xl transition-opacity hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#b91c1c]"
-        >
-          <img
-            src="/assets/aistudio/20261024_132559_326aee7b.png"
-            alt="Logo FiiTools"
-            referrerPolicy="no-referrer"
-            className="h-9 w-9 rounded-xl object-contain bg-white"
-          />
-          <div className="flex flex-col leading-none">
-            <span className="font-display text-lg font-bold tracking-tight text-[#111216]">
+      {/* 1. DEDICATED DESKTOP NAVBAR (md and up) — Locked fixed 3-zone contract */}
+      <div className="pointer-events-none fixed inset-x-0 top-3 z-40 hidden px-6 md:block lg:px-8">
+        <header className="pointer-events-auto mx-auto flex max-w-[1360px] items-center justify-between gap-8 bento-card bg-white/95 px-6 py-3 shadow-[0_10px_30px_rgba(17,18,22,0.08)] backdrop-blur-md">
+          {/* Zone 1: Single-line Brand Wordmark */}
+          <a
+            href={currentUser ? "#console" : "#top"}
+            onClick={(e) => {
+              e.preventDefault();
+              if (currentUser) {
+                onChangeView("console");
+              } else {
+                window.scrollTo({ top: 0, behavior: "smooth" });
+              }
+            }}
+            className="flex items-center gap-2.5 whitespace-nowrap shrink-0 rounded-xl transition-opacity hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#b91c1c]"
+          >
+            <img
+              src="/assets/aistudio/20261024_132559_326aee7b.png"
+              alt="Logo FiiTools"
+              referrerPolicy="no-referrer"
+              className="h-8 w-8 rounded-xl object-contain bg-white"
+            />
+            <span className="font-display text-lg font-bold tracking-tight text-[#111216] whitespace-nowrap shrink-0">
               FiiTools
             </span>
-            <span className="font-mono-tabular text-[10px] font-medium text-[#5a606e]">
-              fiitools.web.id
-            </span>
-          </div>
-        </a>
+          </a>
 
-        {/* Zone 2: Single-line Desktop Navigation */}
-        {!currentUser ? (
-          <nav aria-label="Navigasi landing desktop" className="flex items-center gap-7">
-            {LANDING_ANCHORS.map((item) => (
-              <a
-                key={item.href}
-                href={item.href}
-                onClick={(e) => {
-                  e.preventDefault();
-                  scrollToLandingSection(item.href);
-                }}
-                className="py-1 text-sm font-medium text-[#5a606e] whitespace-nowrap shrink-0 transition-colors hover:text-[#111216] hover:underline hover:decoration-[#b91c1c]/50 hover:underline-offset-8 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#b91c1c]"
-              >
-                {item.label}
-              </a>
-            ))}
-          </nav>
+          {/* Zone 2: Single-line Desktop Navigation */}
+          {!currentUser ? (
+            <nav aria-label="Navigasi landing desktop" className="flex items-center gap-6 lg:gap-7">
+              {LANDING_ANCHORS.map((item) => (
+                <a
+                  key={item.href}
+                  href={item.href}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    scrollToLandingSection(item.href);
+                  }}
+                  className="py-1 text-sm font-medium text-[#5a606e] whitespace-nowrap shrink-0 transition-colors hover:text-[#111216] hover:underline hover:decoration-[#b91c1c]/60 hover:underline-offset-8 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#b91c1c]"
+                >
+                  {item.label}
+                </a>
+              ))}
+            </nav>
         ) : (
           <nav
             aria-label="Navigasi workspace desktop"
@@ -332,104 +329,107 @@ export const BentoHeader: React.FC<BentoHeaderProps> = ({
               )}
             </>
           )}
-        </div>
-      </header>
+          </div>
+        </header>
+      </div>
 
-      {/* 2. DEDICATED MOBILE TOP APP BAR (< md) — Fixed compact single-row height; NEVER expands inline */}
-      <header className="md:hidden sticky top-2 z-40 bento-card bg-white/95 px-3.5 py-2.5 shadow-[0_4px_16px_rgba(17,18,22,0.06)] backdrop-blur-md">
-        <div className="flex items-center justify-between gap-2 min-w-0">
-          <a
-            href={currentUser ? "#console" : "#top"}
-            onClick={(e) => {
-              e.preventDefault();
-              setMobileMenuOpen(false);
-              if (currentUser) {
-                onChangeView("console");
-              } else {
-                window.scrollTo({ top: 0, behavior: "smooth" });
-              }
-            }}
-            className="flex items-center gap-2.5 min-w-0 rounded-lg focus-visible:outline-2 focus-visible:outline-[#b91c1c]"
-          >
-            <img
-              src="/assets/aistudio/20261024_132559_326aee7b.png"
-              alt="Logo FiiTools"
-              referrerPolicy="no-referrer"
-              className="h-8 w-8 shrink-0 rounded-xl object-contain bg-white"
-            />
-            <div className="min-w-0 leading-tight">
-              <span className="font-display block truncate text-sm font-bold text-[#111216]">
-                FiiTools
-              </span>
-              <span className="font-mono-tabular block truncate text-[10px] text-[#5a606e]">
-                {currentUser
-                  ? currentUser.isOwner
-                    ? "Owner · Unlimited"
-                    : `${currentUser.monthlyBuildUsed}/${currentUser.monthlyBuildLimit} build`
-                  : "fiitools.web.id"}
-              </span>
-            </div>
-          </a>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {!currentUser && !mobileMenuOpen && (
-              <button
-                type="button"
-                onClick={() => onOpenAuthModal("login")}
-                className="bento-btn-primary inline-flex min-h-[42px] items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap"
-              >
-                <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Masuk</span>
-              </button>
-            )}
-
-            {currentUser && (
-              <button
-                type="button"
-                aria-expanded={mobileMenuOpen}
-                onClick={() => setMobileMenuOpen((prev) => !prev)}
-                className="bento-btn-secondary inline-flex min-h-[42px] max-w-[144px] items-center gap-1.5 px-3 py-1.5 text-xs font-semibold"
-              >
-                {currentUser.avatarUrl ? (
-                  <img
-                    src={currentUser.avatarUrl}
-                    alt={currentUser.name}
-                    referrerPolicy="no-referrer"
-                    className="h-5 w-5 shrink-0 rounded-full object-cover"
-                  />
-                ) : (
-                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#111216] text-[10px] font-bold text-white">
-                    {currentUser.name.slice(0, 1).toUpperCase()}
+      {/* 2. DEDICATED MOBILE TOP APP BAR (< md) — Locked fixed compact single-row height; NEVER expands inline */}
+      <div className="pointer-events-none fixed inset-x-0 top-2 z-40 px-3.5 md:hidden">
+        <header className="pointer-events-auto mx-auto max-w-[1360px] bento-card bg-white/95 px-3.5 py-2 shadow-[0_8px_24px_rgba(17,18,22,0.08)] backdrop-blur-md">
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <a
+              href={currentUser ? "#console" : "#top"}
+              onClick={(e) => {
+                e.preventDefault();
+                setMobileMenuOpen(false);
+                if (currentUser) {
+                  onChangeView("console");
+                } else {
+                  window.scrollTo({ top: 0, behavior: "smooth" });
+                }
+              }}
+              className="flex items-center gap-2 min-w-0 rounded-lg focus-visible:outline-2 focus-visible:outline-[#b91c1c]"
+            >
+              <img
+                src="/assets/aistudio/20261024_132559_326aee7b.png"
+                alt="Logo FiiTools"
+                referrerPolicy="no-referrer"
+                className="h-7 w-7 shrink-0 rounded-lg object-contain bg-white"
+              />
+              <div className="min-w-0 leading-tight">
+                <span className="font-display block truncate text-sm font-bold text-[#111216]">
+                  FiiTools
+                </span>
+                {currentUser && (
+                  <span className="font-mono-tabular block truncate text-[10px] text-[#5a606e]">
+                    {currentUser.isOwner
+                      ? "Owner · Unlimited"
+                      : `${currentUser.monthlyBuildUsed}/${currentUser.monthlyBuildLimit} build`}
                   </span>
                 )}
-                <span className="truncate">{currentUser.name.split(" ")[0]}</span>
-                <ChevronDown
-                  className={`h-3.5 w-3.5 shrink-0 text-[#5a606e] transition-transform duration-150 ${
-                    mobileMenuOpen ? "rotate-180" : ""
-                  }`}
-                  aria-hidden="true"
-                />
-              </button>
-            )}
+              </div>
+            </a>
 
-            {!currentUser && (
-              <button
-                type="button"
-                aria-label={mobileMenuOpen ? "Tutup menu navigasi" : "Buka menu navigasi"}
-                aria-expanded={mobileMenuOpen}
-                onClick={() => setMobileMenuOpen((prev) => !prev)}
-                className="bento-btn-secondary inline-flex h-[42px] w-[42px] items-center justify-center p-0 text-[#111216]"
-              >
-                {mobileMenuOpen ? (
-                  <X className="h-4 w-4 text-[#b91c1c]" aria-hidden="true" />
-                ) : (
-                  <Menu className="h-4 w-4" aria-hidden="true" />
-                )}
-              </button>
-            )}
+            <div className="flex items-center gap-2 shrink-0">
+              {!currentUser && !mobileMenuOpen && (
+                <button
+                  type="button"
+                  onClick={() => onOpenAuthModal("login")}
+                  className="bento-btn-primary inline-flex min-h-[40px] items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0"
+                >
+                  <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Masuk</span>
+                </button>
+              )}
+
+              {currentUser && (
+                <button
+                  type="button"
+                  aria-expanded={mobileMenuOpen}
+                  onClick={() => setMobileMenuOpen((prev) => !prev)}
+                  className="bento-btn-secondary inline-flex min-h-[40px] max-w-[144px] items-center gap-1.5 px-3 py-1.5 text-xs font-semibold"
+                >
+                  {currentUser.avatarUrl ? (
+                    <img
+                      src={currentUser.avatarUrl}
+                      alt={currentUser.name}
+                      referrerPolicy="no-referrer"
+                      className="h-5 w-5 shrink-0 rounded-full object-cover"
+                    />
+                  ) : (
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#111216] text-[10px] font-bold text-white">
+                      {currentUser.name.slice(0, 1).toUpperCase()}
+                    </span>
+                  )}
+                  <span className="truncate">{currentUser.name.split(" ")[0]}</span>
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 shrink-0 text-[#5a606e] transition-transform duration-150 ${
+                      mobileMenuOpen ? "rotate-180" : ""
+                    }`}
+                    aria-hidden="true"
+                  />
+                </button>
+              )}
+
+              {!currentUser && (
+                <button
+                  type="button"
+                  aria-label={mobileMenuOpen ? "Tutup menu navigasi" : "Buka menu navigasi"}
+                  aria-expanded={mobileMenuOpen}
+                  onClick={() => setMobileMenuOpen((prev) => !prev)}
+                  className="bento-btn-secondary inline-flex h-[40px] w-[40px] items-center justify-center p-0 text-[#111216]"
+                >
+                  {mobileMenuOpen ? (
+                    <X className="h-4 w-4 text-[#b91c1c]" aria-hidden="true" />
+                  ) : (
+                    <Menu className="h-4 w-4" aria-hidden="true" />
+                  )}
+                </button>
+              )}
+            </div>
           </div>
-        </div>
-      </header>
+        </header>
+      </div>
 
       {/* 3. FLOATING PORTAL MOBILE DRAWER (< md) — Overlay sheet that NEVER pushes page cards down */}
       {mobileMenuOpen &&

@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import type { BuildRecord } from "../types/build";
 import type { SaasUser } from "../types/saas";
+import { DualTargetPreviewCard } from "./DualTargetPreviewCard";
 import { formatUploadErrorMessage, uploadProjectArchive } from "../lib/zipOptimizer";
 import {
   DEFAULT_HTML_TEMPLATE,
@@ -1130,6 +1131,19 @@ export const WebToExeView: React.FC<WebToExeViewProps> = ({
                 checks={urlValidation.checks}
               />
 
+              <DualTargetPreviewCard
+                embeddedMode="exe"
+                sourceUrl={websiteUrl}
+                appName={appName}
+                packageOrAppId={appId}
+                versionName={versionName}
+                iconPreviewUrl={iconPreviewUrl}
+                windowWidth={windowConfig.width}
+                windowHeight={windowConfig.height}
+                frameless={windowConfig.frameless}
+                hideMenuBar={windowConfig.hideMenuBar}
+              />
+
               <div className="rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] p-4 space-y-2.5">
                 <p className="text-xs font-semibold text-[#111216]">
                   Keunggulan Aplikasi Desktop Electron Portable (.EXE):
@@ -1609,15 +1623,23 @@ export const WebToExeView: React.FC<WebToExeViewProps> = ({
               {htmlPaneMode !== "code" && (
                 <div className="flex min-h-[460px] flex-col items-center justify-center rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] p-3">
                   <div
-                    className={`overflow-hidden rounded-2xl border border-[#d6dae3] bg-white shadow-xs transition-all ${
+                    className={`flex flex-col overflow-hidden rounded-2xl border border-[#cfd4de] bg-white shadow-md transition-all ${
                       previewViewport === "mobile" ? "h-[440px] w-full max-w-[360px]" : "h-[440px] w-full"
                     }`}
                   >
+                    {!windowConfig.frameless && (
+                      <div className="flex shrink-0 items-center justify-between border-b border-[#e2e4ea] bg-[#f4f5f7] px-3 py-1.5 text-[11px] font-semibold text-[#111216]">
+                        <span className="truncate">{appName || "Aplikasi Desktop"} — .EXE</span>
+                        <span className="font-mono-tabular text-[10px] text-[#5a606e]">
+                          {windowConfig.width}×{windowConfig.height}
+                        </span>
+                      </div>
+                    )}
                     <iframe
                       title="Pratinjau HTML Desktop"
                       sandbox="allow-scripts allow-forms allow-modals"
                       srcDoc={htmlCode}
-                      className="h-full w-full border-0 bg-white"
+                      className="h-full w-full flex-1 border-0 bg-white"
                     />
                   </div>
                 </div>

@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import type { BuildRecord, BuildType } from "../types/build";
 import type { SaasUser } from "../types/saas";
+import { DualTargetPreviewCard } from "./DualTargetPreviewCard";
 import { formatUploadErrorMessage, uploadProjectArchive } from "../lib/zipOptimizer";
 import {
   DEFAULT_HTML_TEMPLATE,
@@ -1170,6 +1171,19 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
                 checks={urlValidation.checks}
               />
 
+              <DualTargetPreviewCard
+                embeddedMode="apk"
+                sourceUrl={websiteUrl}
+                appName={appName}
+                packageOrAppId={packageId}
+                versionName={versionName}
+                themeColor={themeColor}
+                statusBarStyle={statusBarStyle}
+                iconPreviewUrl={iconPreviewUrl}
+                fullscreen={features.fullscreen}
+                backNavigation={features.backNavigation}
+              />
+
               <div className="rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] p-4 space-y-2.5">
                 <p className="text-xs font-semibold text-[#111216]">
                   Kenapa Mode URL Live mencegah Layar Putih pada web seperti FiiDownloaders?
@@ -1649,15 +1663,29 @@ export const WebToApkView: React.FC<WebToApkViewProps> = ({
               {htmlPaneMode !== "code" && (
                 <div className="flex min-h-[460px] flex-col items-center justify-center rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] p-3">
                   <div
-                    className={`overflow-hidden rounded-2xl border border-[#d6dae3] bg-white shadow-xs transition-all ${
-                      previewViewport === "mobile" ? "h-[440px] w-full max-w-[330px]" : "h-[440px] w-full"
+                    className={`flex flex-col overflow-hidden bg-white transition-all ${
+                      previewViewport === "mobile"
+                        ? "h-[440px] w-full max-w-[310px] rounded-[28px] border-[5px] border-[#111216] shadow-lg"
+                        : "h-[440px] w-full rounded-2xl border border-[#d6dae3] shadow-xs"
                     }`}
                   >
+                    {previewViewport === "mobile" && !features.fullscreen && (
+                      <div
+                        className={`flex shrink-0 items-center justify-between px-4 py-1 text-[10px] font-semibold ${
+                          statusBarStyle === "dark" ? "text-[#111216]" : "text-white"
+                        }`}
+                        style={{ backgroundColor: themeColor }}
+                      >
+                        <span className="font-mono-tabular">09:41</span>
+                        <span className="truncate max-w-[140px]">{appName || "Aplikasi Android"}</span>
+                        <span className="font-mono-tabular">APK</span>
+                      </div>
+                    )}
                     <iframe
                       title="Pratinjau HTML WebView"
                       sandbox="allow-scripts allow-forms allow-modals"
                       srcDoc={htmlCode}
-                      className="h-full w-full border-0 bg-white"
+                      className="h-full w-full flex-1 border-0 bg-white"
                     />
                   </div>
                 </div>

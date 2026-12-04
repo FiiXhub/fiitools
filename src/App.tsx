@@ -1215,7 +1215,11 @@ export default function App() {
     : [];
 
   return (
-    <div className={`min-h-screen px-3.5 py-4 sm:px-6 lg:px-8 ${currentUser ? "pb-24 md:pb-6" : ""}`}>
+    <div
+      className={`min-h-screen px-3.5 pb-6 pt-[74px] sm:px-6 md:pt-[92px] lg:px-8 ${
+        currentUser ? "pb-24 md:pb-8" : ""
+      }`}
+    >
       <div className="mx-auto max-w-[1360px] space-y-4">
         <BentoHeader
           activeView={activeView}
