@@ -1,9 +1,13 @@
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft,
   BatteryCharging,
   CheckCircle2,
+  ExternalLink,
+  Eye,
+  EyeOff,
   Globe,
+  Loader2,
   Maximize2,
   Minus,
   Monitor,
@@ -16,6 +20,7 @@ import {
 
 export type PreviewTargetTab = "apk" | "exe" | "both";
 export type PreviewSampleId = "saas-dashboard" | "storefront" | "media-utility";
+export type PreviewContentChoice = "custom-url" | PreviewSampleId;
 
 interface PreviewPreset {
   id: PreviewSampleId;
@@ -28,6 +33,17 @@ interface PreviewPreset {
   subtitle: string;
   metrics: Array<{ label: string; value: string }>;
   ctaLabel: string;
+}
+
+interface InspectedSiteState {
+  status: "idle" | "loading" | "ready" | "error";
+  requestedUrl: string;
+  finalUrl?: string;
+  title?: string;
+  description?: string;
+  favicon?: string;
+  html?: string;
+  error?: string;
 }
 
 const PREVIEW_PRESETS: PreviewPreset[] = [
@@ -125,7 +141,7 @@ interface DualTargetPreviewCardProps {
 
 export const DualTargetPreviewCard: React.FC<DualTargetPreviewCardProps> = ({
   embeddedMode,
-  sourceUrl,
+  sourceUrl = "",
   appName: controlledAppName,
   packageOrAppId: controlledPackageId,
   versionName = "1.0.0",
@@ -140,31 +156,34 @@ export const DualTargetPreviewCard: React.FC<DualTargetPreviewCardProps> = ({
   hideMenuBar: controlledHideMenuBar = true,
 }) => {
   const isStandalone = !embeddedMode;
+
+  // Live Preview starts CLOSED until the user clicks "Live Preview"
+  const [isPreviewOpen, setIsPreviewOpen] = useState<boolean>(false);
   const [targetTab, setTargetTab] = useState<PreviewTargetTab>(
-    embeddedMode ? embeddedMode : "both"
+    embeddedMode ? embeddedMode : "apk"
   );
-  const [sampleId, setSampleId] = useState<PreviewSampleId>("saas-dashboard");
+  const [contentChoice, setContentChoice] = useState<PreviewContentChoice>(
+    embeddedMode && sourceUrl.trim() ? "custom-url" : "saas-dashboard"
+  );
   const [customUrlInput, setCustomUrlInput] = useState<string>("");
-  const [activeLiveUrl, setActiveLiveUrl] = useState<string | null>(null);
   const [urlError, setUrlError] = useState<string | null>(null);
+  const [inspectedSite, setInspectedSite] = useState<InspectedSiteState>({
+    status: "idle",
+    requestedUrl: "",
+  });
+
   const [apkAccent, setApkAccent] = useState<string>("#B91C1C");
   const [exeFrameless, setExeFrameless] = useState<boolean>(false);
   const [exeShowMenu, setExeShowMenu] = useState<boolean>(false);
   const [simToast, setSimToast] = useState<string | null>(null);
   const [simRoute, setSimRoute] = useState<"home" | "detail">("home");
-  const [iframeReloadKey, setIframeReloadKey] = useState<number>(0);
 
-  const activePreset = useMemo(
-    () => PREVIEW_PRESETS.find((p) => p.id === sampleId) || PREVIEW_PRESETS[0],
-    [sampleId]
-  );
+  const activePreset = useMemo(() => {
+    const fallback = PREVIEW_PRESETS[0];
+    if (contentChoice === "custom-url") return fallback;
+    return PREVIEW_PRESETS.find((p) => p.id === contentChoice) || fallback;
+  }, [contentChoice]);
 
-  const safeControlledUrl = useMemo(
-    () => (sourceUrl ? sanitizeSafePreviewUrl(sourceUrl) : null),
-    [sourceUrl]
-  );
-
-  const effectiveUrl = embeddedMode ? safeControlledUrl : activeLiveUrl;
   const effectiveAppName = (controlledAppName || "").trim() || activePreset.appName;
   const effectivePackageId =
     (controlledPackageId || "").trim() || activePreset.packageId;
@@ -179,35 +198,160 @@ export const DualTargetPreviewCard: React.FC<DualTargetPreviewCardProps> = ({
     }, 2400);
   };
 
-  const handleLoadCustomUrl = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!customUrlInput.trim()) {
-      setActiveLiveUrl(null);
-      setUrlError(null);
-      return;
+  const fetchLivePreviewUrl = useCallback(async (rawTarget: string) => {
+    const safeUrl = sanitizeSafePreviewUrl(rawTarget);
+    if (!safeUrl) {
+      setUrlError("Masukkan alamat URL https:// atau http:// yang valid terlebih dahulu (misal: https://fiitools.web.id).");
+      return false;
     }
-    const safe = sanitizeSafePreviewUrl(customUrlInput);
-    if (!safe) {
-      setUrlError("Masukkan alamat URL https:// atau http:// yang valid (contoh: https://fiitools.web.id).");
-      return;
-    }
+
     setUrlError(null);
-    setActiveLiveUrl(safe);
-    setIframeReloadKey((k) => k + 1);
+    setInspectedSite({ status: "loading", requestedUrl: safeUrl });
+
+    try {
+      const res = await fetch(`/api/preview/inspect?url=${encodeURIComponent(safeUrl)}`);
+      const data = (await res.json()) as {
+        ok?: boolean;
+        finalUrl?: string;
+        title?: string;
+        description?: string;
+        favicon?: string;
+        html?: string;
+        error?: string;
+      };
+
+      if (!res.ok || !data.ok || !data.html) {
+        setInspectedSite({
+          status: "error",
+          requestedUrl: safeUrl,
+          finalUrl: data.finalUrl || safeUrl,
+          title: data.title || new URL(safeUrl).hostname,
+          error:
+            data.error ||
+            "Situs membatasi pengambilan pratinjau langsung di browser, namun tetap berjalan penuh di hasil kompilasi .APK / .EXE.",
+        });
+        return true;
+      }
+
+      setInspectedSite({
+        status: "ready",
+        requestedUrl: safeUrl,
+        finalUrl: data.finalUrl || safeUrl,
+        title: data.title || new URL(safeUrl).hostname,
+        description: data.description,
+        favicon: data.favicon,
+        html: data.html,
+      });
+      return true;
+    } catch {
+      setInspectedSite({
+        status: "error",
+        requestedUrl: safeUrl,
+        finalUrl: safeUrl,
+        title: new URL(safeUrl).hostname,
+        error: "Koneksi ke situs target gagal atau timeout saat mengambil pratinjau.",
+      });
+      return true;
+    }
+  }, []);
+
+  // Automatically clear error if embedded URL changes
+  useEffect(() => {
+    if (embeddedMode && sourceUrl.trim()) {
+      setUrlError(null);
+    }
+  }, [embeddedMode, sourceUrl]);
+
+  const handleOpenLivePreview = async (overrideChoice?: PreviewContentChoice) => {
+    const choiceToUse = overrideChoice ?? contentChoice;
+    if (overrideChoice) {
+      setContentChoice(overrideChoice);
+    }
+
+    if (choiceToUse === "custom-url") {
+      const rawCandidate = embeddedMode ? sourceUrl : customUrlInput;
+      if (!rawCandidate.trim()) {
+        setUrlError(
+          embeddedMode
+            ? "Isi kolom Alamat URL Website terlebih dahulu, atau pilih salah satu contoh tampilan."
+            : "Masukkan URL website https:// yang ingin diuji, atau pilih contoh tampilan."
+        );
+        return;
+      }
+      setIsPreviewOpen(true);
+      await fetchLivePreviewUrl(rawCandidate);
+      return;
+    }
+
+    setUrlError(null);
+    setSimRoute("home");
+    setIsPreviewOpen(true);
   };
 
   const renderViewportContent = (platform: "apk" | "exe") => {
-    if (effectiveUrl) {
-      return (
-        <iframe
-          key={`${platform}-${effectiveUrl}-${iframeReloadKey}`}
-          src={effectiveUrl}
-          title={`Pratinjau ${platform === "apk" ? "Android APK" : "Windows EXE"}`}
-          sandbox="allow-scripts allow-forms allow-same-origin"
-          referrerPolicy="no-referrer"
-          className="h-full w-full border-0 bg-white"
-        />
-      );
+    if (contentChoice === "custom-url") {
+      if (inspectedSite.status === "loading") {
+        return (
+          <div className="flex h-full flex-col items-center justify-center bg-[#f8f9fb] p-5 text-center">
+            <Loader2 className="h-7 w-7 animate-spin text-[#b91c1c]" aria-hidden="true" />
+            <h4 className="font-display mt-3 text-sm text-[#111216]">
+              Memuat Live Preview...
+            </h4>
+            <p className="mt-1 max-w-[240px] truncate text-xs text-[#5a606e]">
+              {inspectedSite.requestedUrl}
+            </p>
+          </div>
+        );
+      }
+
+      if (inspectedSite.status === "ready" && inspectedSite.html) {
+        return (
+          <iframe
+            key={`${platform}-${inspectedSite.finalUrl}`}
+            title={`Pratinjau ${platform === "apk" ? "Android APK" : "Windows EXE"}`}
+            sandbox="allow-scripts allow-forms"
+            referrerPolicy="no-referrer"
+            srcDoc={inspectedSite.html}
+            className="h-full w-full border-0 bg-white"
+          />
+        );
+      }
+
+      if (inspectedSite.status === "error") {
+        return (
+          <div className="flex h-full flex-col items-center justify-center bg-[#f8f9fb] p-5 text-center">
+            <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-[#e2e4ea] bg-white text-[#b91c1c]">
+              <Globe className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <h4 className="font-display mt-3 text-sm text-[#111216]">
+              {inspectedSite.title || "Situs Target Siap Dikompilasi"}
+            </h4>
+            <p className="mt-1.5 max-w-[280px] text-xs leading-relaxed text-[#5a606e]">
+              {inspectedSite.error}
+            </p>
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+              {inspectedSite.finalUrl && (
+                <a
+                  href={inspectedSite.finalUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="bento-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs whitespace-nowrap"
+                >
+                  <span>Buka Tab Baru</span>
+                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => handleOpenLivePreview("saas-dashboard")}
+                className="bento-btn-primary px-3 py-1.5 text-xs whitespace-nowrap"
+              >
+                Lihat Contoh Simulasi
+              </button>
+            </div>
+          </div>
+        );
+      }
     }
 
     return (
@@ -223,17 +367,15 @@ export const DualTargetPreviewCard: React.FC<DualTargetPreviewCardProps> = ({
                 />
               ) : (
                 <div
-                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-[11px] font-bold text-white"
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-[11px] text-white"
                   style={{ backgroundColor: effectiveThemeColor }}
                 >
                   {effectiveAppName.slice(0, 1).toUpperCase()}
                 </div>
               )}
-              <span className="truncate text-xs font-bold text-[#111216]">
-                {effectiveAppName}
-              </span>
+              <span className="truncate text-xs text-[#111216]">{effectiveAppName}</span>
             </div>
-            <span className="font-mono-tabular shrink-0 text-[10px] text-[#5a606e]">
+            <span className="shrink-0 text-[11px] text-[#5a606e]">
               {activePreset.domainLabel}
             </span>
           </div>
@@ -241,30 +383,24 @@ export const DualTargetPreviewCard: React.FC<DualTargetPreviewCardProps> = ({
           {simRoute === "home" ? (
             <div className="mt-3.5 space-y-3">
               <div>
-                <p className="font-mono-tabular text-[10px] font-semibold text-[#b91c1c]">
-                  {platform === "apk" ? "ANDROID WEBVIEW SHELL" : "WINDOWS ELECTRON DESKTOP"}
+                <p className="font-subtitle text-sm text-[#b91c1c]">
+                  {platform === "apk" ? "Android WebView Shell" : "Windows Electron Desktop"}
                 </p>
-                <h4 className="font-display mt-1 text-sm font-bold leading-snug text-[#111216]">
+                <h4 className="font-display mt-1 text-sm leading-snug text-[#111216]">
                   {activePreset.headline}
                 </h4>
-                <p className="mt-1 text-[11px] leading-relaxed text-[#5a606e]">
+                <p className="mt-1 text-xs leading-relaxed text-[#5a606e]">
                   {activePreset.subtitle}
                 </p>
               </div>
 
-              <div
-                className={`grid gap-2 ${
-                  platform === "exe" ? "grid-cols-3" : "grid-cols-3"
-                }`}
-              >
+              <div className="grid grid-cols-3 gap-2">
                 {activePreset.metrics.map((m) => (
                   <div
                     key={m.label}
                     className="rounded-xl border border-[#e2e4ea] bg-white px-2.5 py-2"
                   >
-                    <p className="font-mono-tabular text-xs font-bold text-[#111216]">
-                      {m.value}
-                    </p>
+                    <p className="text-xs text-[#111216]">{m.value}</p>
                     <p className="mt-0.5 truncate text-[10px] text-[#5a606e]">
                       {m.label}
                     </p>
@@ -282,7 +418,7 @@ export const DualTargetPreviewCard: React.FC<DualTargetPreviewCardProps> = ({
                       : "Membuka halaman detail di jendela desktop."
                   );
                 }}
-                className="bento-btn-primary w-full px-3 py-2 text-[11px] font-semibold"
+                className="bento-btn-primary w-full px-3 py-2 text-xs"
               >
                 {activePreset.ctaLabel}
               </button>
@@ -292,16 +428,16 @@ export const DualTargetPreviewCard: React.FC<DualTargetPreviewCardProps> = ({
               <button
                 type="button"
                 onClick={() => setSimRoute("home")}
-                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#b91c1c] hover:underline"
+                className="inline-flex cursor-pointer items-center gap-1 text-xs text-[#b91c1c] hover:underline"
               >
                 <ArrowLeft className="h-3 w-3" aria-hidden="true" />
                 <span>Kembali ke Beranda</span>
               </button>
               <div className="rounded-xl border border-[#e2e4ea] bg-white p-3">
-                <p className="text-xs font-bold text-[#111216]">
+                <p className="font-display text-xs text-[#111216]">
                   Status Sesi &amp; Bridge Native
                 </p>
-                <ul className="mt-2 space-y-1.5 text-[11px] text-[#5a606e]">
+                <ul className="mt-2 space-y-1.5 text-xs text-[#5a606e]">
                   <li className="flex items-center gap-1.5">
                     <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#16a34a]" aria-hidden="true" />
                     <span>Cookie &amp; sesi login Google tersimpan persisten</span>
@@ -320,9 +456,9 @@ export const DualTargetPreviewCard: React.FC<DualTargetPreviewCardProps> = ({
           )}
         </div>
 
-        <div className="mt-3 flex items-center justify-between border-t border-[#e2e4ea] pt-2 text-[10px] text-[#5a606e]">
-          <span className="truncate font-mono-tabular">{effectivePackageId}</span>
-          <span className="shrink-0 font-mono-tabular">v{versionName}</span>
+        <div className="mt-3 flex items-center justify-between border-t border-[#e2e4ea] pt-2 text-[11px] text-[#5a606e]">
+          <span className="truncate">{effectivePackageId}</span>
+          <span className="shrink-0">v{versionName}</span>
         </div>
       </div>
     );
@@ -335,25 +471,23 @@ export const DualTargetPreviewCard: React.FC<DualTargetPreviewCardProps> = ({
         : "text-white";
 
     return (
-      <div className="flex flex-col items-center">
-        <div className="mb-2.5 flex w-full max-w-[300px] items-center justify-between text-[11px] font-medium text-[#5a606e]">
-          <span className="inline-flex items-center gap-1.5 font-semibold text-[#111216]">
-            <Smartphone className="h-3.5 w-3.5 text-[#b91c1c]" aria-hidden="true" />
+      <div className="flex w-full flex-col items-center">
+        <div className="mb-2.5 flex w-full max-w-[300px] items-center justify-between gap-2 text-xs text-[#5a606e]">
+          <span className="inline-flex items-center gap-1.5 text-[#111216]">
+            <Smartphone className="h-3.5 w-3.5 shrink-0 text-[#b91c1c]" aria-hidden="true" />
             <span>Android (.APK)</span>
           </span>
-          <span className="font-mono-tabular">WebView · SDK 24+</span>
+          <span className="font-subtitle text-sm text-[#5a606e]">WebView · SDK 24+</span>
         </div>
 
-        {/* Phone Hardware Frame */}
         <div className="relative w-full max-w-[300px] rounded-[34px] border-[6px] border-[#111216] bg-[#111216] p-1 shadow-[0_18px_40px_rgba(17,18,22,0.16)]">
-          <div className="flex h-[430px] flex-col overflow-hidden rounded-[26px] bg-white">
-            {/* Android Status Bar (hidden when fullscreen is enabled) */}
+          <div className="flex h-[390px] flex-col overflow-hidden rounded-[26px] bg-white sm:h-[430px]">
             {!fullscreen && (
               <div
-                className={`flex shrink-0 items-center justify-between px-4 py-1.5 text-[10px] font-semibold transition-colors ${statusTextClass}`}
+                className={`flex shrink-0 items-center justify-between px-4 py-1.5 text-[10px] transition-colors ${statusTextClass}`}
                 style={{ backgroundColor: effectiveThemeColor }}
               >
-                <span className="font-mono-tabular">09:41</span>
+                <span>09:41</span>
                 <div className="h-2.5 w-10 rounded-full bg-black/25" aria-hidden="true" />
                 <div className="flex items-center gap-1.5">
                   <Wifi className="h-3 w-3" aria-hidden="true" />
@@ -362,18 +496,16 @@ export const DualTargetPreviewCard: React.FC<DualTargetPreviewCardProps> = ({
               </div>
             )}
 
-            {/* Main App Viewport */}
             <div className="relative flex-1 overflow-hidden bg-white">
               {renderViewportContent("apk")}
               {simToast && (
-                <div className="pointer-events-none absolute inset-x-3 bottom-3 rounded-xl bg-[#111216]/90 px-3 py-2 text-center text-[11px] font-medium text-white shadow-lg">
+                <div className="pointer-events-none absolute inset-x-3 bottom-3 rounded-xl bg-[#111216]/90 px-3 py-2 text-center text-xs text-white shadow-lg">
                   {simToast}
                 </div>
               )}
             </div>
 
-            {/* Android Native Navigation Bar */}
-            <div className="flex shrink-0 items-center justify-between border-t border-[#e2e4ea] bg-[#f8f9fb] px-5 py-2 text-[10px] text-[#5a606e]">
+            <div className="flex shrink-0 items-center justify-between border-t border-[#e2e4ea] bg-[#f8f9fb] px-4 py-2 text-[11px] text-[#5a606e]">
               <button
                 type="button"
                 onClick={() => {
@@ -386,17 +518,21 @@ export const DualTargetPreviewCard: React.FC<DualTargetPreviewCardProps> = ({
                     showToast("Navigasi Back dinonaktifkan.");
                   }
                 }}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 font-semibold text-[#111216] transition-colors hover:bg-[#e2e4ea]"
+                className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[#111216] transition-colors hover:bg-[#e2e4ea]"
               >
                 <ArrowLeft className="h-3 w-3" aria-hidden="true" />
-                <span>Simulasi Back</span>
+                <span>Back</span>
               </button>
               <span className="h-1 w-12 rounded-full bg-[#111216]/30" aria-hidden="true" />
               <button
                 type="button"
                 onClick={() => {
-                  setIframeReloadKey((k) => k + 1);
-                  showToast("WebView dimuat ulang.");
+                  if (contentChoice === "custom-url") {
+                    const urlTarget = embeddedMode ? sourceUrl : customUrlInput;
+                    void fetchLivePreviewUrl(urlTarget);
+                  } else {
+                    showToast("Simulasi Android dimuat ulang.");
+                  }
                 }}
                 aria-label="Muat ulang pratinjau Android"
                 className="cursor-pointer rounded-md p-1 text-[#5a606e] hover:bg-[#e2e4ea] hover:text-[#111216]"
@@ -412,21 +548,20 @@ export const DualTargetPreviewCard: React.FC<DualTargetPreviewCardProps> = ({
 
   const renderExeFrame = () => {
     return (
-      <div className="flex flex-col">
-        <div className="mb-2.5 flex items-center justify-between text-[11px] font-medium text-[#5a606e]">
-          <span className="inline-flex items-center gap-1.5 font-semibold text-[#111216]">
-            <Monitor className="h-3.5 w-3.5 text-[#b91c1c]" aria-hidden="true" />
+      <div className="flex w-full min-w-0 flex-col">
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#5a606e]">
+          <span className="inline-flex items-center gap-1.5 text-[#111216]">
+            <Monitor className="h-3.5 w-3.5 shrink-0 text-[#b91c1c]" aria-hidden="true" />
             <span>Windows Desktop (.EXE)</span>
           </span>
-          <span className="font-mono-tabular">
+          <span className="font-subtitle text-sm text-[#5a606e]">
             Electron x64 · {windowWidth}×{windowHeight}
           </span>
         </div>
 
-        {/* Windows Desktop Application Frame */}
-        <div className="flex h-[442px] flex-col overflow-hidden rounded-2xl border border-[#cfd4de] bg-white shadow-[0_18px_40px_rgba(17,18,22,0.12)]">
+        <div className="flex h-[370px] w-full flex-col overflow-hidden rounded-2xl border border-[#cfd4de] bg-white shadow-[0_18px_40px_rgba(17,18,22,0.12)] sm:h-[442px]">
           {!effectiveFrameless ? (
-            <div className="flex shrink-0 items-center justify-between border-b border-[#e2e4ea] bg-[#f4f5f7] px-3.5 py-2">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#e2e4ea] bg-[#f4f5f7] px-3 py-2">
               <div className="flex items-center gap-2 min-w-0">
                 {iconPreviewUrl ? (
                   <img
@@ -436,13 +571,13 @@ export const DualTargetPreviewCard: React.FC<DualTargetPreviewCardProps> = ({
                   />
                 ) : (
                   <span
-                    className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-[9px] font-bold text-white"
+                    className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-[9px] text-white"
                     style={{ backgroundColor: effectiveThemeColor }}
                   >
                     {effectiveAppName.slice(0, 1).toUpperCase()}
                   </span>
                 )}
-                <span className="truncate text-[11px] font-semibold text-[#111216]">
+                <span className="truncate text-xs text-[#111216]">
                   {effectiveAppName} — Windows Portable
                 </span>
               </div>
@@ -451,34 +586,43 @@ export const DualTargetPreviewCard: React.FC<DualTargetPreviewCardProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    setIframeReloadKey((k) => k + 1);
-                    showToast("Jendela .EXE dimuat ulang.");
+                    if (contentChoice === "custom-url") {
+                      const urlTarget = embeddedMode ? sourceUrl : customUrlInput;
+                      void fetchLivePreviewUrl(urlTarget);
+                    } else {
+                      showToast("Jendela .EXE dimuat ulang.");
+                    }
                   }}
                   title="Muat Ulang Halaman"
                   className="rounded p-1 text-[#5a606e] hover:bg-[#e2e4ea] hover:text-[#111216]"
                 >
                   <RefreshCw className="h-3 w-3" aria-hidden="true" />
                 </button>
-                <span className="inline-flex h-5 w-6 items-center justify-center rounded text-[#5a606e] hover:bg-[#e2e4ea]">
+                <span className="hidden h-5 w-6 items-center justify-center rounded text-[#5a606e] sm:inline-flex">
                   <Minus className="h-3 w-3" aria-hidden="true" />
                 </span>
-                <span className="inline-flex h-5 w-6 items-center justify-center rounded text-[#5a606e] hover:bg-[#e2e4ea]">
+                <span className="hidden h-5 w-6 items-center justify-center rounded text-[#5a606e] sm:inline-flex">
                   <Maximize2 className="h-2.5 w-2.5" aria-hidden="true" />
                 </span>
-                <span className="inline-flex h-5 w-6 items-center justify-center rounded text-[#5a606e] hover:bg-[#b91c1c] hover:text-white">
+                <button
+                  type="button"
+                  onClick={() => setIsPreviewOpen(false)}
+                  aria-label="Tutup jendela pratinjau"
+                  className="inline-flex h-5 w-6 cursor-pointer items-center justify-center rounded text-[#5a606e] hover:bg-[#b91c1c] hover:text-white"
+                >
                   <X className="h-3 w-3" aria-hidden="true" />
-                </span>
+                </button>
               </div>
             </div>
           ) : (
-            <div className="flex shrink-0 items-center justify-between border-b border-[#e2e4ea] bg-[#111216] px-3.5 py-1.5 text-[10px] text-white/80">
-              <span className="font-mono-tabular">Frameless Desktop Window</span>
-              <span className="font-mono-tabular">{effectiveAppName}.exe</span>
+            <div className="flex shrink-0 items-center justify-between border-b border-[#e2e4ea] bg-[#111216] px-3.5 py-1.5 text-xs text-white/85">
+              <span className="truncate">Frameless Desktop Window</span>
+              <span className="truncate">{effectiveAppName}.exe</span>
             </div>
           )}
 
           {effectiveShowMenu && !effectiveFrameless && (
-            <div className="flex shrink-0 items-center gap-4 border-b border-[#e2e4ea] bg-white px-3.5 py-1 text-[11px] text-[#5a606e]">
+            <div className="flex shrink-0 flex-wrap items-center gap-4 border-b border-[#e2e4ea] bg-white px-3.5 py-1 text-xs text-[#5a606e]">
               <span>Berkas</span>
               <span>Tampilan</span>
               <span>Unduhan</span>
@@ -489,7 +633,7 @@ export const DualTargetPreviewCard: React.FC<DualTargetPreviewCardProps> = ({
           <div className="relative flex-1 overflow-hidden bg-white">
             {renderViewportContent("exe")}
             {simToast && (
-              <div className="pointer-events-none absolute right-3 bottom-3 rounded-xl bg-[#111216]/90 px-3 py-2 text-[11px] font-medium text-white shadow-lg">
+              <div className="pointer-events-none absolute right-3 bottom-3 rounded-xl bg-[#111216]/90 px-3 py-2 text-xs text-white shadow-lg">
                 {simToast}
               </div>
             )}
@@ -499,219 +643,305 @@ export const DualTargetPreviewCard: React.FC<DualTargetPreviewCardProps> = ({
     );
   };
 
+  // EMBEDDED BUILDER MODE (WebToApkView / WebToExeView)
   if (embeddedMode) {
     return (
-      <div className="rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] p-4">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <p className="text-xs font-bold text-[#111216]">
-              Pratinjau Langsung {embeddedMode === "apk" ? "Aplikasi Android (.APK)" : "Aplikasi Desktop (.EXE)"}
-            </p>
-            <p className="text-[11px] text-[#5a606e]">
-              {effectiveUrl
-                ? "Menampilkan website target langsung di dalam bingkai runtime."
-                : "Masukkan URL website https:// di atas untuk melihat pratinjau langsung, atau uji simulasi interaktif di bawah."}
+      <div className="rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] p-4 space-y-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <h3 className="font-display text-sm text-[#111216]">
+              Live Preview {embeddedMode === "apk" ? "Aplikasi Android (.APK)" : "Aplikasi Windows (.EXE)"}
+            </h3>
+            <p className="font-subtitle mt-0.5 text-sm text-[#5a606e]">
+              Pilih contoh tampilan atau URL website Anda, lalu klik Live Preview untuk menguji hasil runtime.
             </p>
           </div>
-          {effectiveUrl && (
-            <button
-              type="button"
-              onClick={() => setIframeReloadKey((k) => k + 1)}
-              className="bento-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap"
-            >
-              <RefreshCw className="h-3 w-3" aria-hidden="true" />
-              <span>Muat Ulang</span>
-            </button>
-          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              if (isPreviewOpen) {
+                setIsPreviewOpen(false);
+              } else {
+                void handleOpenLivePreview();
+              }
+            }}
+            className={`${
+              isPreviewOpen ? "bento-btn-secondary" : "bento-btn-primary"
+            } inline-flex min-h-[42px] items-center justify-center gap-2 px-4 py-2 text-xs whitespace-nowrap shrink-0`}
+          >
+            {isPreviewOpen ? (
+              <>
+                <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Tutup Live Preview</span>
+              </>
+            ) : (
+              <>
+                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Buka Live Preview</span>
+              </>
+            )}
+          </button>
         </div>
 
-        {embeddedMode === "apk" ? renderApkFrame() : renderExeFrame()}
+        {/* Picker: Target URL vs Contoh Tampilan */}
+        <div className="flex flex-wrap items-center gap-2">
+          {(
+            [
+              { id: "custom-url", label: "URL Website Anda" },
+              { id: "saas-dashboard", label: "Contoh: Portal SaaS" },
+              { id: "storefront", label: "Contoh: Toko & Katalog" },
+              { id: "media-utility", label: "Contoh: Tool Utilitas" },
+            ] as const
+          ).map((opt) => {
+            const active = contentChoice === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => {
+                  setContentChoice(opt.id);
+                  if (isPreviewOpen) {
+                    void handleOpenLivePreview(opt.id);
+                  }
+                }}
+                className={`cursor-pointer rounded-xl border px-3 py-1.5 text-xs whitespace-nowrap transition-colors ${
+                  active
+                    ? "border-[#b91c1c] bg-[#b91c1c] text-white"
+                    : "border-[#e2e4ea] bg-white text-[#111216] hover:border-[#cbd0dc]"
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
 
-        {effectiveUrl && (
-          <p className="mt-2.5 text-[11px] leading-relaxed text-[#5a606e]">
-            Catatan: Beberapa situs eksternal memblokir embed iframe browser (`X-Frame-Options`),
-            namun tetap berjalan normal saat dikompilasi menjadi{" "}
-            <strong className="text-[#111216]">
-              {embeddedMode === "apk" ? ".APK Android" : ".EXE Windows"}
-            </strong>
-            .
-          </p>
+        {urlError && (
+          <p className="text-xs text-[#dc2626]">{urlError}</p>
+        )}
+
+        {isPreviewOpen && (
+          <div className="bento-enter border-t border-[#e2e4ea] pt-4">
+            {embeddedMode === "apk" ? renderApkFrame() : renderExeFrame()}
+          </div>
         )}
       </div>
     );
   }
 
+  // STANDALONE LANDING PAGE MODE
   return (
-    <div className="space-y-5">
-      {/* Control Toolbar */}
-      <div className="flex flex-col gap-3 rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] p-4 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-xl border border-[#e2e4ea] bg-white p-1">
-            {(
-              [
-                { id: "both", label: "Berdampingan (APK + EXE)" },
-                { id: "apk", label: "Android .APK" },
-                { id: "exe", label: "Windows .EXE" },
-              ] as const
-            ).map((tab) => {
-              const active = targetTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setTargetTab(tab.id)}
-                  className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors ${
-                    active
-                      ? "bg-[#111216] text-white"
-                      : "text-[#5a606e] hover:text-[#111216]"
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
+    <div className="space-y-4">
+      {/* On-Demand Launcher Bar */}
+      <div className="rounded-2xl border border-[#e2e4ea] bg-[#f8f9fb] p-4 sm:p-5 space-y-4">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-end">
+          {/* Step 1: Pilih Platform (.APK / .EXE / Keduanya) */}
+          <div className="lg:col-span-5">
+            <p className="font-subtitle mb-1.5 text-sm text-[#b91c1c]">
+              1. Pilih Target Aplikasi
+            </p>
+            <div className="flex flex-wrap gap-1.5 rounded-xl border border-[#e2e4ea] bg-white p-1">
+              {(
+                [
+                  { id: "apk", label: "Android .APK" },
+                  { id: "exe", label: "Windows .EXE" },
+                  { id: "both", label: "APK & EXE" },
+                ] as const
+              ).map((tab) => {
+                const active = targetTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setTargetTab(tab.id)}
+                    className={`flex-1 cursor-pointer rounded-lg px-3 py-2 text-xs whitespace-nowrap transition-colors ${
+                      active
+                        ? "bg-[#111216] text-white"
+                        : "text-[#5a606e] hover:text-[#111216]"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
-          <div className="inline-flex rounded-xl border border-[#e2e4ea] bg-white p-1">
-            {PREVIEW_PRESETS.map((preset) => {
-              const active = !activeLiveUrl && sampleId === preset.id;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => {
-                    setActiveLiveUrl(null);
-                    setUrlError(null);
-                    setSampleId(preset.id);
-                    setSimRoute("home");
-                  }}
-                  className={`cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
-                    active
-                      ? "bg-[#b91c1c] text-white font-semibold"
-                      : "text-[#5a606e] hover:text-[#111216]"
-                  }`}
-                >
-                  {preset.label}
-                </button>
-              );
-            })}
+          {/* Step 2: Pilih Contoh Tampilan atau URL Website */}
+          <div className="lg:col-span-7">
+            <p className="font-subtitle mb-1.5 text-sm text-[#b91c1c]">
+              2. Pilih Contoh Tampilan atau Uji URL Website
+            </p>
+            <div className="flex flex-wrap gap-1.5 rounded-xl border border-[#e2e4ea] bg-white p-1">
+              {(
+                [
+                  { id: "saas-dashboard", label: "Portal SaaS" },
+                  { id: "storefront", label: "Toko & Katalog" },
+                  { id: "media-utility", label: "Tool Utilitas" },
+                  { id: "custom-url", label: "URL Website Live" },
+                ] as const
+              ).map((preset) => {
+                const active = contentChoice === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => {
+                      setContentChoice(preset.id);
+                      setUrlError(null);
+                      setSimRoute("home");
+                      if (isPreviewOpen && preset.id !== "custom-url") {
+                        void handleOpenLivePreview(preset.id);
+                      }
+                    }}
+                    className={`flex-1 cursor-pointer rounded-lg px-3 py-2 text-xs whitespace-nowrap transition-colors ${
+                      active
+                        ? "bg-[#b91c1c] text-white"
+                        : "text-[#5a606e] hover:text-[#111216]"
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
 
-        <form onSubmit={handleLoadCustomUrl} className="flex flex-1 flex-wrap items-center gap-2 lg:max-w-md">
-          <div className="relative min-w-[200px] flex-1">
-            <Globe
-              className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#5a606e]"
-              aria-hidden="true"
-            />
-            <input
-              type="text"
-              value={customUrlInput}
-              onChange={(e) => {
-                setCustomUrlInput(e.target.value);
-                if (urlError) setUrlError(null);
-              }}
-              placeholder="Uji URL situs Anda (https://...)"
-              aria-label="Alamat website untuk pratinjau APK dan EXE"
-              className="font-mono-tabular w-full rounded-xl border border-[#e2e4ea] bg-white py-2 pl-8 pr-3 text-xs text-[#111216] focus:border-[#b91c1c] focus:outline-none"
-            />
-          </div>
-          <button
-            type="submit"
-            className="bento-btn-secondary min-h-[36px] px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0"
-          >
-            Muat URL
-          </button>
-          {activeLiveUrl && (
-            <button
-              type="button"
-              onClick={() => {
-                setActiveLiveUrl(null);
-                setCustomUrlInput("");
-                setUrlError(null);
-              }}
-              className="text-xs font-semibold text-[#b91c1c] hover:underline whitespace-nowrap"
-            >
-              Reset Simulasi
-            </button>
+        {/* Custom URL field when "URL Website Live" is chosen + Primary Launch Action */}
+        <div className="flex flex-col gap-3 border-t border-[#e2e4ea] pt-4 sm:flex-row sm:items-center sm:justify-between">
+          {contentChoice === "custom-url" ? (
+            <div className="relative flex-1">
+              <Globe
+                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#5a606e]"
+                aria-hidden="true"
+              />
+              <input
+                type="url"
+                value={customUrlInput}
+                onChange={(e) => {
+                  setCustomUrlInput(e.target.value);
+                  if (urlError) setUrlError(null);
+                }}
+                placeholder="Masukkan URL website Anda (contoh: https://fiitools.web.id)"
+                aria-label="Alamat website untuk pratinjau APK dan EXE"
+                className="w-full rounded-xl border border-[#e2e4ea] bg-white py-2.5 pl-9 pr-3 text-xs text-[#111216] focus:border-[#b91c1c] focus:outline-none"
+              />
+            </div>
+          ) : (
+            <p className="text-xs leading-relaxed text-[#5a606e]">
+              Contoh terpilih:{" "}
+              <span className="text-[#111216]">{activePreset.appName}</span>{" "}
+              ({targetTab === "apk" ? "Android .APK" : targetTab === "exe" ? "Windows .EXE" : "Android .APK & Windows .EXE"}).
+              Klik tombol di samping untuk membuka pratinjau interaktif.
+            </p>
           )}
-        </form>
-      </div>
 
-      {urlError && (
-        <p className="text-xs font-medium text-[#dc2626]">{urlError}</p>
-      )}
-
-      {/* Quick Frame Options */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e2e4ea] pb-3 text-xs text-[#5a606e]">
-        <div className="flex flex-wrap items-center gap-3">
-          <span className="font-semibold text-[#111216]">Warna Status Bar APK:</span>
-          {["#B91C1C", "#111216", "#0F172A"].map((hex) => (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
-              key={hex}
               type="button"
-              aria-label={`Pilih warna status bar ${hex}`}
-              onClick={() => setApkAccent(hex)}
-              className={`h-5 w-5 cursor-pointer rounded-full border transition-transform ${
-                apkAccent === hex ? "scale-110 border-[#111216] ring-2 ring-[#b91c1c]/30" : "border-[#d6dae3]"
-              }`}
-              style={{ backgroundColor: hex }}
-            />
-          ))}
+              onClick={() => void handleOpenLivePreview()}
+              className="bento-btn-primary inline-flex min-h-[44px] items-center justify-center gap-2 px-5 py-2.5 text-xs whitespace-nowrap"
+            >
+              <Eye className="h-4 w-4" aria-hidden="true" />
+              <span>{isPreviewOpen ? "Muat Ulang Live Preview" : "Tampilkan Live Preview"}</span>
+            </button>
+
+            {isPreviewOpen && (
+              <button
+                type="button"
+                onClick={() => setIsPreviewOpen(false)}
+                className="bento-btn-secondary inline-flex min-h-[44px] items-center justify-center gap-1.5 px-4 py-2.5 text-xs whitespace-nowrap"
+              >
+                <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Tutup</span>
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-4">
-          <label className="inline-flex cursor-pointer items-center gap-2">
-            <input
-              type="checkbox"
-              checked={exeFrameless}
-              onChange={(e) => setExeFrameless(e.target.checked)}
-              className="h-3.5 w-3.5 accent-[#b91c1c]"
-            />
-            <span className="font-medium text-[#111216]">Mode Frameless (.EXE)</span>
-          </label>
-          <label className="inline-flex cursor-pointer items-center gap-2">
-            <input
-              type="checkbox"
-              checked={exeShowMenu}
-              disabled={exeFrameless}
-              onChange={(e) => setExeShowMenu(e.target.checked)}
-              className="h-3.5 w-3.5 accent-[#b91c1c]"
-            />
-            <span className={exeFrameless ? "opacity-50" : "font-medium text-[#111216]"}>
-              Tampilkan Menu Bar (.EXE)
-            </span>
-          </label>
-        </div>
-      </div>
-
-      {/* Dual Frames Canvas */}
-      <div
-        className={`grid gap-6 items-start ${
-          targetTab === "both" ? "grid-cols-1 lg:grid-cols-12" : "grid-cols-1"
-        }`}
-      >
-        {(targetTab === "apk" || targetTab === "both") && (
-          <div className={targetTab === "both" ? "lg:col-span-5" : "mx-auto w-full max-w-[320px]"}>
-            {renderApkFrame()}
-          </div>
-        )}
-
-        {(targetTab === "exe" || targetTab === "both") && (
-          <div className={targetTab === "both" ? "lg:col-span-7" : "mx-auto w-full max-w-[760px]"}>
-            {renderExeFrame()}
-          </div>
+        {urlError && (
+          <p className="text-xs text-[#dc2626]">{urlError}</p>
         )}
       </div>
 
-      {activeLiveUrl && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] px-4 py-2.5 text-xs text-[#5a606e]">
-          <span className="inline-flex items-center gap-1.5">
-            <ShieldCheck className="h-4 w-4 shrink-0 text-[#16a34a]" aria-hidden="true" />
-            <span>
-              Beberapa website mengaktifkan <code className="font-mono-tabular">X-Frame-Options</code> sehingga memblokir pratinjau iframe web, namun tetap berjalan penuh di hasil build <strong className="text-[#111216]">.APK</strong> dan <strong className="text-[#111216]">.EXE</strong>.
-            </span>
-          </span>
+      {/* Rendered ONLY after user explicitly clicks "Tampilkan Live Preview" */}
+      {isPreviewOpen && (
+        <div className="bento-enter space-y-4 rounded-2xl border border-[#e2e4ea] bg-white p-4 sm:p-6">
+          {/* Quick Frame Options */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e2e4ea] pb-3 text-xs text-[#5a606e]">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="text-[#111216]">Warna Status Bar APK:</span>
+              {["#B91C1C", "#111216", "#0F172A"].map((hex) => (
+                <button
+                  key={hex}
+                  type="button"
+                  aria-label={`Pilih warna status bar ${hex}`}
+                  onClick={() => setApkAccent(hex)}
+                  className={`h-5 w-5 cursor-pointer rounded-full border transition-transform ${
+                    apkAccent === hex ? "scale-110 border-[#111216] ring-2 ring-[#b91c1c]/30" : "border-[#d6dae3]"
+                  }`}
+                  style={{ backgroundColor: hex }}
+                />
+              ))}
+            </div>
+
+            {(targetTab === "exe" || targetTab === "both") && (
+              <div className="flex flex-wrap items-center gap-4">
+                <label className="inline-flex cursor-pointer items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={exeFrameless}
+                    onChange={(e) => setExeFrameless(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-[#b91c1c]"
+                  />
+                  <span className="text-[#111216]">Mode Frameless (.EXE)</span>
+                </label>
+                <label className="inline-flex cursor-pointer items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={exeShowMenu}
+                    disabled={exeFrameless}
+                    onChange={(e) => setExeShowMenu(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-[#b91c1c]"
+                  />
+                  <span className={exeFrameless ? "opacity-50" : "text-[#111216]"}>
+                    Menu Bar (.EXE)
+                  </span>
+                </label>
+              </div>
+            )}
+          </div>
+
+          <div
+            className={`grid gap-6 items-start ${
+              targetTab === "both" ? "grid-cols-1 lg:grid-cols-12" : "grid-cols-1"
+            }`}
+          >
+            {(targetTab === "apk" || targetTab === "both") && (
+              <div className={targetTab === "both" ? "lg:col-span-5" : "mx-auto w-full max-w-[320px]"}>
+                {renderApkFrame()}
+              </div>
+            )}
+
+            {(targetTab === "exe" || targetTab === "both") && (
+              <div className={targetTab === "both" ? "lg:col-span-7 min-w-0" : "mx-auto w-full max-w-[780px] min-w-0"}>
+                {renderExeFrame()}
+              </div>
+            )}
+          </div>
+
+          {isStandalone && contentChoice === "custom-url" && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#e2e4ea] bg-[#f8f9fb] px-4 py-2.5 text-xs text-[#5a606e]">
+              <span className="inline-flex items-center gap-2">
+                <ShieldCheck className="h-4 w-4 shrink-0 text-[#16a34a]" aria-hidden="true" />
+                <span>
+                  Pratinjau URL Website diproses aman melalui server sandbox sehingga situs yang memasang header pembatas embed tetap dapat diperiksa tanpa error bingkai.
+                </span>
+              </span>
+            </div>
+          )}
         </div>
       )}
     </div>

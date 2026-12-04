@@ -146,35 +146,31 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
       {/* HERO + EMBEDDED SAAS AUTH GATE */}
       <section className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-stretch">
         {/* Left: Luxury Editorial SaaS Value Proposition */}
-        <div className="bento-card flex flex-col justify-between p-6 sm:p-9 lg:col-span-7">
+        <div className="bento-card flex flex-col justify-between p-5 sm:p-8 lg:col-span-7">
           <div>
-            <p className="font-mono-tabular text-xs font-medium text-[#5a606e]">
-              <span>fiitools.web.id</span>
-              <span aria-hidden="true" className="mx-2 text-[#b91c1c]">·</span>
-              <span className="text-[#b91c1c] font-semibold">
-                Build Studio Android .APK &amp; Windows .EXE
-              </span>
+            <p className="font-subtitle text-base sm:text-lg text-[#b91c1c]">
+              fiitools.web.id · Build Studio Android .APK &amp; Windows .EXE
             </p>
 
-            <h1 className="font-display mt-4 text-3xl font-bold tracking-[-0.03em] text-[#111216] text-balance sm:text-[44px] sm:leading-[1.1] lg:text-[48px] lg:leading-[1.08]">
-              Ubah Website &amp; Kode Menjadi Aplikasi{" "}
-              <span className="font-editorial italic font-semibold text-[#b91c1c]">
-                .APK &amp; .EXE
-              </span>{" "}
-              Siap Rilis.
+            <h1 className="font-display mt-3 text-2xl tracking-tight text-[#111216] text-balance sm:text-[38px] sm:leading-[1.15] lg:text-[44px] lg:leading-[1.12]">
+              Ubah Website &amp; Kode Menjadi Aplikasi .APK &amp; .EXE Siap Rilis.
             </h1>
 
-            <p className="mt-5 max-w-2xl text-[15px] leading-[1.7] text-[#5a606e] sm:text-base">
-              Satu ruang kerja terisolasi untuk membungkus URL Website aktif, proyek HTML/Vite,
-              dan repository GitHub menjadi aplikasi mobile Android sekaligus aplikasi desktop
-              Windows portable dengan alur kompilasi cloud yang presisi.
+            <p className="font-subtitle mt-3 text-base sm:text-lg text-[#b91c1c]">
+              Satu Ruang Kerja Terisolasi untuk Mobile Android &amp; Desktop Windows
             </p>
 
-            <div className="mt-7 flex flex-wrap items-center gap-3">
+            <p className="mt-3 max-w-2xl text-sm leading-relaxed text-[#5a606e] sm:text-[15px]">
+              Bungkus URL Website aktif, proyek HTML/Vite, dan repository GitHub menjadi aplikasi
+              mobile Android (.apk) sekaligus aplikasi desktop Windows portable (.exe) dengan alur
+              kompilasi cloud yang presisi.
+            </p>
+
+            <div className="mt-6 flex flex-wrap items-center gap-3">
               <button
                 type="button"
                 onClick={() => onOpenAuthModal("login")}
-                className="bento-btn-primary inline-flex min-h-[48px] items-center gap-2 px-6 py-3 text-sm font-semibold whitespace-nowrap shrink-0"
+                className="bento-btn-primary inline-flex min-h-[46px] items-center gap-2 px-5 py-2.5 text-sm whitespace-nowrap shrink-0"
               >
                 <span>Buka Build Studio</span>
                 <ArrowRight className="h-4 w-4" aria-hidden="true" />
@@ -185,16 +181,16 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                   e.preventDefault();
                   document.getElementById("preview")?.scrollIntoView({ behavior: "smooth", block: "start" });
                 }}
-                className="bento-btn-secondary inline-flex min-h-[48px] items-center px-5 py-3 text-sm font-semibold whitespace-nowrap shrink-0"
+                className="bento-btn-secondary inline-flex min-h-[46px] items-center px-5 py-2.5 text-sm whitespace-nowrap shrink-0"
               >
                 Pratinjau App &amp; EXE
               </a>
             </div>
           </div>
 
-          <div className="mt-8 grid grid-cols-3 gap-4 border-t border-[#e2e4ea] pt-5">
+          <div className="mt-8 grid grid-cols-1 gap-4 border-t border-[#e2e4ea] pt-5 sm:grid-cols-3">
             <div>
-              <p className="font-mono-tabular text-xl font-bold text-[#111216] sm:text-2xl">
+              <p className="font-display text-lg text-[#111216] sm:text-xl">
                 .APK + .EXE
               </p>
               <p className="mt-1 text-xs leading-snug text-[#5a606e]">
@@ -202,7 +198,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
               </p>
             </div>
             <div>
-              <p className="font-mono-tabular text-xl font-bold text-[#111216] sm:text-2xl">
+              <p className="font-display text-lg text-[#111216] sm:text-xl">
                 4 Sumber
               </p>
               <p className="mt-1 text-xs leading-snug text-[#5a606e]">
@@ -210,7 +206,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
               </p>
             </div>
             <div>
-              <p className="font-mono-tabular text-xl font-bold text-[#b91c1c] sm:text-2xl">
+              <p className="font-display text-lg text-[#b91c1c] sm:text-xl">
                 Cloud CI
               </p>
               <p className="mt-1 text-xs leading-snug text-[#5a606e]">
@@ -223,15 +219,15 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
         {/* Right: Embedded OAuth & Email OTP Gate Card */}
         <div
           id="auth-gate-card"
-          className="bento-card flex flex-col justify-between p-6 sm:p-8 lg:col-span-5"
+          className="bento-card flex flex-col justify-between p-5 sm:p-8 lg:col-span-5"
         >
           <div>
             <div className="flex items-start justify-between gap-3">
               <div>
-                <p className="font-mono-tabular text-[11px] font-semibold text-[#b91c1c]">
+                <p className="font-subtitle text-base text-[#b91c1c]">
                   Akses Workspace Pribadi
                 </p>
-                <h2 className="font-display mt-1 text-xl font-bold tracking-tight text-[#111216]">
+                <h2 className="font-display mt-1 text-xl tracking-tight text-[#111216]">
                   Masuk atau Daftar Akun
                 </h2>
                 <p className="mt-1 text-xs leading-relaxed text-[#5a606e]">
@@ -376,31 +372,24 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
       </section>
 
       {/* INTERACTIVE LIVE PREVIEW SHOWCASE: APP (.APK) & DESKTOP (.EXE) */}
-      <section id="preview" className="scroll-mt-24 md:scroll-mt-28 bento-card p-6 sm:p-8">
-        <div className="mb-6 flex flex-wrap items-end justify-between gap-4 border-b border-[#e2e4ea] pb-5">
+      <section id="preview" className="scroll-mt-24 md:scroll-mt-28 bento-card p-5 sm:p-8">
+        <div className="mb-5 flex flex-wrap items-end justify-between gap-4 border-b border-[#e2e4ea] pb-5">
           <div className="max-w-2xl">
-            <p className="font-mono-tabular text-xs font-semibold text-[#b91c1c]">
+            <p className="font-subtitle text-base sm:text-lg text-[#b91c1c]">
               Pratinjau Interaktif Dual Target
             </p>
-            <h2 className="font-display mt-1.5 text-2xl font-bold tracking-tight text-[#111216] text-balance sm:text-[30px]">
-              Simulasikan Tampilan{" "}
-              <span className="font-editorial italic font-semibold text-[#b91c1c]">
-                Mobile .APK
-              </span>{" "}
-              &amp;{" "}
-              <span className="font-editorial italic font-semibold text-[#b91c1c]">
-                Desktop .EXE
-              </span>
+            <h2 className="font-display mt-1 text-xl tracking-tight text-[#111216] text-balance sm:text-[28px]">
+              Simulasikan Tampilan Mobile .APK &amp; Desktop .EXE
             </h2>
             <p className="mt-1.5 text-sm leading-relaxed text-[#5a606e]">
-              Pilih contoh template atau uji langsung URL website Anda untuk melihat bagaimana
-              aplikasi tampil di ponsel Android maupun jendela desktop Windows sebelum build dimulai.
+              Pilih target platform dan contoh tampilan atau uji URL website Anda, lalu klik tombol
+              Tampilkan Live Preview untuk memeriksa hasilnya.
             </p>
           </div>
           <button
             type="button"
             onClick={() => onOpenAuthModal("register")}
-            className="bento-btn-primary inline-flex min-h-[42px] items-center gap-1.5 px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0"
+            className="bento-btn-primary inline-flex min-h-[42px] items-center gap-1.5 px-4 py-2 text-xs whitespace-nowrap shrink-0"
           >
             <span>Mulai Build Sekarang</span>
             <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -411,24 +400,20 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
       </section>
 
       {/* SECTION WORKFLOW: INTERACTIVE 3-STEP TENANT PIPELINE */}
-      <section id="alur" className="scroll-mt-24 md:scroll-mt-28 bento-card p-6 sm:p-8">
+      <section id="alur" className="scroll-mt-24 md:scroll-mt-28 bento-card p-5 sm:p-8">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="max-w-2xl">
-            <p className="font-mono-tabular text-xs font-semibold text-[#b91c1c]">
+            <p className="font-subtitle text-base sm:text-lg text-[#b91c1c]">
               Alur Kerja Terpadu
             </p>
-            <h2 className="font-display mt-1.5 text-2xl font-bold tracking-tight text-[#111216] text-balance sm:text-[28px]">
-              Dari Proyek Web Menjadi File{" "}
-              <span className="font-editorial italic font-semibold text-[#b91c1c]">
-                .APK &amp; .EXE
-              </span>{" "}
-              Siap Pakai
+            <h2 className="font-display mt-1 text-xl tracking-tight text-[#111216] text-balance sm:text-[26px]">
+              Dari Proyek Web Menjadi File .APK &amp; .EXE Siap Pakai
             </h2>
           </div>
           <button
             type="button"
             onClick={() => onOpenAuthModal("register")}
-            className="bento-btn-secondary inline-flex min-h-[42px] items-center gap-1.5 px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0"
+            className="bento-btn-secondary inline-flex min-h-[42px] items-center gap-1.5 px-4 py-2 text-xs whitespace-nowrap shrink-0"
           >
             <span>Daftar Akun Gratis</span>
             <ArrowRight className="h-3.5 w-3.5 text-[#b91c1c]" aria-hidden="true" />
@@ -451,13 +436,13 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                 }`}
               >
                 <span
-                  className={`font-mono-tabular inline-flex h-7 w-7 items-center justify-center rounded-lg text-xs font-bold transition-colors ${
+                  className={`inline-flex h-7 w-7 items-center justify-center rounded-lg text-xs transition-colors ${
                     active ? "bg-[#b91c1c] text-white" : "bg-[#111216] text-white"
                   }`}
                 >
                   {item.step}
                 </span>
-                <h3 className="font-display mt-3 text-sm font-bold text-[#111216]">
+                <h3 className="font-display mt-3 text-sm text-[#111216]">
                   {item.title}
                 </h3>
                 <p className="mt-1.5 text-xs leading-relaxed text-[#5a606e]">{item.desc}</p>
@@ -468,17 +453,14 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
       </section>
 
       {/* SECTION PLANS: SAAS PRICING TIERS */}
-      <section id="paket" className="scroll-mt-24 md:scroll-mt-28 bento-card p-6 sm:p-8">
+      <section id="paket" className="scroll-mt-24 md:scroll-mt-28 bento-card p-5 sm:p-8">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <p className="font-mono-tabular text-xs font-semibold text-[#b91c1c]">
+            <p className="font-subtitle text-base sm:text-lg text-[#b91c1c]">
               Paket &amp; Kuota SaaS
             </p>
-            <h2 className="font-display mt-1.5 text-2xl font-bold tracking-tight text-[#111216] text-balance sm:text-[28px]">
-              Mulai Gratis, Skalakan Kebutuhan Build{" "}
-              <span className="font-editorial italic font-semibold text-[#b91c1c]">
-                Mobile &amp; Desktop
-              </span>
+            <h2 className="font-display mt-1 text-xl tracking-tight text-[#111216] text-balance sm:text-[26px]">
+              Mulai Gratis, Skalakan Kebutuhan Build Mobile &amp; Desktop
             </h2>
           </div>
           <button
@@ -589,13 +571,13 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
       </section>
 
       {/* SECTION CONTACT: OWNER & DEVELOPER CHANNELS */}
-      <section id="kontak" className="scroll-mt-24 md:scroll-mt-28 bento-card p-6 sm:p-8">
+      <section id="kontak" className="scroll-mt-24 md:scroll-mt-28 bento-card p-5 sm:p-8">
         <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
           <div>
-            <p className="font-mono-tabular text-xs font-semibold text-[#b91c1c]">
+            <p className="font-subtitle text-base sm:text-lg text-[#b91c1c]">
               Dukungan Resmi Pengembang
             </p>
-            <h2 className="font-display mt-1 text-xl font-bold text-[#111216]">
+            <h2 className="font-display mt-1 text-xl text-[#111216]">
               Hubungi Owner FiiTools SaaS
             </h2>
             <p className="mt-1 max-w-2xl text-xs leading-relaxed text-[#5a606e]">

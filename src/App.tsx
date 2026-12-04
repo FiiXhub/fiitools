@@ -1269,13 +1269,13 @@ export default function App() {
                 <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
                   <section className="bento-card flex flex-col justify-between p-6 lg:col-span-8">
                     <div>
-                      <p className="text-xs font-medium text-[#5a606e]">
-                        Workspace Pribadi: <strong className="text-[#111216]">{currentUser.email}</strong> ·{" "}
+                      <p className="font-subtitle text-base text-[#b91c1c]">
+                        Workspace Pribadi: {currentUser.email} ·{" "}
                         {currentUser.isOwner
                           ? "Owner SaaS Unlimited"
                           : `${currentUser.planName} (${currentUser.monthlyBuildUsed}/${currentUser.monthlyBuildLimit} build sukses)`}
                       </p>
-                      <h1 className="font-display mt-2.5 max-w-2xl text-2xl font-bold tracking-tight text-[#111216] text-balance sm:text-3xl">
+                      <h1 className="font-display mt-2 max-w-2xl text-2xl tracking-tight text-[#111216] text-balance sm:text-3xl">
                         {activeOverviewMeta.headline}
                       </h1>
                       <p className="mt-2.5 max-w-2xl text-sm leading-relaxed text-[#5a606e]">
@@ -1348,10 +1348,10 @@ export default function App() {
                   className="bento-card flex min-w-0 flex-col justify-between gap-3.5 px-5 py-4 sm:flex-row sm:items-center"
                 >
                   <div className="min-w-0 flex-1">
-                    <span className="font-mono-tabular block text-[11px] font-semibold uppercase tracking-wide text-[#b91c1c]">
+                    <span className="font-subtitle block text-base text-[#b91c1c]">
                       1. Mode Pipeline Build Studio
                     </span>
-                    <p className="mt-0.5 text-sm font-bold text-[#111216]">
+                    <p className="font-display mt-0.5 text-sm text-[#111216]">
                       {studioPipelineMode
                         ? BUILDER_MODE_OPTIONS.find((o) => o.value === studioPipelineMode)?.label
                         : "Pilih Mode Kompilasi (.APK / .EXE)"}
@@ -1390,10 +1390,10 @@ export default function App() {
                     className="bento-card flex min-w-0 flex-col justify-between gap-3.5 px-5 py-4 sm:flex-row sm:items-center bento-enter"
                   >
                     <div className="min-w-0 flex-1">
-                      <span className="font-mono-tabular block text-[11px] font-semibold uppercase tracking-wide text-[#b91c1c]">
+                      <span className="font-subtitle block text-base text-[#b91c1c]">
                         2. Pilih Sumber Proyek
                       </span>
-                      <p className="mt-0.5 text-sm font-bold text-[#111216]">
+                      <p className="font-display mt-0.5 text-sm text-[#111216]">
                         {studioSource
                           ? activeSourceOptions.find((o) => o.value === studioSource)?.label
                           : "Pilih Sumber Masukan Proyek"}

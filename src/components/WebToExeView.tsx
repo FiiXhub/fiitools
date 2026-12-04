@@ -192,7 +192,7 @@ export const WebToExeView: React.FC<WebToExeViewProps> = ({
   // Mode 3: HTML
   const [htmlCode, setHtmlCode] = useState<string>(DEFAULT_HTML_TEMPLATE);
   const [htmlFileName, setHtmlFileName] = useState<string | null>(null);
-  const [htmlPaneMode, setHtmlPaneMode] = useState<"split" | "code" | "preview">("split");
+  const [htmlPaneMode, setHtmlPaneMode] = useState<"code" | "split" | "preview">("code");
   const [previewViewport, setPreviewViewport] = useState<"mobile" | "desktop">("desktop");
 
   // Mode 4 & GitHub fetched archive
@@ -1541,12 +1541,12 @@ export const WebToExeView: React.FC<WebToExeViewProps> = ({
             </div>
 
             <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-b border-[#e2e4ea] pb-3">
-              <div className="inline-flex rounded-xl bg-[#f4f5f7] p-1">
+              <div className="inline-flex flex-wrap rounded-xl bg-[#f4f5f7] p-1">
                 {(
                   [
-                    { id: "split", label: "Split", icon: Layers },
                     { id: "code", label: "Kode HTML", icon: Code2 },
-                    { id: "preview", label: "Pratinjau", icon: Eye },
+                    { id: "preview", label: "Live Preview", icon: Eye },
+                    { id: "split", label: "Split Preview", icon: Layers },
                   ] as const
                 ).map((m) => {
                   const Icon = m.icon;

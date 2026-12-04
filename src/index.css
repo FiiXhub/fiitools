@@ -19,7 +19,10 @@
   body {
     background-color: var(--bento-canvas);
     color: var(--bento-ink);
-    font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    font-family: "Contrail One", sans-serif;
+    font-weight: 700;
+    font-synthesis-weight: auto;
+    letter-spacing: 0.012em;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     overflow-x: clip;
@@ -29,19 +32,60 @@
     background-size: 32px 32px;
     background-position: center top;
   }
+
+  h1,
+  h2,
+  h3 {
+    font-family: "Carter One", cursive, sans-serif;
+    font-weight: 700;
+    font-synthesis-weight: auto;
+  }
+
+  h4,
+  h5,
+  h6 {
+    font-family: "Story Script", cursive, sans-serif;
+    font-weight: 700;
+    font-synthesis-weight: auto;
+  }
+
+  p,
+  span,
+  label,
+  button,
+  a,
+  li,
+  input,
+  textarea,
+  select {
+    font-weight: 700;
+  }
+
+  code,
+  pre {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    font-weight: 700;
+  }
 }
 
 .font-display {
-  font-family: "Plus Jakarta Sans", system-ui, sans-serif;
-  letter-spacing: -0.02em;
+  font-family: "Carter One", cursive, sans-serif;
+  font-weight: 700;
+  font-synthesis-weight: auto;
+  letter-spacing: -0.01em;
 }
 
-.font-editorial {
-  font-family: "Playfair Display", Georgia, serif;
+.font-editorial,
+.font-subtitle {
+  font-family: "Story Script", cursive, sans-serif;
+  font-weight: 700;
+  font-synthesis-weight: auto;
+  letter-spacing: 0.015em;
 }
 
 .font-mono-tabular {
-  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  font-family: "Contrail One", sans-serif;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 

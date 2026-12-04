@@ -11,6 +11,7 @@ import AdmZip from "adm-zip";
 import { createClient } from "@supabase/supabase-js";
 import { registerGitHubRoutes } from "./githubOAuth.ts";
 import { registerAuthRoutes } from "./authRoutes.ts";
+import { registerPreviewRoutes } from "./previewRoutes.ts";
 import { registerSaasRoutes } from "./saasRoutes.ts";
 import {
   OWNER_ADMIN_EMAIL,
@@ -805,6 +806,7 @@ export async function createApiApp() {
   app.use(express.json({ limit: "2mb" }));
   registerAuthRoutes(app);
   registerGitHubRoutes(app);
+  registerPreviewRoutes(app);
   registerSaasRoutes(app, async () => {
     const supabase = getServiceSupabase();
     if (supabase) {
